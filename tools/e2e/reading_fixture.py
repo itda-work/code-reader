@@ -16,6 +16,10 @@ root = Path(sys.argv[1])
 outside = Path(sys.argv[2])
 port = sys.argv[3]
 u = f"http://127.0.0.1:{port}"
+# a word with no space and an address, each wider than the window: these
+# still wrap (anywhere), while Korean words with spaces wrap only at spaces
+LONG_WORD = "띄어쓰기없이이어지는아주긴한글낱말" * 12
+LONG_URL = "https://example.invalid/" + "segment-0123456789/" * 24
 
 files = {
     "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
@@ -61,6 +65,16 @@ files = {
         "}\n"
         # room to scroll: the reading-line steps put a line below the blocks at the top
         + "".join(f"\npub fn filler{i}() -> u32 {{\n    {i}\n}}\n" for i in range(30))
+        # a use far down the file: a peek opened on the screen's last line
+        + "\npub fn far_use() -> u32 {\n    Thing::make(9).n\n}\n"
+        # the last block: a paragraph long enough to wrap, a word with no
+        # space wider than the window, and a long address
+        + "\n/// " + "긴 설명이 이어지는 문단입니다. " * 30 + "\n"
+        "///\n"
+        f"/// {LONG_WORD}\n"
+        "///\n"
+        f"/// {LONG_URL}\n"
+        "pub fn last_one() -> u32 {\n    0\n}\n"
     ),
     "src/shapes.rs": (
         "/// 넓이.\n"
@@ -97,6 +111,16 @@ files = {
         "\n"
         "\n"
         "BIG = Box(3)\n"
+        "\n"
+        "\n"
+        "def long_doc():\n"
+        '    """' + "긴 설명이 이어지는 문단입니다. " * 30 + "\n"
+        "\n"
+        f"    {LONG_WORD}\n"
+        "\n"
+        f"    {LONG_URL}\n"
+        '    """\n'
+        "    return 0\n"
     ),
     "pyproject.toml": '[project]\nname = "demo"\nversion = "0.1.0"\n',
     "README.md": (
@@ -108,6 +132,8 @@ files = {
         "> 인용, " + "인용하는 글 " * 50 + "\n"
         "\n"
         "끝 줄\n"
+        f"{LONG_WORD}\n"
+        f"주소 {LONG_URL}\n"
     ),
     "LICENSE": "지어낸 허가서. " * 80 + "\n",
 }

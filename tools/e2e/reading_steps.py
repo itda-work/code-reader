@@ -41,6 +41,33 @@ window.__t = {
   top: (text) => { const p = __cr.lineTop(text); return p ? p.top - __t.scroller().getBoundingClientRect().top : null; },
   near: (a, b, m) => __t.ok(a !== null && b !== null && Math.abs(a - b) < 0.5, m + ': ' + a + ' vs ' + b),
   port: new URLSearchParams(location.search).get('port'),
+  // a check that does not stop the run: kept in localStorage (it outlives the
+  // reload in C) and the last step fails if any was recorded, so one run of
+  // old code shows every new check that fails
+  soft: (c, m) => { if (!c) { const f = JSON.parse(localStorage.getItem('e2eFails') || '[]'); f.push(m); localStorage.setItem('e2eFails', JSON.stringify(f)); } return !!c; },
+  // every line number on screen is beside its line (1 px); below: some line under the peek is checked
+  aligned: (m, below) => { const g = __cr.gutterAlign(); __t.soft(g && g.rows > 0 && g.worst <= 1 && (!below || g.below > 0), 'numbers beside their lines (' + m + '): ' + JSON.stringify(g)); return g; },
+  // where the rows of el's text break: each break must be at a space, except
+  // inside a token longer than 40 characters (a word or address wider than the window)
+  breaks: (el) => {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); const chars = [];
+    for (let n = w.nextNode(); n; n = w.nextNode()) for (let i = 0; i < n.data.length; i++) {
+      const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); const b = r.getBoundingClientRect();
+      chars.push({ c: n.data[i], top: b.width || b.height ? b.top : null });
+    }
+    const s = chars.map((x) => x.c).join(''); let prev = null, rows = 1; const bad = [];
+    chars.forEach((x, i) => {
+      if (x.top === null) return;
+      if (prev !== null && x.top > chars[prev].top + 4) {
+        rows++;
+        const at = /\s/.test(s[i]) || /\s/.test(s[prev]) || /\s/.test(s[i - 1] || ' ');
+        let a = i, z = i; while (a > 0 && !/\s/.test(s[a - 1])) a--; while (z < s.length && !/\s/.test(s[z])) z++;
+        if (!at && z - a <= 40) bad.push(s.slice(Math.max(0, i - 6), i) + '|' + s.slice(i, i + 6));
+      }
+      prev = i;
+    });
+    return { rows, bad };
+  },
   elems: () => document.querySelectorAll('.cm-content img, .cm-content iframe, .cm-content script, .cm-content a, .cm-content link, .cm-content style, .cm-content object, .cm-content embed, .cm-content video, .cm-content audio').length,
 };
 """
@@ -48,9 +75,9 @@ window.__t = {
 # ---- A. untrusted: typesetting, nothing requested, the peek's word ----
 wait("ready with the repository from the command line",
      "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0", 20000)
-ev("helpers; open src/lib.rs", HELPERS + "await __cr.open('src/lib.rs'); return __t.port")
+ev("helpers; open src/lib.rs", HELPERS + "localStorage.removeItem('e2eFails'); await __cr.open('src/lib.rs'); return __t.port")
 wait("untrusted, doc blocks typeset",
-     "__cr.lsp().langs.rust === 'untrusted' && __cr.docBlocks().length === 3 && document.querySelectorAll('.cm-doc-block').length >= 3")
+     "__cr.lsp().langs.rust === 'untrusted' && __cr.docBlocks().length === 4 && document.querySelectorAll('.cm-doc-block').length >= 3")
 ev("typeset without trust: tags as letters, no loading element, links plain", r"""
 const blocks = __cr.docBlocks();
 const crate = document.querySelector('.cm-doc-block[data-line="1"]');
@@ -69,7 +96,7 @@ __t.ok(document.querySelector('.cm-doc-block .cm-doc-pre'), 'doc-test fence draw
 const fence = document.querySelector('.cm-doc-block[data-line="10"] .cm-doc-pre').textContent;
 __t.ok(!fence.includes('use demo::Thing') && fence.includes('Thing::make(3)'), 'hidden # line: ' + fence);
 const nums = [...document.querySelectorAll('.cm-lineNumbers .cm-gutterElement')].filter((e) => e.style.visibility !== 'hidden').map((e) => e.textContent.replace('¶', '')).filter(Boolean);
-return { blocks, codelinks, fence, gutterFirst: nums.slice(0, 6) };
+return { blocks, codelinks, fence, gutterFirst: nums.slice(0, 6), aligned: __t.aligned('typeset blocks on screen') };
 """, "typesetUntrusted")
 snap("e2e-1d-1-typeset.png")
 ev("peek without trust says how", r"""
@@ -147,7 +174,7 @@ ev("the reading line did not move; the prose and the minimap followed", r"""
 await __t.sleep(400);
 const y = __t.top('pub fn first()'); __t.near(y, __y0, 'after disk change');
 const b = document.querySelector('.cm-doc-block[data-line="10"]');
-return { y, y0: __y0, prose: b ? b.textContent.slice(0, 40) : null, drawsBefore: __draws, drawsAfter: __cr.minimap().draws };
+return { y, y0: __y0, prose: b ? b.textContent.slice(0, 40) : null, drawsBefore: __draws, drawsAfter: __cr.minimap().draws, aligned: __t.aligned('after the disk change made a block taller') };
 """, "diskChange")
 ev("a selection across a block shows it raw and copies the source", r"""
 __cr.selectRange('/// 물건 하나.', 'pub struct Thing'); await __t.sleep(200);
@@ -160,6 +187,24 @@ __t.ok(raw, 'raw while selected'); __t.ok(text.startsWith('/// 물건 하나.\n/
 __cr.place('pub fn second'); await __t.sleep(200);
 return { raw, copied: text, rawAfterLeaving: __cr.docBlocks().find((b) => b.first === 10).raw };
 """, "copy")
+ev("a drag across a block: typeset while the button is held, raw once let go", r"""
+__cr.scrollTo(1); await __t.sleep(300); __cr.place('pub mod shapes;'); await __t.sleep(100);
+__t.ok(!__cr.docBlocks().find((b) => b.first === 10).raw, 'block 10 typeset before the drag');
+const a = __cr.coordsOf('pub mod shapes'), b = __cr.coordsOf('pub struct Thing');
+const c = document.querySelector('.cm-content');
+__t.mouse(c, 'mousedown', a.x, a.y, { buttons: 1, detail: 1 }); await __t.sleep(50);
+__t.mouse(c, 'mousemove', b.x, b.y - 2, { buttons: 1, detail: 1 }); await __t.sleep(50);
+__t.mouse(c, 'mousemove', b.x, b.y, { buttons: 1, detail: 1 }); await __t.sleep(300);
+const sel = __cr.lsp().selection;
+const during = __cr.docBlocks().find((x) => x.first === 10).raw;
+__t.mouse(document, 'mouseup', b.x, b.y, { detail: 1 }); await __t.sleep(400);
+const after = __cr.docBlocks().find((x) => x.first === 10).raw;
+__t.ok(sel && sel.includes('/// 물건 하나.'), 'the drag selected across the block ' + JSON.stringify(sel));
+__t.soft(!during, 'drag: the block stays typeset while the button is held');
+__t.soft(after, 'drag: the block is raw once the button is let go');
+__cr.place('pub fn second'); await __t.sleep(200);
+return { selected: sel.length, rawWhileHeld: during, rawAfter: after };
+""", "dragSelect")
 ev("search for a word inside a doc comment", "__cr.scrollTo(1); await __t.sleep(200); __t.key({ key: 'F', code: 'KeyF', metaKey: true, shiftKey: true }, window); await __t.sleep(100); await __t.type('[data-testid=search-field]', 'Thing::make(3)'); return true")
 wait("found", "__cr.search() && !__cr.search().running && __cr.search().n === 1", 5000)
 ev("open the result: the block opens raw and the place is marked", r"""
@@ -183,6 +228,22 @@ __t.ok(b.raw, 'forward to the comment line opens it raw ' + JSON.stringify(__cr.
 return { left, forward: b.raw, caret: __cr.lsp().caret };
 """, "backForward")
 
+ev("typeset prose breaks at spaces; the long word and the address wrap inside the block", r"""
+__cr.scrollTo(__cr.state().docLines); await __t.sleep(500);
+const last = __cr.docBlocks().at(-1);
+const block = document.querySelector('.cm-doc-block[data-line="' + last.first + '"]');
+__t.ok(block, 'the last block drawn ' + JSON.stringify(last));
+const ps = [...block.querySelectorAll('.cm-doc-prose p')];
+const br = ps.map((p) => __t.breaks(p));
+const bad = br.flatMap((b) => b.bad);
+__t.soft(bad.length === 0, 'typeset Rust prose breaks at spaces: ' + JSON.stringify(bad.slice(0, 8)));
+__t.soft(br.filter((b) => b.rows > 1).length === 3, 'paragraph, word and address each wrap: ' + JSON.stringify(br.map((b) => b.rows)));
+const prose = block.querySelector('.cm-doc-prose');
+__t.soft(prose.scrollWidth <= prose.clientWidth + 1 && block.scrollWidth <= block.clientWidth + 1, 'nothing sticks out of the block: ' + [prose.scrollWidth, prose.clientWidth, block.scrollWidth, block.clientWidth]);
+return { block: last, rows: br.map((b) => b.rows), bad: bad.slice(0, 8), aligned: __t.aligned('under the last block') };
+""", "typesetBreaks")
+snap("e2e-1d-3b-typeset-wrap.png")
+
 # ---- C. prose files and the minimap (still untrusted) ----
 ev("open README.md", "await __cr.open('README.md'); await __t.sleep(500); return __cr.state().docLines")
 ev("prose wraps; continuations have no number; bullets hang", r"""
@@ -196,7 +257,12 @@ const hang = lines.filter((l) => (l.getAttribute('style') || '').includes('text-
 __t.ok(tall[2] > 3, 'paragraph wraps ' + tall); __t.ok(nums === __cr.state().docLines, 'one number per line: ' + nums);
 __t.ok(hang.length === 2, 'list item and quote hang ' + JSON.stringify(hang));
 __t.ok(document.querySelector('[data-testid=toggle-wrap]') && !document.querySelector('[data-testid=toggle-doc]'), 'switches');
-return { rows: tall, numbers: nums, hang, scrollWidth: __t.scroller().scrollWidth, clientWidth: __t.scroller().clientWidth };
+const br = lines.map((l) => __t.breaks(l)).filter((b) => b.rows > 1);
+const bad = br.flatMap((b) => b.bad);
+__t.soft(bad.length === 0, 'README rows break at spaces: ' + JSON.stringify(bad.slice(0, 8)));
+__t.soft(br.length >= 5, 'the long word and the address wrap too: ' + br.length + ' wrapped lines');
+__t.soft(__t.scroller().scrollWidth <= __t.scroller().clientWidth, 'no sideways scroll: ' + __t.scroller().scrollWidth + ' > ' + __t.scroller().clientWidth);
+return { rows: tall, numbers: nums, hang, breaks: br.map((b) => b.rows), badBreaks: bad.slice(0, 8), scrollWidth: __t.scroller().scrollWidth, clientWidth: __t.scroller().clientWidth };
 """, "wrap")
 snap("e2e-1d-4-wrap.png")
 ev("wrap off", "document.querySelector('[data-testid=toggle-wrap]').click(); await __t.sleep(400); __t.ok(!document.querySelector('.cm-lineWrapping'), 'off'); return __t.scroller().scrollWidth > __t.scroller().clientWidth")
@@ -226,7 +292,7 @@ document.querySelector('[data-testid=location-list] .row').click(); await __t.sl
 const mark = document.querySelector('.cm-target'); __t.ok(mark && mark.textContent === '끝 줄', 'marked');
 const r = mark.getBoundingClientRect(), sc = __t.scroller().getBoundingClientRect();
 __t.ok(r.top >= sc.top && r.bottom <= sc.bottom, 'on screen ' + JSON.stringify({ mark: [r.top, r.bottom], scroller: [sc.top, sc.bottom], st: __t.scroller().scrollTop, sh: __t.scroller().scrollHeight }));
-// '끝 줄' is line 8 (line 9 is the empty last line); the first gutter element is the hidden width sizer
+// '끝 줄' is line 8; the first gutter element is the hidden width sizer
 const num = [...document.querySelectorAll('.cm-lineNumbers .cm-gutterElement')].find((g) => g.textContent === '8' && g.style.visibility !== 'hidden');
 const line = mark.closest('.cm-line').getBoundingClientRect().top;
 __t.ok(num && Math.abs(num.getBoundingClientRect().top - line) < 1, 'number 8 beside the line ' + JSON.stringify({ num: num && num.getBoundingClientRect().top, line, nums: [...document.querySelectorAll('.cm-lineNumbers .cm-gutterElement')].map((g) => [g.textContent, Math.round(g.getBoundingClientRect().top)]) }));
@@ -318,7 +384,8 @@ __t.ok(p.height <= 14 * lh + 4, 'at most 14 lines ' + p.height);
 __t.near(__t.top('let a = Thing::make(1)'), __peekY, 'caret line'); __t.near(__t.top('pub fn first()'), __aboveY, 'line above');
 const box = document.querySelector('[data-testid=peek]').getBoundingClientRect(); const line = __cr.lineTop('let a = Thing::make(1)');
 __t.ok(box.top >= line.bottom - 1 && box.top - line.bottom < 8, 'right under the caret line');
-return { peek: p, lineHeight: lh, focus: document.activeElement === document.querySelector('[data-testid=peek]') };
+__t.soft(p.targetShown, 'definition peek: the target line is in view ' + JSON.stringify(p));
+return { peek: p, lineHeight: lh, focus: document.activeElement === document.querySelector('[data-testid=peek]'), aligned: __t.aligned('definition peek open', true) };
 """, "peekDefinition")
 snap("e2e-1d-7-peek-definition.png")
 ev("no peek inside the peek", "__t.key({ key: ' ', code: 'Space', altKey: true }, document.querySelector('[data-testid=peek]')); await __t.sleep(300); return __cr.peek().kind")
@@ -330,21 +397,97 @@ window.__peekY = __t.top('pub fn make(n');
 __t.key({ key: ' ', code: 'Space', altKey: true, shiftKey: true }, window); return true;
 """)
 wait("uses peeked", "__cr.peek() && __cr.peek().kind === 'references' && __cr.peek().items.length >= 3 && __cr.peek().shown > 0", 10000)
-ev("arrow down picks the next; Esc closes; the line stayed", r"""
-await __t.sleep(200);
+ev("the uses peek opens with its list; the caret line is on screen", r"""
+await __t.sleep(400);
 const p0 = __cr.peek();
 // the caret line was scrolled just past the top (the back jump put line 28 at the top):
 // opening brought it to the top so the peek opens on screen; from here it holds
-const hiddenBefore = __peekY; window.__peekY = __t.top('pub fn make(n');
-__t.ok(hiddenBefore < 0 && __peekY >= 0 && __peekY < 30, 'brought to the top ' + hiddenBefore + ' -> ' + __peekY);
-__t.key({ key: 'ArrowDown', code: 'ArrowDown' }, document.querySelector('[data-testid=peek]')); await __t.sleep(400);
+window.__hiddenBefore = __peekY; window.__peekY = __t.top('pub fn make(n');
+__t.ok(__hiddenBefore < 0 && __peekY >= 0 && __peekY < 60, 'brought to the top ' + __hiddenBefore + ' -> ' + __peekY);
+__t.ok(document.querySelectorAll('[data-testid=peek] .cm-peek-row').length === p0.items.length, 'the list is shown');
+__t.soft(p0.targetShown, 'uses peek: the first place is in view');
+const sticky = [...document.querySelectorAll('.cm-sticky-row')].reduce((m, r) => Math.max(m, r.getBoundingClientRect().bottom), 0);
+const caret = __cr.lineTop('pub fn make(n');
+__t.soft(caret.top >= sticky - 1, 'uses peek: the caret line is not under the sticky rows ' + JSON.stringify({ sticky, caret }));
+return { first: p0, stickyBottom: sticky, caretTop: caret.top, aligned: __t.aligned('uses peek open', true) };
+""", "peekUsesOpen")
+snap("e2e-1d-8-peek-uses.png")
+ev("arrow down picks the second place", r"""
+__t.key({ key: 'ArrowDown', code: 'ArrowDown' }, document.querySelector('[data-testid=peek]')); await __t.sleep(500);
 const p1 = __cr.peek(); __t.ok(p1.index === 1, 'index ' + p1.index);
+__t.soft(p1.targetShown, 'uses peek: the second place is in view after arrow down');
 __t.near(__t.top('pub fn make(n'), __peekY, 'open');
+return { second: p1, aligned: __t.aligned('after arrow down in the peek', true) };
+""", "peekUsesSecond")
+snap("e2e-1d-8b-peek-uses-second.png")
+ev("arrow up back to the first; Esc closes; the line stayed", r"""
+__t.key({ key: 'ArrowUp', code: 'ArrowUp' }, document.querySelector('[data-testid=peek]')); await __t.sleep(500);
+const p2 = __cr.peek(); __t.ok(p2.index === 0, 'index ' + p2.index);
+__t.soft(p2.targetShown, 'uses peek: the first place is in view after arrow up');
+const aligned = __t.aligned('after arrow up in the peek', true);
 __t.key({ key: 'Escape', code: 'Escape' }, document.querySelector('[data-testid=peek]')); await __t.sleep(300);
 __t.ok(__cr.peek() === null, 'closed'); __t.near(__t.top('pub fn make(n'), __peekY, 'closed');
-return { first: p0, second: p1, caretLineBefore: hiddenBefore, caretLineOpen: __peekY };
+return { back: p2.index, caretLineBefore: __hiddenBefore, caretLineOpen: __peekY, aligned, closedAligned: __t.aligned('peek closed') };
 """, "peekUses")
-snap("e2e-1d-8-peek-uses.png")
+ev("peek from the last line on screen: scrolled just enough to show the box, the caret line stays", r"""
+const sc = __t.scroller();
+__cr.scrollTo(150); await __t.sleep(300);
+// the visible bottom is the scroller's top plus its client height (a scroll bar is not visible code)
+const bottom = () => sc.getBoundingClientRect().top + sc.clientHeight;
+// the line's own box (its text is shorter than the line height)
+const lineBox = () => [...document.querySelectorAll('.cm-content > .cm-line')].find((l) => l.textContent.includes('Thing::make(9)')).getBoundingClientRect();
+for (let i = 0; i < 2; i++) { const l = lineBox(); sc.scrollTop += l.bottom - bottom(); await __t.sleep(300); }
+const before = lineBox();
+__t.ok(before.bottom <= bottom() + 1 && before.bottom > bottom() - 30, 'the caret line is the last on screen ' + JSON.stringify([before, bottom(), sc.getBoundingClientRect().bottom, sc.scrollTop, sc.scrollHeight, sc.clientHeight]));
+__cr.place('make(9)'); await __t.sleep(50);
+window.__st0 = sc.scrollTop;
+window.__slog = []; const t0 = performance.now(); sc.addEventListener('scroll', () => __slog.push([Math.round(performance.now() - t0), Math.round(sc.scrollTop), document.querySelector('[data-testid=peek]') ? Math.round(document.querySelector('[data-testid=peek]').getBoundingClientRect().height) : 0]));
+__t.key({ key: ' ', code: 'Space', altKey: true }, window);
+return before;
+""")
+wait("bottom peek drawn", "__cr.peek() && __cr.peek().items.length === 1 && __cr.peek().shown > 0", 10000)
+ev("the box's bottom is on screen and the caret line too", r"""
+await __t.sleep(600);
+const sc = __t.scroller(); const r = sc.getBoundingClientRect(); const scb = { top: r.top, bottom: r.top + sc.clientHeight };
+const box = document.querySelector('[data-testid=peek]').getBoundingClientRect();
+const line = [...document.querySelectorAll('.cm-content > .cm-line')].find((l) => l.textContent.includes('Thing::make(9)')).getBoundingClientRect();
+__t.soft(box.bottom <= scb.bottom + 1, 'bottom peek: the box ends on screen ' + JSON.stringify({ box: [box.top, box.bottom], screen: [scb.top, scb.bottom] }));
+__t.soft(line.top >= scb.top - 1 && line.bottom <= scb.bottom + 1, 'bottom peek: the caret line is on screen ' + JSON.stringify(line));
+// the least scroll: the box's bottom is at the screen's bottom (within its 4 px of space)
+__t.soft(box.bottom >= scb.bottom - 12, 'bottom peek: scrolled no more than needed ' + (scb.bottom - box.bottom));
+const out = { box: [box.top, box.bottom], line: [line.top, line.bottom], screen: [scb.top, scb.bottom], scrolled: sc.scrollTop - __st0, scrolls: __slog, aligned: __t.aligned('peek opened at the bottom', false) };
+return out;
+""", "peekBottom")
+snap("e2e-1d-8c-peek-bottom.png")
+ev("close it", "__t.key({ key: 'Escape', code: 'Escape' }, document.querySelector('[data-testid=peek]')); await __t.sleep(200); return __cr.peek() === null")
+ev("Esc order: open the call picture of first(), then a peek", r"""
+__cr.scrollTo(28); await __t.sleep(300); __cr.place('first()'); await __t.sleep(50);
+__t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }, window);
+return true;
+""")
+wait("call picture shown", "__cr.relation() && __cr.relation().view", 20000)
+ev("peek at make(1) with the picture open", "__cr.place('make(1)'); await __t.sleep(50); __t.key({ key: ' ', code: 'Space', altKey: true }, window); return true")
+wait("peek over the picture", "__cr.peek() && __cr.peek().shown > 0", 10000)
+ev("Esc closes the peek first (focus in the peek), the picture stays", r"""
+await __t.sleep(200);
+__t.key({ key: 'Escape', code: 'Escape' }, document.querySelector('[data-testid=peek]')); await __t.sleep(300);
+const a = { peek: __cr.peek() !== null, picture: __cr.relation() !== null };
+__t.soft(!a.peek && a.picture, 'Esc in the peek: the peek closes first ' + JSON.stringify(a));
+if (a.peek) { __t.key({ key: 'Escape', code: 'Escape' }, document.querySelector('[data-testid=peek]')); await __t.sleep(200); }
+if (!__cr.relation()) { __cr.place('first()'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }, window); await __t.sleep(3000); }
+// again with the focus elsewhere (the page body)
+__cr.place('make(1)'); __t.key({ key: ' ', code: 'Space', altKey: true }, window); await __t.sleep(1500);
+document.activeElement && document.activeElement.blur(); await __t.sleep(50);
+__t.key({ key: 'Escape', code: 'Escape' }, document.body); await __t.sleep(300);
+const b = { peek: __cr.peek() !== null, picture: __cr.relation() !== null };
+__t.soft(!b.peek && b.picture, 'Esc elsewhere: the peek closes first ' + JSON.stringify(b));
+__t.key({ key: 'Escape', code: 'Escape' }, document.body); await __t.sleep(300);
+const c = { peek: __cr.peek() !== null, picture: __cr.relation() !== null };
+__t.soft(!c.peek && !c.picture, 'the next Esc closes the picture ' + JSON.stringify(c));
+if (__cr.peek()) { __t.key({ key: 'Escape', code: 'Escape' }, document.body); await __t.sleep(200); }
+if (__cr.relation()) { __t.key({ key: 'Escape', code: 'Escape' }, document.body); await __t.sleep(200); }
+return { inPeek: a, elsewhere: b, next: c };
+""", "escOrder")
 ev("peek at far(): its file is a link to outside the folder", "__cr.place('far()'); await __t.sleep(50); __t.key({ key: ' ', code: 'Space', altKey: true }, window); return true")
 wait("answered", "__cr.peek() && (__cr.peek().items.length > 0 || (__cr.peek().message && __cr.peek().message !== '묻는 중…'))", 10000)
 ev("where it is, not what it holds", r"""
@@ -382,7 +525,7 @@ wait("ty ready", "__cr.lsp().langs.python === 'ready'", 120000, "msTyReady")
 ev("docstrings typeset; ty asked inside a docstring", r"""
 await __t.sleep(300);
 const blocks = __cr.docBlocks();
-__t.ok(blocks.length === 3, 'three docstrings ' + JSON.stringify(blocks));
+__t.ok(blocks.length === 4, 'four docstrings ' + JSON.stringify(blocks));
 const line = __cr.lineText(9); const col = line.indexOf('``Box``') + 2; const col2 = line.indexOf('`Box` ') + 1;
 const inDoc = await __cr.ask('definition', 'm.py', 9, col);
 const inDoc2 = await __cr.ask('definition', 'm.py', 9, col2);
@@ -394,6 +537,21 @@ __t.ok(code.items.some((l) => l.path === 'm.py' && (l.start.line === 8 || l.star
 return { blocks, codeBox: fmt(code), insideDoubleBackticks: fmt(inDoc), insideBackticks: fmt(inDoc2), plainWordInDocstring: fmt(plain), prose };
 """, "tyDocstring")
 snap("e2e-1d-10-python.png")
+ev("typeset Python prose breaks at spaces", r"""
+__cr.scrollTo(__cr.state().docLines); await __t.sleep(500);
+const last = __cr.docBlocks().at(-1);
+const block = document.querySelector('.cm-doc-block[data-line="' + last.first + '"]');
+__t.ok(block, 'the last docstring drawn ' + JSON.stringify(last));
+const ps = [...block.querySelectorAll('.cm-doc-prose p')];
+const br = ps.map((p) => __t.breaks(p)); const bad = br.flatMap((b) => b.bad);
+__t.soft(bad.length === 0, 'typeset Python prose breaks at spaces: ' + JSON.stringify(bad.slice(0, 8)));
+__t.soft(br.filter((b) => b.rows > 1).length === 3, 'Python paragraph, word and address each wrap: ' + JSON.stringify(br.map((b) => b.rows)));
+const prose = block.querySelector('.cm-doc-prose');
+__t.soft(prose.scrollWidth <= prose.clientWidth + 1, 'nothing sticks out of the docstring: ' + [prose.scrollWidth, prose.clientWidth]);
+return { rows: br.map((b) => b.rows), bad: bad.slice(0, 8), aligned: __t.aligned('Python blocks') };
+""", "pythonBreaks")
+snap("e2e-1d-11-python-wrap.png")
+ev("no check recorded a failure", "const f = JSON.parse(localStorage.getItem('e2eFails') || '[]'); if (f.length) throw new Error(f.length + ' checks failed:\\n' + f.join('\\n')); return 0", "softFails")
 
 Path(__file__).with_name("reading_steps.json").write_text(json.dumps(S, ensure_ascii=False, indent=1) + "\n")
 print(len(S), "steps")

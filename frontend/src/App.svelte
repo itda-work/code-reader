@@ -1011,14 +1011,15 @@
     }
     if (e.ctrlKey) return;
     const overlay = quick || picker !== null || menu !== null;
-    if (e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && rel && !overlay) {
-      closeRelation();
+    // Esc closes the peek first, wherever the focus is; the next Esc the relation picture
+    if (peek && e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && !overlay) {
+      closePeek();
       e.preventDefault();
       e.stopPropagation();
       return;
     }
-    if (peek && e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && !overlay) {
-      closePeek();
+    if (e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && rel && !overlay) {
+      closeRelation();
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -1158,6 +1159,42 @@
           }
           const first = rows.find((x) => x.code);
           return { x0: r.left + pad, top: first?.top ?? r.top, lineHeight: v.defaultLineHeight, charWidth: v.defaultCharacterWidth, lines: v.state.doc.lines, rows };
+        },
+        /**
+         * Every line number shown on screen against the line it numbers: the
+         * difference of their tops in CSS px (drawn lines of the code only; a
+         * typeset block's number is checked against the block's top). `below`
+         * says the line is under the open peek.
+         */
+        gutterAlign: () => {
+          const v = code.editor();
+          if (!v) return null;
+          const sc = v.scrollDOM.getBoundingClientRect();
+          const peekBox = v.contentDOM.querySelector<HTMLElement>(".cm-peek");
+          const peekBottom = peekBox ? peekBox.getBoundingClientRect().bottom : null;
+          const rows: { n: number; num: number; line: number; d: number; below: boolean; block: boolean }[] = [];
+          for (const g of v.dom.querySelectorAll<HTMLElement>(".cm-lineNumbers .cm-gutterElement")) {
+            if (g.style.visibility === "hidden" || g.closest(".cm-editor") !== v.dom) continue; // not the peek's own numbers
+            const n = Number((g.textContent ?? "").replace(/\D/g, ""));
+            if (!n || n > v.state.doc.lines) continue;
+            const gr = g.getBoundingClientRect();
+            if (gr.bottom <= sc.top || gr.top >= sc.bottom) continue;
+            const from = v.state.doc.line(n).from;
+            let el: HTMLElement | null = null;
+            const block = v.contentDOM.querySelector<HTMLElement>(`:scope > .cm-doc-block[data-line="${n}"]`);
+            if (block) el = block;
+            else {
+              const at = v.domAtPos(from);
+              const node = at.node.nodeType === 1 ? (at.node as HTMLElement) : at.node.parentElement;
+              const line = node?.closest<HTMLElement>(".cm-line") ?? null;
+              if (line && line.parentElement === v.contentDOM) el = line;
+            }
+            if (!el) continue;
+            const top = el.getBoundingClientRect().top;
+            rows.push({ n, num: gr.top, line: top, d: gr.top - top, below: peekBottom !== null && top >= peekBottom - 1, block: !!block });
+          }
+          const worst = rows.reduce((m, r) => Math.max(m, Math.abs(r.d)), 0);
+          return { rows: rows.length, below: rows.filter((r) => r.below).length, worst, bad: rows.filter((r) => Math.abs(r.d) > 1).map((r) => [r.n, Math.round(r.d * 10) / 10]) };
         },
         scrollTo: (n: number) => {
           const v = code.editor();

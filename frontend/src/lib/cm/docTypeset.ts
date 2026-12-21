@@ -3,6 +3,8 @@
 // A block is shown as it is written (raw) when
 //   - the reader opened it by the mark next to its line number, or
 //   - the selection (a click, a jump, a search result, back/forward) is in it.
+//     While the mouse button is held for a drag, no block changes; the blocks
+//     the selection reached open once the button is let go.
 // The code lines keep their height and width; only the block's own height
 // differs, and the editor keeps the line at the top of the screen where it was
 // when a block opens or closes (CodeMirror's scroll anchor).
@@ -110,12 +112,17 @@ class DocWidget extends WidgetType {
 /** Open (raw) or close a block by hand: the effect carries the block's start offset. */
 export const toggleRaw = StateEffect.define<number>({ map: (v, ch) => ch.mapPos(v) });
 
+/** The mouse button went down in the code (true) or up again (false). */
+export const holdBlocks = StateEffect.define<boolean>();
+
 interface DocState {
   blocks: DocBlock[];
   /** start offsets of blocks opened by hand */
   manual: number[];
   /** a selection was ever set (the empty one at offset 0 of a new state does not count) */
   placed: boolean;
+  /** while a drag holds the button: the blocks raw when it went down */
+  held: number[] | null;
   deco: DecorationSet;
   marks: RangeSet<GutterMarker>;
   widgets: Map<string, DocWidget>;
@@ -151,7 +158,7 @@ function build(state: EditorState, s: Omit<DocState, "deco" | "marks">): Pick<Do
   const widgets = new Map<string, DocWidget>();
   for (const b of s.blocks) {
     const byHand = s.manual.includes(b.from);
-    const raw = byHand || (s.placed && touches(state, b));
+    const raw = byHand || (s.held ? s.held.includes(b.from) : s.placed && touches(state, b));
     marks.push(new NumberMark(b.firstLine, b.from, raw).range(b.from));
     if (raw) continue;
     const key = `${b.from}:${b.text}`;
@@ -175,14 +182,22 @@ function find(state: EditorState): DocBlock[] {
 
 export const docField = StateField.define<DocState>({
   create(state) {
-    const base = { blocks: find(state), manual: [], placed: false, widgets: new Map<string, DocWidget>() };
+    const base = { blocks: find(state), manual: [], placed: false, held: null, widgets: new Map<string, DocWidget>() };
     return { ...base, ...build(state, base) };
   },
   update(v, tr) {
-    let { blocks, manual, placed } = v;
+    let { blocks, manual, placed, held } = v;
     let changed = false;
-    if (tr.docChanged) manual = manual.map((p) => tr.changes.mapPos(p));
+    if (tr.docChanged) {
+      manual = manual.map((p) => tr.changes.mapPos(p));
+      if (held) held = held.map((p) => tr.changes.mapPos(p));
+    }
     for (const e of tr.effects) {
+      if (e.is(holdBlocks)) {
+        // what is drawn when the button goes down stays until it is let go
+        held = e.value ? blocks.filter((b) => !manual.includes(b.from) && v.placed && touches(tr.startState, b)).map((b) => b.from) : null;
+        changed = true;
+      }
       if (!e.is(toggleRaw)) continue;
       manual = manual.includes(e.value) ? manual.filter((p) => p !== e.value) : [...manual, e.value];
       changed = true;
@@ -197,7 +212,7 @@ export const docField = StateField.define<DocState>({
       changed = true;
     }
     if (!changed) return v;
-    const next = { blocks, manual, placed, widgets: v.widgets };
+    const next = { blocks, manual, placed, held, widgets: v.widgets };
     const built = build(tr.state, next);
     // keep the old sets when nothing drawn differs (no needless redraw)
     return { ...next, ...built };
@@ -230,11 +245,33 @@ const toggleClicks = ViewPlugin.fromClass(
     }
     down = (e: MouseEvent) => {
       const t = (e.target as HTMLElement).closest<HTMLElement>(".cm-doc-toggle");
+      if (!t && e.button === 0 && this.view.contentDOM.contains(e.target as Node) && !(e.target as HTMLElement).closest(".cm-doc-block, .cm-peek-wrap")) this.hold();
       if (!t || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
       this.view.dispatch({ effects: toggleRaw.of(Number(t.dataset.from)) });
     };
+    /**
+     * A press in the code may start a drag: hold the blocks as they are until
+     * the button is let go (after CodeMirror's own last selection step).
+     */
+    holding = false;
+    hold() {
+      if (this.holding) return;
+      this.holding = true;
+      this.view.dispatch({ effects: holdBlocks.of(true) });
+      const win = this.view.dom.ownerDocument.defaultView ?? window;
+      const up = () => {
+        win.removeEventListener("mouseup", up, true);
+        win.removeEventListener("blur", up);
+        setTimeout(() => {
+          this.holding = false;
+          if (this.view.dom.isConnected) this.view.dispatch({ effects: holdBlocks.of(false) });
+        });
+      };
+      win.addEventListener("mouseup", up, true);
+      win.addEventListener("blur", up);
+    }
     destroy() {
       this.view.dom.removeEventListener("mousedown", this.down);
     }
@@ -260,6 +297,9 @@ export const docTheme = EditorView.theme({
     color: "#c9d0f5",
     borderLeft: "2px solid #4a4f78",
     paddingLeft: "10px",
+    // rows break between words, Korean too; a word wider than the block still breaks
+    wordBreak: "keep-all",
+    overflowWrap: "anywhere",
     WebkitUserSelect: "text",
     userSelect: "text",
   },

@@ -34,14 +34,18 @@ let ids = 0;
  * scrollIntoView: that also scrolls every scrollable ancestor, and the peek
  * sits inside the code surface, whose lines must not move.
  */
-function centre(v: EditorView, pos: number) {
+function centre(v: EditorView, pos: number, tries = 4) {
   v.requestMeasure({
     read: (view) => {
       const b = view.lineBlockAt(pos);
-      return b.top + view.documentPadding.top + b.height / 2 - view.scrollDOM.clientHeight / 2;
+      return Math.max(0, b.top + view.documentPadding.top + b.height / 2 - view.scrollDOM.clientHeight / 2);
     },
     write: (top, view) => {
-      view.scrollDOM.scrollTop = Math.max(0, top);
+      if (Math.abs(view.scrollDOM.scrollTop - top) <= 1) return;
+      view.scrollDOM.scrollTop = top;
+      // after a new state the view's first heights are guesses and its own
+      // scroll keeping may move it again: look once more in the next frame
+      if (tries > 0) requestAnimationFrame(() => view.dom.isConnected && centre(view, pos, tries - 1));
     },
   });
 }
@@ -254,6 +258,13 @@ export class PeekBox implements PeekHost {
       items: this.items.map((i) => ({ path: i.loc.path, line: i.loc.start.line, outside: i.loc.outside ?? "", stale: i.stale })),
       shown: this.view && this.code.style.display !== "none" ? this.view.state.doc.length : 0,
       target: this.view?.dom.querySelector(".cm-peek-target")?.textContent ?? null,
+      // the target line is inside the small view's visible part
+      targetShown: (() => {
+        const t = this.view?.dom.querySelector(".cm-peek-target");
+        if (!t || !this.view) return false;
+        const r = t.getBoundingClientRect(), s = this.view.scrollDOM.getBoundingClientRect();
+        return r.top >= s.top - 1 && r.bottom <= s.bottom + 1;
+      })(),
       note: this.note.style.display !== "none" ? this.note.textContent : "",
       height: this.dom.getBoundingClientRect().height,
     };

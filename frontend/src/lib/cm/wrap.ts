@@ -47,4 +47,13 @@ const hanging = ViewPlugin.fromClass(
   { decorations: (v) => v.decorations },
 );
 
-export const proseWrap = [EditorView.lineWrapping, hanging];
+/**
+ * Rows break between words, also in Korean (whose syllables the browser
+ * would otherwise break between); a word or address wider than the window
+ * still breaks where it must.
+ */
+const wordRows = EditorView.theme({
+  "& .cm-content.cm-lineWrapping": { wordBreak: "keep-all", overflowWrap: "anywhere" },
+});
+
+export const proseWrap = [EditorView.lineWrapping, hanging, wordRows];

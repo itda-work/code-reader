@@ -7,6 +7,7 @@
   import { hasLineOver, isProseFile } from "../lib/prose";
   import { DocLinks, type LinkAsk } from "../lib/doclinks";
   import { setPeek, type PeekHost } from "../lib/cm/peek";
+  import { stickyCover } from "../lib/cm/sticky";
   import type { Location } from "../lib/bridge/types";
   import { eagerLanguage, languageFor } from "../lib/cm/langs";
   import {
@@ -72,7 +73,7 @@
     view.scrollDOM.addEventListener("scroll", () => viewportLater(), { passive: true });
     new ResizeObserver(() => viewportLater()).observe(view.scrollDOM);
     dom.addEventListener("mousedown", (e) => {
-      if ((e.target as HTMLElement).closest(".cm-peek")) return; // the peek handles its own clicks
+      if ((e.target as HTMLElement).closest(".cm-peek-wrap")) return; // the peek handles its own clicks
       if (e.button === 0) {
         const to = DocLinks.target(e.target as HTMLElement);
         if (to) {
@@ -95,7 +96,7 @@
     });
     dom.addEventListener("blur", () => setTimeout(dropStaleSelection, 0));
     dom.addEventListener("contextmenu", (e) => {
-      if ((e.target as HTMLElement).closest(".cm-doc-block, .cm-peek")) return; // prose and the peek: the page's own menu (copy)
+      if ((e.target as HTMLElement).closest(".cm-doc-block, .cm-peek-wrap")) return; // prose and the peek: the page's own menu (copy)
       const at = spotAt(e.clientX, e.clientY);
       if (!at || !view) return;
       e.preventDefault();
@@ -190,11 +191,13 @@
     // where they are. If the caret line is not on screen (scrolled past
     // since the caret was put there), bring it to the top first, so the
     // peek opens where the reader sees it instead of pushing the screen.
+    // (the top is under the sticky rows that would hold that line)
     const b = view.lineBlockAt(view.state.doc.line(line).from);
+    const cover = stickyCover(view, line);
     const top = s.scrollTop - view.documentPadding.top;
-    const shown = b.top >= top - 1 && b.bottom <= top + s.clientHeight + 1;
+    const shown = b.top >= top + cover - 1 && b.bottom <= top + s.clientHeight + 1;
     view.dispatch({
-      effects: shown ? setPeek.of({ line, host }) : [setPeek.of({ line, host }), EditorView.scrollIntoView(b.from, { y: "start" })],
+      effects: shown ? setPeek.of({ line, host }) : [setPeek.of({ line, host }), EditorView.scrollIntoView(b.from, { y: "start", yMargin: cover })],
     });
   }
 

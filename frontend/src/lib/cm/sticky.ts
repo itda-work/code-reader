@@ -41,6 +41,16 @@ export function scopesAt(state: EditorState, line: number): number[] {
   return out.slice(-MAX_ROWS);
 }
 
+/**
+ * How much of the top the sticky rows would cover with 1-based `line` at the
+ * top (0 when sticky scopes are not shown): a line put "at the top" for the
+ * reader goes this far down, so the rows do not hide it.
+ */
+export function stickyCover(view: EditorView, line: number): number {
+  if (!view.dom.querySelector(".cm-sticky")) return 0;
+  return scopesAt(view.state, line).length * view.defaultLineHeight;
+}
+
 class Sticky {
   dom: HTMLDivElement;
   rows: number[] = [];
