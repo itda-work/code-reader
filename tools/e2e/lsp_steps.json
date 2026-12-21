@@ -1,0 +1,320 @@
+[
+ {
+  "label": "ready with the repository from the command line",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 20000
+ },
+ {
+  "label": "helpers; open src/lib.rs",
+  "eval": "window.__t = { key: (o) => window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true }, o))), sleep: (ms) => new Promise(r => setTimeout(r, ms)), ok: (c, m) => { if (!c) throw new Error(m + ' ' + JSON.stringify(__cr.lsp())); }, type: async (sel, text) => { const i = document.querySelector(sel); i.value = ''; for (const c of text) { i.value += c; i.dispatchEvent(new Event('input', { bubbles: true })); await __t.sleep(30); } }, rows: () => [...document.querySelectorAll('[data-testid=location-list] .row')].map(r => r.dataset.path + ':' + r.dataset.line) }; await __cr.open('src/lib.rs'); return true"
+ },
+ {
+  "label": "untrusted: the band asks, reading works",
+  "wait": "document.querySelector('[data-testid=trust-band]') && __cr.lsp().langs.rust === 'untrusted' && __cr.state().docLines > 10",
+  "timeout": 5000
+ },
+ {
+  "label": "untrusted state",
+  "eval": "return { lsp: __cr.lsp(), band: document.querySelector('[data-testid=trust-band]').innerText }",
+  "save": "untrusted"
+ },
+ {
+  "label": "band details",
+  "eval": "document.querySelector('[data-testid=trust-band] .link').click(); await __t.sleep(100); return [...document.querySelectorAll('[data-testid=trust-band] li')].map(l => l.textContent)",
+  "save": "bandDetails"
+ },
+ {
+  "snapshot": "e2e-lsp-1-band.png"
+ },
+ {
+  "label": "cmd+B before trusting explains why",
+  "eval": "__cr.place('helper()', 0); __t.key({ key: 'b', code: 'KeyB', metaKey: true }); return true"
+ },
+ {
+  "label": "notice says untrusted",
+  "wait": "__cr.lsp().notice.includes('신뢰')",
+  "timeout": 3000
+ },
+ {
+  "label": "trust the folder",
+  "eval": "const n = __cr.lsp().notice; document.querySelector('[data-testid=trust-on]').click(); return n",
+  "save": "untrustedNotice"
+ },
+ {
+  "label": "rust-analyzer ready, band gone",
+  "wait": "__cr.lsp().langs.rust === 'ready' && !document.querySelector('[data-testid=trust-band]')",
+  "timeout": 180000,
+  "save": "msToRustReady"
+ },
+ {
+  "label": "status bar",
+  "eval": "return __cr.lsp().statusText",
+  "save": "statusReady"
+ },
+ {
+  "label": "go to definition (cmd+B) from the use on line 11",
+  "eval": "const at = __cr.place('helper() + 1', 0); __t.ok(at && at.line === 11, 'place'); __t.key({ key: 'b', code: 'KeyB', metaKey: true }); return at"
+ },
+ {
+  "label": "landed on the definition",
+  "wait": "__cr.lsp().selection === 'helper' && __cr.lsp().caret.line === 4 && __cr.state().canBack",
+  "timeout": 10000
+ },
+ {
+  "label": "definition result",
+  "eval": "return { caret: __cr.lsp().caret, selection: __cr.lsp().selection, canBack: __cr.state().canBack }",
+  "save": "definition"
+ },
+ {
+  "label": "uses (alt+F7) on the definition",
+  "eval": "__t.key({ key: 'F7', code: 'F7', altKey: true }); return true"
+ },
+ {
+  "label": "uses list final",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.state === 'final' && __cr.lsp().panel.n === 3",
+  "timeout": 20000
+ },
+ {
+  "label": "uses list content",
+  "eval": "return { panel: __cr.lsp().panel, rows: __t.rows(), note: document.querySelector('[data-testid=location-note]').textContent.trim(), limit: document.querySelector('[data-testid=location-list] .limit')?.textContent, files: [...document.querySelectorAll('[data-testid=location-list] .file')].map(f => f.textContent.trim()) }",
+  "save": "uses"
+ },
+ {
+  "snapshot": "e2e-lsp-2-uses.png"
+ },
+ {
+  "label": "keyboard in the list: down, down, Enter opens the third use",
+  "eval": "const l = document.querySelector('[data-testid=location-list]'); l.focus(); const k = (key) => l.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); k('ArrowDown'); k('ArrowDown'); k('Enter'); return true"
+ },
+ {
+  "label": "src/shapes.rs shown, list still open",
+  "wait": "__cr.state().path === 'src/shapes.rs' && __cr.lsp().selection === 'helper' && __cr.lsp().panel",
+  "timeout": 5000
+ },
+ {
+  "snapshot": "e2e-lsp-3-use-opened.png"
+ },
+ {
+  "label": "Esc closes the list",
+  "eval": "document.querySelector('[data-testid=location-list]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await __t.sleep(100); __t.ok(!__cr.lsp().panel, 'panel closed'); return true"
+ },
+ {
+  "label": "outline (cmd+F12) while reading second()",
+  "eval": "await __cr.open('src/lib.rs'); __cr.place('helper() + 1'); __t.key({ key: 'F12', code: 'F12', metaKey: true }); return true"
+ },
+ {
+  "label": "outline shown",
+  "wait": "document.querySelectorAll('[data-testid=outline] .item').length >= 4 && document.querySelector('[data-testid=outline] .item.current')?.dataset.name === 'second'",
+  "timeout": 10000
+ },
+ {
+  "label": "outline content and current symbol",
+  "eval": "return { items: [...document.querySelectorAll('[data-testid=outline] .item')].map(i => i.dataset.name), current: document.querySelector('[data-testid=outline] .item.current')?.dataset.name }",
+  "save": "outline"
+ },
+ {
+  "snapshot": "e2e-lsp-4-outline.png"
+ },
+ {
+  "label": "filter 'fir' and Enter",
+  "eval": "await __t.type('[data-testid=symbol-input]', 'fir'); document.querySelector('[data-testid=symbol-input]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true"
+ },
+ {
+  "label": "jumped to first()",
+  "wait": "__cr.lsp().picker === null && __cr.lsp().caret.line === 8 && __cr.lsp().selection === 'first'",
+  "timeout": 5000
+ },
+ {
+  "label": "symbol quick open (alt+cmd+O)",
+  "eval": "__t.key({ key: 'ø', code: 'KeyO', altKey: true, metaKey: true }); await __t.sleep(50); __t.ok(document.querySelector('[data-testid=symbol-open]'), 'symbol popup'); await __t.type('[data-testid=symbol-input]', 'Square'); return true"
+ },
+ {
+  "label": "symbol found",
+  "wait": "document.querySelector('[data-testid=symbol-open] .item[data-name=Square]')",
+  "timeout": 10000
+ },
+ {
+  "label": "symbol results",
+  "eval": "return [...document.querySelectorAll('[data-testid=symbol-open] .item')].map(i => i.textContent.trim().replace(/\\s+/g, ' '))",
+  "save": "symbols"
+ },
+ {
+  "snapshot": "e2e-lsp-5-symbols.png"
+ },
+ {
+  "label": "Enter opens it",
+  "eval": "document.querySelector('[data-testid=symbol-input]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true"
+ },
+ {
+  "label": "src/shapes.rs at Square",
+  "wait": "__cr.state().path === 'src/shapes.rs' && __cr.lsp().selection === 'Square'",
+  "timeout": 5000
+ },
+ {
+  "label": "Python file; ty starts",
+  "eval": "await __cr.open('pkg/use.py'); return true"
+ },
+ {
+  "label": "ty ready",
+  "wait": "__cr.lsp().langs.python === 'ready'",
+  "timeout": 60000,
+  "save": "msToPythonReady"
+ },
+ {
+  "label": "cmd+click on helper after Korean and emoji",
+  "eval": "const c = __cr.coordsOf('helper()', 0); __t.ok(c, 'coords'); document.querySelector('.cm-content').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: c.x, clientY: c.y, button: 0, metaKey: true })); return c"
+ },
+ {
+  "label": "pkg/core.py at the definition",
+  "wait": "__cr.state().path === 'pkg/core.py' && __cr.lsp().selection === 'helper'",
+  "timeout": 10000
+ },
+ {
+  "label": "cmd+click on the definition itself shows its uses",
+  "eval": "const c = __cr.coordsOf('helper', 0); document.querySelector('.cm-content').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: c.x, clientY: c.y, button: 0, metaKey: true })); return c"
+ },
+ {
+  "label": "uses of helper in Python",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.kind === 'references' && __cr.lsp().panel.state === 'final' && __cr.lsp().panel.n === 1",
+  "timeout": 10000
+ },
+ {
+  "label": "python uses",
+  "eval": "const r = { rows: __t.rows(), preview: document.querySelector('[data-testid=location-list] .row .pv')?.textContent }; document.querySelector('[data-testid=location-list]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return r",
+  "save": "pythonUses"
+ },
+ {
+  "label": "right-click menu",
+  "eval": "const c = __cr.coordsOf('helper', 0); document.querySelector('.cm-content').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: c.x, clientY: c.y, button: 2 })); await __t.sleep(100); const m = document.querySelector('[data-testid=context-menu]'); __t.ok(m, 'menu'); return [...m.querySelectorAll('.item')].map(i => i.textContent.trim().replace(/\\s+/g, ' '))",
+  "save": "contextMenu"
+ },
+ {
+  "snapshot": "e2e-lsp-6-menu.png"
+ },
+ {
+  "label": "menu: uses",
+  "eval": "const items = [...document.querySelectorAll('[data-testid=context-menu] .item')]; items.find(i => i.textContent.includes('사용처')).click(); return true"
+ },
+ {
+  "label": "uses from the menu",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.state === 'final' && __cr.lsp().panel.n === 1",
+  "timeout": 10000
+ },
+ {
+  "label": "follow disk changes (Rust): uses of helper open, second row chosen",
+  "eval": "await __cr.open('src/lib.rs'); __cr.place('helper', 0); __t.key({ key: 'F7', code: 'F7', altKey: true }); return true"
+ },
+ {
+  "label": "3 uses",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.state === 'final' && __cr.lsp().panel.n === 3",
+  "timeout": 20000
+ },
+ {
+  "label": "choose the second row",
+  "eval": "const l = document.querySelector('[data-testid=location-list]'); l.focus(); l.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); await __t.sleep(50); return document.querySelector('[data-testid=location-list] .row.sel').dataset.line",
+  "save": "rustChosenBefore"
+ },
+ {
+  "label": "an agent adds a call in a file never opened",
+  "sh": "printf 'pub fn spare2() -> u32 {\\n    crate::helper()\\n}\\n' >> \"$E2E_REPO/src/spare.rs\""
+ },
+ {
+  "label": "the open list becomes 4 without touching the screen",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.state === 'final' && __cr.lsp().panel.n === 4",
+  "timeout": 15000
+ },
+ {
+  "label": "rust after",
+  "eval": "return { rows: __t.rows(), chosen: (r => r.dataset.path + ':' + r.dataset.line)(document.querySelector('[data-testid=location-list] .row.sel')), stale: !!document.querySelector('[data-testid=location-stale]') }",
+  "save": "rustFollowed"
+ },
+ {
+  "label": "chosen row kept",
+  "eval": "const r = document.querySelector('[data-testid=location-list] .row.sel'); __t.ok(r.dataset.path === 'src/lib.rs' && r.dataset.line === '11', 'chosen row kept'); return true"
+ },
+ {
+  "label": "follow disk changes (Python): uses of helper from its definition",
+  "eval": "document.querySelector('[data-testid=location-list]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await __cr.open('pkg/core.py'); __cr.place('helper', 0); __t.key({ key: 'F7', code: 'F7', altKey: true }); return true"
+ },
+ {
+  "label": "1 use",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.state === 'final' && __cr.lsp().panel.n === 1",
+  "timeout": 20000
+ },
+ {
+  "label": "an agent adds a call in a Python file never opened",
+  "sh": "printf '\\n\\ndef spare2() -> int:\\n    return helper()\\n' >> \"$E2E_REPO/pkg/spare.py\""
+ },
+ {
+  "label": "the open list becomes 2",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.n === 2",
+  "timeout": 15000
+ },
+ {
+  "label": "python after",
+  "eval": "return { rows: __t.rows(), state: __cr.lsp().panel.state, stale: __cr.lsp().panel.stale }",
+  "save": "pythonFollowed"
+ },
+ {
+  "label": "the asked word changes on disk (helper renamed at the asked place)",
+  "sh": "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); open(p,'w').write(s.replace('def helper(', 'def helper_x('))\" \"$E2E_REPO/pkg/core.py\""
+ },
+ {
+  "label": "stale shown, list kept",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.stale && document.querySelector('[data-testid=location-stale]')",
+  "timeout": 15000
+ },
+ {
+  "label": "stale state",
+  "eval": "return { panel: __cr.lsp().panel, note: document.querySelector('[data-testid=location-stale]').textContent }",
+  "save": "stale"
+ },
+ {
+  "snapshot": "e2e-lsp-8-stale.png"
+ },
+ {
+  "label": "outline follows the current file",
+  "eval": "document.querySelector('[data-testid=location-list]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await __cr.open('pkg/spare.py'); __t.key({ key: 'F12', code: 'F12', metaKey: true }); return true"
+ },
+ {
+  "label": "outline spare, spare2",
+  "wait": "[...document.querySelectorAll('[data-testid=outline] .item')].map(i => i.dataset.name).join(',') === 'spare,spare2'",
+  "timeout": 10000
+ },
+ {
+  "label": "an agent adds a function to the shown file",
+  "sh": "printf '\\n\\ndef spare3() -> int:\\n    return 3\\n' >> \"$E2E_REPO/pkg/spare.py\""
+ },
+ {
+  "label": "outline has spare3",
+  "wait": "[...document.querySelectorAll('[data-testid=outline] .item')].map(i => i.dataset.name).includes('spare3')",
+  "timeout": 15000
+ },
+ {
+  "label": "close outline",
+  "eval": "document.querySelector('[data-testid=symbol-input]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return [...document.querySelectorAll('[data-testid=outline] .item')].length",
+  "save": "outlineAfterClose"
+ },
+ {
+  "label": "record the language server processes while both run",
+  "sh": "ps -axo ppid=,pid=,comm= | awk -v p=$E2E_HPID '$1==p' > $E2E_OUT/servers-running.txt; test -s $E2E_OUT/servers-running.txt"
+ },
+ {
+  "label": "take trust back from the status bar",
+  "eval": "document.querySelector('[data-testid=location-list]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); document.querySelector('[data-testid=lang-status]').click(); await __t.sleep(100); const d = document.querySelector('[data-testid=lang-detail]').innerText; document.querySelector('[data-testid=trust-off]').click(); return d",
+  "save": "detailBeforeRevoke"
+ },
+ {
+  "label": "untrusted again",
+  "wait": "__cr.lsp().trusted === false && __cr.lsp().langs.python === 'untrusted' && __cr.lsp().langs.rust === 'untrusted'",
+  "timeout": 10000
+ },
+ {
+  "label": "after revoking",
+  "eval": "return __cr.lsp()",
+  "save": "afterRevoke"
+ },
+ {
+  "snapshot": "e2e-lsp-7-final.png"
+ }
+]

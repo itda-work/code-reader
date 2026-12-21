@@ -37,6 +37,25 @@ describe("History", () => {
     expect(h.current).toEqual({ path: "a", line: 30 });
   });
 
+  it("a jump in the same file is its own entry", () => {
+    const h = new History();
+    h.visit({ path: "a.rs", line: 1 });
+    h.jump({ path: "a.rs", line: 40, target: 46 }, 90);
+    expect(h.canBack).toBe(true);
+    expect(h.back(40)).toEqual({ path: "a.rs", line: 90 });
+    expect(h.forward()).toEqual({ path: "a.rs", line: 40, target: 46 });
+    h.jump({ path: "a.rs", line: 40, target: 46 }, 40);
+    expect(h.canForward).toBe(false);
+    expect(h.back()).toEqual({ path: "a.rs", line: 90 });
+  });
+
+  it("a jump in a short file (top line unchanged) is still recorded", () => {
+    const h = new History();
+    h.visit({ path: "a.rs", line: 1 });
+    h.jump({ path: "a.rs", line: 1, target: 4 }, 1);
+    expect(h.canBack).toBe(true);
+  });
+
   it("is bounded", () => {
     const h = new History(3);
     for (const p of ["a", "b", "c", "d"]) h.visit({ path: p, line: 1 });

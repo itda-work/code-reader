@@ -5,20 +5,54 @@
   import type { EditorView } from "@codemirror/view";
   import type { FileData } from "../lib/bridge/types";
   import { eagerLanguage, languageFor } from "../lib/cm/langs";
-  import { language, makeState, makeView, openFind, replaceDoc, scrollToLine, topLine } from "../lib/cm/editor";
+  import {
+    clearTarget, language, lineCol, makeState, makeView, offsetOf, openFind, replaceDoc, reveal, scrollToLine, topLine,
+  } from "../lib/cm/editor";
+  import type { Spot } from "../lib/nav";
 
   interface Props {
     onlanguage?: (name: string) => void;
+    /** ⌘-click on the code, at a document position. */
+    onnavclick?: (at: Spot) => void;
+    /** Right-click on the code. */
+    oncontext?: (at: Spot, x: number, y: number) => void;
   }
-  let { onlanguage }: Props = $props();
+  let { onlanguage, onnavclick, oncontext }: Props = $props();
 
   let host: HTMLDivElement;
   let view: EditorView | null = null;
   let shownPath = "";
   let seq = 0;
 
+  function spotAt(x: number, y: number): Spot | null {
+    if (!view) return null;
+    const pos = view.posAtCoords({ x, y });
+    return pos == null ? null : lineCol(view, pos);
+  }
+
   onMount(() => {
     view = makeView(host);
+    const dom = view.contentDOM;
+    dom.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || !e.metaKey) return;
+      const at = spotAt(e.clientX, e.clientY);
+      if (!at) return;
+      e.preventDefault();
+      onnavclick?.(at);
+    });
+    dom.addEventListener("contextmenu", (e) => {
+      const at = spotAt(e.clientX, e.clientY);
+      if (!at || !view) return;
+      e.preventDefault();
+      // the menu acts on the clicked place
+      const off = offsetOf(view, at.line, at.col);
+      view.dispatch({ selection: { anchor: off } });
+      oncontext?.(at, e.clientX, e.clientY);
+    });
+    const hover = (e: KeyboardEvent | MouseEvent) => view?.dom.classList.toggle("cm-nav-hover", e.metaKey);
+    window.addEventListener("keydown", hover);
+    window.addEventListener("keyup", hover);
+    dom.addEventListener("mousemove", hover);
   });
   onDestroy(() => view?.destroy());
 
@@ -55,6 +89,24 @@
 
   export function currentLine(): number {
     return view ? topLine(view) : 1;
+  }
+
+  /** Where the selection's head is (the place ⌘B and friends ask about). */
+  export function caret(): Spot | null {
+    if (!view) return null;
+    return lineCol(view, view.state.selection.main.head);
+  }
+
+  /** Mark a range and bring it into view. */
+  export function revealRange(start: Spot, end: Spot) {
+    if (!view) return;
+    const from = offsetOf(view, start.line, start.col);
+    const to = Math.max(from, offsetOf(view, end.line, end.col));
+    reveal(view, from, to);
+  }
+
+  export function clearMark() {
+    if (view) clearTarget(view);
   }
 
   export function find() {

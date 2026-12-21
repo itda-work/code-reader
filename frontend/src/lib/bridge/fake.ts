@@ -1,5 +1,5 @@
 // In-memory backend for unit tests and for opening the screen without an app.
-import type { Backend, FileData, TypographyInfo } from "./types";
+import type { Answer, Backend, FileData, LangStatus, TypographyInfo } from "./types";
 
 export const defaultTypography: TypographyInfo = {
   profile: {
@@ -13,6 +13,9 @@ export const defaultTypography: TypographyInfo = {
   },
   font: { family: "Menlo", url: "", source: "system", fallback: true, wanted: "Droid Sans Mono Slashed", file: "" },
 };
+
+const noServer: LangStatus = { lang: "", server: "", state: "missing", restarts: 0, gen: 0 };
+const noAnswer: Answer = { state: "unavailable", reason: "no language server", server: noServer, items: [], outside: 0 };
 
 export interface FakeBackend extends Backend {
   files: Map<string, string>;
@@ -47,6 +50,16 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true): 
     watchFile: async () => {},
     setTitle: async () => {},
     onFileChanged(cb) { listeners.add(cb); return () => listeners.delete(cb); },
+    trust: async () => ({ path: "/repo", trusted: false, policy: "ask-once-per-folder", consequences: [] }),
+    setTrust: async (on) => ({ path: "/repo", trusted: on, policy: "ask-once-per-folder", consequences: [] }),
+    languages: async () => [],
+    definition: async () => noAnswer,
+    references: async () => noAnswer,
+    implementation: async () => noAnswer,
+    outline: async () => ({ state: "unavailable", reason: "no language server", server: noServer, symbols: [] }),
+    symbols: async () => ({ state: "unavailable", reason: "no language server", server: noServer, symbols: [] }),
+    onLangStatus() { return () => {}; },
+    onLangChanged() { return () => {}; },
     change(p, content) {
       if (content === null) map.delete(p); else map.set(p, content);
       listeners.forEach((cb) => cb(p));

@@ -1,0 +1,481 @@
+package lsp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/itda-work/code-reader/internal/settings"
+	"github.com/itda-work/code-reader/internal/watch"
+)
+
+// The test binary doubles as a fake language server: run with the arguments
+// "fake-lsp <mode> <log file>" it speaks LSP on stdin/stdout.
+func TestMain(m *testing.M) {
+	if len(os.Args) >= 4 && os.Args[1] == "fake-lsp" {
+		fakeServer(os.Args[2], os.Args[3])
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func fakeServer(mode, logPath string) {
+	logf, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	defer logf.Close()
+	var lmu sync.Mutex
+	logLine := func(s string) {
+		lmu.Lock()
+		fmt.Fprintln(logf, s)
+		lmu.Unlock()
+	}
+	logLine("start " + mode)
+	r := bufio.NewReader(os.Stdin)
+	var wmu sync.Mutex
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		wmu.Lock()
+		fmt.Fprintf(os.Stdout, "Content-Length: %d\r\n\r\n%s", len(b), b)
+		wmu.Unlock()
+	}
+	var root string
+	for {
+		msg, err := readMessage(r)
+		if err != nil {
+			logLine("eof")
+			return
+		}
+		if msg.Method != "" {
+			logLine("got " + msg.Method)
+		}
+		reply := func(result any) {
+			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
+		}
+		switch msg.Method {
+		case "initialize":
+			if mode == "noinit" {
+				continue
+			}
+			var p struct {
+				RootPath string `json:"rootPath"`
+			}
+			json.Unmarshal(msg.Params, &p)
+			root = p.RootPath
+			reply(map[string]any{"capabilities": map[string]any{
+				"definitionProvider": true, "referencesProvider": true, "documentSymbolProvider": true,
+				"implementationProvider": false, "workspaceSymbolProvider": true,
+			}, "serverInfo": map[string]any{"name": "fake"}})
+		case "initialized":
+			// a server-to-client request; the answer is logged
+			send(map[string]any{"jsonrpc": "2.0", "id": "c1", "method": "workspace/configuration",
+				"params": map[string]any{"items": []any{map[string]any{"section": "fake"}}}})
+			send(map[string]any{"jsonrpc": "2.0", "id": "c2", "method": "client/registerCapability",
+				"params": map[string]any{"registrations": []any{map[string]any{"id": "w", "method": "workspace/didChangeWatchedFiles",
+					"registerOptions": map[string]any{"watchers": []any{map[string]any{"globPattern": "**/*.fk"}}}}}}})
+			if mode == "crash" {
+				logLine("crashing")
+				fmt.Fprintln(os.Stderr, "crash "+strings.Repeat("x", 2000))
+				os.Exit(3)
+			}
+		case "textDocument/definition":
+			if mode == "hang" {
+				continue
+			}
+			loc := func(p string, line int) map[string]any {
+				return map[string]any{"uri": fileURI(p), "range": map[string]any{
+					"start": map[string]any{"line": line, "character": 2}, "end": map[string]any{"line": line, "character": 5}}}
+			}
+			reply([]any{
+				loc(filepath.Join(root, "a.fk"), 1),
+				loc(filepath.Join(root, "sub", "b.fk"), 0),
+				loc(filepath.Join(root, "escape", "c.fk"), 0), // through a link that leads out
+				loc(filepath.Join(root, "..", "outside", "d.fk"), 0),
+				loc("/nonexistent/stdlib/lib.rs", 10),
+				loc(filepath.Join(root, "a.fk"), 1), // duplicate
+			})
+		case "textDocument/references":
+			reply([]any{})
+		case "shutdown":
+			reply(nil)
+		case "exit":
+			logLine("exit")
+			return
+		case "workspace/didChangeWatchedFiles":
+			logLine("changes " + string(msg.Params))
+		case "textDocument/didOpen", "textDocument/didChange":
+			logLine("doc " + string(msg.Params))
+		case "":
+			if msg.ID != nil {
+				logLine("answer " + string(*msg.ID) + " " + string(msg.Result))
+			}
+		}
+	}
+}
+
+func fakeManager(t *testing.T, mode string, trusted bool) (*fixture, string) {
+	t.Helper()
+	f := newFixture(t, map[string]string{
+		"a.fk":     "zero\none two\n",
+		"sub/b.fk": "b\n",
+		"x.rs":     "fn main() {}\n",
+	}, trusted)
+	base := filepath.Dir(f.root)
+	writeFiles(t, base, map[string]string{"outside/c.fk": "secret\n", "outside/d.fk": "secret\n"})
+	if err := os.Symlink(filepath.Join(base, "outside"), filepath.Join(f.root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(base, "fake.log")
+	f.m.Close()
+	f.m = NewManager(Options{Repo: f.repo, Trust: f.trust, CacheDir: filepath.Join(f.data, "cache"),
+		Servers:  map[string]settings.LanguageServer{"rust": {Command: os.Args[0], Args: []string{"fake-lsp", mode, logPath}}},
+		Interval: 100 * time.Millisecond})
+	return f, logPath
+}
+
+func readLog(path string) string {
+	b, _ := os.ReadFile(path)
+	return string(b)
+}
+
+func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
+	t.Helper()
+	end := time.Now().Add(d)
+	for time.Now().Before(end) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// Test 1: framing, answering the server's requests, filtering locations.
+func TestFakeServerAnswers(t *testing.T) {
+	f, logPath := fakeManager(t, "normal", true)
+	ctx := context.Background()
+	a := f.m.Definition(ctx, "x.rs", Position{Line: 1, Col: 0})
+	if a.State != AnswerProvisional {
+		t.Errorf("a server without a readiness signal must not give final answers: %s", a.State)
+	}
+	got := locKeys(a)
+	inside := []string{}
+	outside := 0
+	for _, it := range a.Items {
+		if it.Path != "" {
+			inside = append(inside, it.Path+":"+itoa(it.Start.Line)+":"+itoa(it.Start.Col))
+		} else {
+			outside++
+			if strings.Contains(it.Preview, "secret") {
+				t.Errorf("outside location carries a preview: %+v", it)
+			}
+		}
+	}
+	if !slices.Equal(inside, []string{"a.fk:2:2", "sub/b.fk:1:2"}) {
+		t.Errorf("inside = %v (all: %v)", inside, got)
+	}
+	if outside != 3 || a.Outside != 3 {
+		t.Errorf("want 3 outside (link out, .. out, absolute), got %d / %d: %v", outside, a.Outside, got)
+	}
+	if a.Items[0].Preview != "one two" {
+		t.Errorf("preview = %q", a.Items[0].Preview)
+	}
+	waitFor(t, 2*time.Second, "configuration answer", func() bool { return strings.Contains(readLog(logPath), "answer \"c1\" [null]") })
+	if !strings.Contains(readLog(logPath), `"text":"fn main() {}\n"`) {
+		t.Errorf("file was not opened with its content: %s", readLog(logPath))
+	}
+	// unsupported question
+	if im := f.m.Implementation(ctx, "x.rs", Position{Line: 1}); im.State != AnswerUnavailable {
+		t.Errorf("implementation on a server without it: %+v", im)
+	}
+}
+
+// Servers exposes running servers to tests.
+func (m *Manager) Servers() map[Lang]*Server {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[Lang]*Server{}
+	for l, s := range m.servers {
+		out[l] = s
+	}
+	return out
+}
+
+func TestFakeServerWatchedFiles(t *testing.T) {
+	f, logPath := fakeManager(t, "normal", true)
+	f.m.Viewed("x.rs")
+	waitFor(t, 5*time.Second, "registration", func() bool { return strings.Contains(readLog(logPath), "answer \"c2\"") })
+	s := f.m.Servers()[Rust]
+	waitFor(t, 2*time.Second, "watchers", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.watchers) > 0
+	})
+	s.FilesChanged([]watch.Change{{Path: "sub/new.fk", Kind: watch.Created}, {Path: "other.txt", Kind: watch.Created}})
+	waitFor(t, 2*time.Second, "change notice", func() bool { return strings.Contains(readLog(logPath), "changes ") })
+	l := readLog(logPath)
+	if !strings.Contains(l, "sub/new.fk") || strings.Contains(l, "other.txt") {
+		t.Errorf("watched-file notice: %s", l)
+	}
+
+	// A change on disk, found by the follower, is told to the screen after it
+	// was given to the server, only for the language's files.
+	var mu sync.Mutex
+	var told []Changed
+	f.m.o.OnChanged = func(c Changed) {
+		mu.Lock()
+		told = append(told, c)
+		mu.Unlock()
+	}
+	writeFiles(t, f.root, map[string]string{"x.rs": "fn main() { other(); }\n", "a.fk": "changed\n"})
+	f.m.CheckDisk()
+	waitFor(t, 3*time.Second, "changed told", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(told) > 0
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if told[0].Lang != Rust || !slices.Equal(told[0].Paths, []string{"x.rs"}) {
+		t.Errorf("told: %+v", told)
+	}
+}
+
+// Test 1: a server that dies is started again, with a growing pause, and the
+// state says so.
+func TestFakeServerRestart(t *testing.T) {
+	old := FirstBackoff
+	FirstBackoff = 50 * time.Millisecond
+	t.Cleanup(func() { FirstBackoff = old })
+	f, logPath := fakeManager(t, "crash", true)
+	var states []State
+	var mu sync.Mutex
+	f.m.o.OnStatus = func(st Status) {
+		mu.Lock()
+		states = append(states, st.State)
+		mu.Unlock()
+	}
+	f.m.Viewed("x.rs")
+	waitFor(t, 10*time.Second, "three starts", func() bool { return strings.Count(readLog(logPath), "start crash") >= 3 })
+	st := f.m.Status(Rust)
+	if st.Restarts < 2 {
+		t.Errorf("restarts = %d", st.Restarts)
+	}
+	mu.Lock()
+	sawRestart := slices.Contains(states, StateRestart)
+	mu.Unlock()
+	if !sawRestart {
+		t.Errorf("no restarting state reported: %v", states)
+	}
+	// pauses grow: 50ms, 100ms, 200ms ...
+	if !strings.Contains(st.Message, "다시 띄웁니다") && st.State == StateRestart {
+		t.Errorf("message = %q", st.Message)
+	}
+}
+
+// Test 1: a request the server never answers ends with a timeout.
+func TestFakeServerTimeout(t *testing.T) {
+	old := RequestTimeout
+	RequestTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { RequestTimeout = old })
+	f, _ := fakeManager(t, "hang", true)
+	t0 := time.Now()
+	a := f.m.Definition(context.Background(), "x.rs", Position{Line: 1})
+	if a.State != AnswerUnavailable || !strings.Contains(a.Reason, "답하지 않습니다") {
+		t.Errorf("hanging request: %+v", a)
+	}
+	if d := time.Since(t0); d > 3*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// Test 1: initialize that never comes back: the server is killed and started again.
+func TestFakeServerNoInit(t *testing.T) {
+	oldI, oldB := InitTimeout, FirstBackoff
+	InitTimeout, FirstBackoff = 300*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { InitTimeout, FirstBackoff = oldI, oldB })
+	f, logPath := fakeManager(t, "noinit", true)
+	f.m.Viewed("x.rs")
+	waitFor(t, 5*time.Second, "second start", func() bool { return strings.Count(readLog(logPath), "start noinit") >= 2 })
+	if !strings.Contains(f.m.Status(Rust).Message, ErrTimeout.Error()) && f.m.Status(Rust).State == StateRestart {
+		t.Errorf("status = %+v", f.m.Status(Rust))
+	}
+}
+
+// The trust check is in spawn itself.
+func TestSpawnRefusesUntrusted(t *testing.T) {
+	f, logPath := fakeManager(t, "normal", false)
+	if _, err := spawn(f.trust, f.root, os.Args[0], []string{"fake-lsp", "normal", logPath}, nil, nil); !errors.Is(err, ErrNotTrusted) {
+		t.Fatalf("spawn without trust: %v", err)
+	}
+	if _, err := spawn(nil, f.root, os.Args[0], nil, nil, nil); !errors.Is(err, ErrNotTrusted) {
+		t.Fatalf("spawn without a store: %v", err)
+	}
+	a := f.m.Definition(context.Background(), "x.rs", Position{Line: 1})
+	if a.State != AnswerUnavailable || a.Server.State != StateUntrusted {
+		t.Errorf("untrusted answer: %+v", a)
+	}
+	if _, err := os.Stat(logPath); err == nil {
+		t.Errorf("a server was started: %s", readLog(logPath))
+	}
+	// positive control: the same call starts the fake server once trusted
+	f.trust.Set(f.root, true)
+	a = f.m.Definition(context.Background(), "x.rs", Position{Line: 1})
+	if len(a.Items) == 0 || !strings.Contains(readLog(logPath), "start normal") {
+		t.Errorf("trusted call did not start the server: %+v", a)
+	}
+	// taking trust back stops it
+	f.m.SetTrust(false)
+	waitFor(t, 3*time.Second, "exit", func() bool {
+		return strings.Contains(readLog(logPath), "eof") || strings.Contains(readLog(logPath), "exit")
+	})
+	if len(f.m.Running()) != 0 {
+		t.Errorf("servers still running after trust was taken back")
+	}
+}
+
+func TestGlob(t *testing.T) {
+	cases := []struct {
+		pat, path string
+		want      bool
+	}{
+		{"/r/**/*.rs", "/r/src/a.rs", true},
+		{"/r/**/*.rs", "/r/a.rs", true},
+		{"/r/**/*.rs", "/r/a.py", false},
+		{"/r/**/Cargo.{toml,lock}", "/r/x/Cargo.lock", true},
+		{"/r/**/Cargo.{toml,lock}", "/r/x/Cargo.txt", false},
+		{"**", "/r/anything/at/all", true},
+		{"*.py", "/r/a.py", true},
+		{"*.py", "/r/sub/a.py", false},
+	}
+	for _, c := range cases {
+		g, ok := compileGlob(c.pat, "/r")
+		if !ok {
+			t.Fatalf("compile %q", c.pat)
+		}
+		if g.match(c.path) != c.want {
+			t.Errorf("%q ~ %q = %v", c.pat, c.path, !c.want)
+		}
+	}
+	raw := json.RawMessage(`{"baseUri":"file:///r/sub","pattern":"**/*.py"}`)
+	g, ok := parseGlobPattern(raw, "/x")
+	if !ok || !g.match("/r/sub/a/b.py") || g.match("/r/a.py") {
+		t.Errorf("relative pattern")
+	}
+}
+
+func TestReadMessage(t *testing.T) {
+	in := "Content-Length: 17\r\nContent-Type: application/vscode-jsonrpc\r\n\r\n{\"method\":\"a/b\"}\n" +
+		"Content-Length: 999999999999\r\n\r\n"
+	r := bufio.NewReader(strings.NewReader(in))
+	m, err := readMessage(r)
+	if err != nil || m.Method != "a/b" {
+		t.Fatalf("%v %+v", err, m)
+	}
+	if _, err := readMessage(r); err == nil {
+		t.Fatal("oversized length accepted")
+	}
+}
+
+func TestFinderSkipsRepoAndRelative(t *testing.T) {
+	base := t.TempDir()
+	repoBin := filepath.Join(base, "repo", "bin")
+	other := filepath.Join(base, "other")
+	writeExec := func(p string) {
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755)
+	}
+	writeExec(filepath.Join(repoBin, "ty"))
+	writeExec(filepath.Join(other, "ty"))
+	f := Finder{PathEnv: "bin:.:" + repoBin + ":" + other, Exclude: filepath.Join(base, "repo")}
+	if p, ok := f.Look("ty"); !ok || p != filepath.Join(other, "ty") {
+		t.Errorf("Look = %q %v", p, ok)
+	}
+	if _, ok := f.Look("bin/ty"); ok {
+		t.Error("relative path with folder resolved")
+	}
+	// positive control: without the exclusion the repository's copy wins
+	f.Exclude = ""
+	if p, _ := f.Look("ty"); p != filepath.Join(repoBin, "ty") {
+		t.Errorf("control: %q", p)
+	}
+}
+
+// A rustup proxy earlier on PATH loses to a real program later on it, and is
+// used when nothing else is found.
+func TestFinderPrefersRealOverRustupProxy(t *testing.T) {
+	base := t.TempDir()
+	proxies := filepath.Join(base, "cargo-bin")
+	real := filepath.Join(base, "brew")
+	os.MkdirAll(proxies, 0o755)
+	os.MkdirAll(real, 0o755)
+	os.WriteFile(filepath.Join(proxies, "rustup"), []byte("#!/bin/sh\n"), 0o755)
+	os.Symlink("rustup", filepath.Join(proxies, "rust-analyzer"))
+	os.Symlink("rustup", filepath.Join(proxies, "made-up-tool"))
+	os.WriteFile(filepath.Join(real, "rust-analyzer"), []byte("#!/bin/sh\n"), 0o755)
+	f := Finder{PathEnv: proxies + ":" + real}
+	if p, _ := f.Look("rust-analyzer"); p != filepath.Join(real, "rust-analyzer") {
+		t.Errorf("rust-analyzer = %q, want the real one", p)
+	}
+	if p, ok := f.Look("made-up-tool"); !ok || p != filepath.Join(proxies, "made-up-tool") {
+		t.Errorf("made-up-tool = %q %v, want the proxy (nothing else)", p, ok)
+	}
+}
+
+// Review 1, item 6: a server that keeps crashing does not grow its log file
+// without end. Positive control: without the limit the same run grows it.
+func TestServerLogIsCapped(t *testing.T) {
+	old, oldMax, oldKeep := FirstBackoff, LogMax, LogKeep
+	FirstBackoff = 20 * time.Millisecond
+	t.Cleanup(func() { FirstBackoff, LogMax, LogKeep = old, oldMax, oldKeep })
+	run := func(max, keep int64) int64 {
+		LogMax, LogKeep = max, keep
+		f, logPath := fakeManager(t, "crash", true)
+		logDir := filepath.Join(filepath.Dir(logPath), "logs")
+		f.m.o.LogDir = logDir
+		f.m.Viewed("x.rs")
+		waitFor(t, 20*time.Second, "eight starts", func() bool { return strings.Count(readLog(logPath), "start crash") >= 8 })
+		f.m.Close()
+		fi, err := os.Stat(filepath.Join(logDir, filepath.Base(os.Args[0])+".log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Size()
+	}
+	grown := run(1<<40, 1<<20)
+	t.Logf("without a limit: %d bytes after 8 crashes", grown)
+	if grown < 7*2000 {
+		t.Fatalf("control: the log did not grow (%d bytes)", grown)
+	}
+	capped := run(5000, 1000)
+	t.Logf("with LogMax 5000: %d bytes after 8 crashes", capped)
+	if capped > 2*5000+200 {
+		t.Errorf("log grew to %d bytes", capped)
+	}
+}
+
+func TestTrimLogKeepsTheEnd(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.log")
+	var b strings.Builder
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&b, "line %04d\n", i)
+	}
+	os.WriteFile(p, []byte(b.String()), 0o600)
+	trimLog(p, 20000, 5000) // under the limit: untouched
+	if got, _ := os.ReadFile(p); len(got) != b.Len() {
+		t.Fatalf("trimmed under the limit: %d", len(got))
+	}
+	trimLog(p, 5000, 1000)
+	got, _ := os.ReadFile(p)
+	s := string(got)
+	if len(got) > 1100 || !strings.HasSuffix(s, "line 0999\n") || !strings.HasPrefix(s, "[앞부분을 잘라 냈습니다]\nline ") {
+		t.Errorf("trimmed: %d bytes, %q ... %q", len(got), s[:min(60, len(s))], s[max(0, len(s)-20):])
+	}
+}

@@ -5,6 +5,7 @@
 export interface Place {
   path: string;
   line: number; // 1-based top visible line
+  target?: number; // for jumps: the line jumped to
 }
 
 export class History {
@@ -30,6 +31,19 @@ export class History {
       cur.line = to.line;
       return;
     }
+    this.entries.splice(this.index + 1);
+    this.entries.push({ ...to });
+    if (this.entries.length > this.max) this.entries.shift();
+    this.index = this.entries.length - 1;
+  }
+
+  /** Record a jump (to a definition, a use): a new entry even in the same
+   * file and even when the top line does not move (a short file); only a
+   * repeated jump to the same target is not recorded twice. */
+  jump(to: Place, fromLine?: number) {
+    this.touch(fromLine);
+    const cur = this.current;
+    if (cur && cur.path === to.path && cur.target !== undefined && cur.target === to.target) return;
     this.entries.splice(this.index + 1);
     this.entries.push({ ...to });
     if (this.entries.length > this.max) this.entries.shift();

@@ -1,7 +1,7 @@
 // The read-only code surface. No caret and no input; selection, copy (⌘C),
 // folding and find (⌘F, no replace) work.
-import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import { EditorView, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
+import { Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { codeFolding, foldGutter, foldKeymap, syntaxHighlighting, indentUnit } from "@codemirror/language";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { docComments } from "./docComments";
@@ -43,6 +43,7 @@ function baseExtensions(): Extension[] {
     syntaxHighlighting(highlight),
     docComments,
     indentGuides,
+    targetField,
     editorTheme,
   ];
 }
@@ -73,6 +74,52 @@ export function replaceDoc(view: EditorView, doc: string) {
   const keep = topLine(view);
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc } });
   scrollToLine(view, keep);
+}
+
+/** 1-based line and UTF-16 column of a document offset. */
+export function lineCol(view: EditorView, pos: number): { line: number; col: number } {
+  const l = view.state.doc.lineAt(pos);
+  return { line: l.number, col: pos - l.from };
+}
+
+/** Document offset of a 1-based line and UTF-16 column, clamped to the document. */
+export function offsetOf(view: EditorView, line: number, col: number): number {
+  const doc = view.state.doc;
+  const l = doc.line(Math.max(1, Math.min(line, doc.lines)));
+  return Math.min(l.from + Math.max(0, col), l.to);
+}
+
+const setTarget = StateEffect.define<{ from: number; to: number } | null>();
+
+/** The place a jump landed on, marked with a background (no change to metrics). */
+export const targetField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setTarget)) {
+        deco = e.value && e.value.to > e.value.from
+          ? Decoration.set([Decoration.mark({ class: "cm-target" }).range(e.value.from, e.value.to)])
+          : Decoration.none;
+      }
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/** Mark from..to, select it, and scroll it a few lines below the top. */
+export function reveal(view: EditorView, from: number, to: number) {
+  const line = view.state.doc.lineAt(from).number;
+  const top = view.state.doc.line(Math.max(1, line - 6));
+  view.dispatch({
+    selection: EditorSelection.single(from, to),
+    effects: [setTarget.of({ from, to }), EditorView.scrollIntoView(top.from, { y: "start", yMargin: 0 })],
+  });
+}
+
+export function clearTarget(view: EditorView) {
+  view.dispatch({ effects: setTarget.of(null) });
 }
 
 export function openFind(view: EditorView) {

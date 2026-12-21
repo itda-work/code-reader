@@ -54,11 +54,20 @@ func DefaultTypography() Typography {
 	}
 }
 
+// LanguageServer says which program serves a language. Only the app's
+// settings choose it; nothing in an opened repository can. An empty Command
+// means "the first one found" of the built-in candidates for the language.
+type LanguageServer struct {
+	Command string   `json:"command"` // program name or absolute path
+	Args    []string `json:"args"`    // nil: the built-in arguments for a known server
+}
+
 // Settings is the whole file.
 type Settings struct {
-	Version     int        `json:"version"`
-	Typography  Typography `json:"typography"`
-	RecentRepos []string   `json:"recentRepos"`
+	Version         int                       `json:"version"`
+	Typography      Typography                `json:"typography"`
+	RecentRepos     []string                  `json:"recentRepos"`
+	LanguageServers map[string]LanguageServer `json:"languageServers,omitempty"` // by language: "rust", "python"
 }
 
 // Default returns settings for a first run.

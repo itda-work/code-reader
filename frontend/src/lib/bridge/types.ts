@@ -58,6 +58,77 @@ export interface Listing {
   truncated: boolean;
 }
 
+// Language servers (internal/lsp, internal/trust). Lines are 1-based, columns
+// count UTF-16 code units from 0, like CodeMirror.
+
+export type LangState =
+  | "untrusted" | "missing" | "starting" | "indexing" | "ready" | "unknown" | "restarting" | "failed" | "stopped";
+
+/** Disk changes of one language, already given to its server. */
+export interface LangChanged {
+  lang: string;
+  paths: string[];
+}
+
+export interface LangStatus {
+  lang: "rust" | "python" | "";
+  server: string;
+  command?: string;
+  state: LangState;
+  readiness?: string;
+  message?: string;
+  fix?: string;
+  install?: string;
+  restarts: number;
+  gen: number;
+}
+
+export interface Position {
+  line: number;
+  col: number;
+}
+
+export interface Location {
+  path?: string;
+  outside?: string;
+  start: Position;
+  end: Position;
+  preview?: string;
+}
+
+export type AnswerState = "final" | "counting" | "provisional" | "unavailable";
+
+export interface Answer {
+  state: AnswerState;
+  reason?: string;
+  server: LangStatus;
+  items: Location[];
+  outside: number;
+}
+
+export interface SymbolItem {
+  name: string;
+  detail?: string;
+  kind: string;
+  container?: string;
+  location: Location;
+  children?: SymbolItem[];
+}
+
+export interface SymbolAnswer {
+  state: AnswerState;
+  reason?: string;
+  server: LangStatus;
+  symbols: SymbolItem[];
+}
+
+export interface TrustInfo {
+  path: string;
+  trusted: boolean;
+  policy: string;
+  consequences: string[];
+}
+
 export interface Backend {
   readonly kind: string;
   info(): Promise<AppInfo>;
@@ -73,4 +144,16 @@ export interface Backend {
   setTitle(title: string): Promise<void>;
   /** Subscribe to "the open file changed on disk". Returns an unsubscribe function. */
   onFileChanged(cb: (path: string) => void): () => void;
+
+  trust(): Promise<TrustInfo>;
+  setTrust(on: boolean): Promise<TrustInfo>;
+  languages(): Promise<LangStatus[]>;
+  definition(path: string, line: number, col: number): Promise<Answer>;
+  references(path: string, line: number, col: number): Promise<Answer>;
+  implementation(path: string, line: number, col: number): Promise<Answer>;
+  outline(path: string): Promise<SymbolAnswer>;
+  symbols(query: string): Promise<SymbolAnswer>;
+  /** Subscribe to language-server state changes. */
+  onLangStatus(cb: (st: LangStatus) => void): () => void;
+  onLangChanged(cb: (ch: LangChanged) => void): () => void;
 }

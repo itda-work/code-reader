@@ -1,0 +1,146 @@
+// Package trust remembers which opened folders the user trusts, and is the one
+// place the trust policy lives (#16 is not decided yet, so everything that
+// would change with it is here).
+//
+// Policy today (the #16 recommendation): ask once per folder, remember the
+// answer by the folder's real path, let the user take it back. Until a folder
+// is trusted no language server is started for it; the language server
+// package checks Trusted immediately before starting a process.
+//
+// Trusting a folder means its build scripts, proc macros and the tools it
+// names may run on this machine when a language server analyses it. The app
+// and the language servers still do not write to the folder and do not reach
+// the network (see internal/lsp for how).
+package trust
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// FileName is the trust file inside the data folder.
+const FileName = "trust.json"
+
+// Policy names the policy in force, for the screen and the report.
+const Policy = "ask-once-per-folder"
+
+// Consequences lists, in the words shown on the trust band, what may run once
+// a folder is trusted. Kept here so the policy and its description change
+// together.
+func Consequences() []string {
+	return []string{
+		"Rust: 빌드 스크립트(build.rs)와 proc macro가 이 기기에서 컴파일되어 실행됩니다.",
+		"Rust: 연 폴더 밖이라도 cargo가 닿는 곳의 빌드 스크립트와 proc macro도 실행됩니다. 경로 의존성(path = \"../다른-크레이트\")과, 연 폴더를 품은 상위 워크스페이스의 다른 구성원이 그렇습니다.",
+		"Rust: 저장소의 .cargo/config.toml이 cargo에 주는 설정(환경 변수, 링커 등)이 적용될 수 있습니다. 컴파일러와 컴파일러 래퍼는 앱이 정한 것으로 덮어씁니다.",
+		"Python: 언어 서버가 저장소의 설정 파일(pyproject.toml, ty.toml)을 읽습니다.",
+		"앱과 언어 서버는 저장소에 쓰지 않고 네트워크로 나가지 않습니다. 빌드 산출물은 앱 캐시 폴더에 둡니다. 실행된 저장소 코드가 스스로 하는 일까지 막지는 못합니다.",
+	}
+}
+
+type record struct {
+	GrantedAt time.Time `json:"grantedAt"`
+}
+
+type file struct {
+	Version int               `json:"version"`
+	Folders map[string]record `json:"folders"`
+}
+
+// Store reads and writes the trust file.
+type Store struct {
+	path string
+	mu   sync.Mutex
+}
+
+// NewStore keeps the trust file in dir.
+func NewStore(dir string) *Store { return &Store{path: filepath.Join(dir, FileName)} }
+
+// key is the real path of a folder: absolute, symbolic links resolved.
+func key(folder string) (string, error) {
+	abs, err := filepath.Abs(folder)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+func (s *Store) load() (file, error) {
+	f := file{Version: 1, Folders: map[string]record{}}
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return f, nil
+	}
+	if err != nil {
+		return f, err
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		// A broken file trusts nothing; it is replaced on the next change.
+		return file{Version: 1, Folders: map[string]record{}}, fmt.Errorf("trust: %s does not parse: %w", FileName, err)
+	}
+	if f.Folders == nil {
+		f.Folders = map[string]record{}
+	}
+	return f, nil
+}
+
+func (s *Store) save(f file) error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), FileName+".*.tmp")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), s.path)
+}
+
+// Trusted reports whether folder (by its real path) is trusted. Any error
+// reading the file means "not trusted".
+func (s *Store) Trusted(folder string) bool {
+	k, err := key(folder)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.load()
+	if err != nil {
+		return false
+	}
+	_, ok := f.Folders[k]
+	return ok
+}
+
+// Set trusts folder (on) or takes the trust back (off).
+func (s *Store) Set(folder string, on bool) error {
+	k, err := key(folder)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, _ := s.load()
+	if on {
+		f.Folders[k] = record{GrantedAt: time.Now().UTC()}
+	} else {
+		delete(f.Folders, k)
+	}
+	return s.save(f)
+}

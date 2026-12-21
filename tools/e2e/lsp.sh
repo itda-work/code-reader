@@ -1,0 +1,49 @@
+#!/bin/zsh
+# End-to-end for slice 1 b: the trust band, go to definition, the uses list,
+# the outline and symbol quick open, on the real Go core (tools/harness) with
+# the real language servers, in an off-screen WKWebView (tools/webdrive).
+# Output: .scratch/e2e-lsp/<run>/ (never deleted).
+set -eu
+ROOT=${0:A:h:h:h}
+RUN=${1:-run-$(date +%Y%m%d-%H%M%S)}
+OUT=$ROOT/.scratch/e2e-lsp/$RUN
+mkdir -p $OUT/tmp $OUT/mc $OUT/data $OUT/cargo-home
+export TMPDIR=$OUT/tmp/ CLANG_MODULE_CACHE_PATH=$OUT/mc CARGO_HOME=$OUT/cargo-home
+export E2E_REPO=$OUT/repo
+G=(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C $E2E_REPO)
+python3 $ROOT/tools/e2e/lsp_fixture.py $E2E_REPO
+$G init -q -b main
+$G add -A
+$G -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
+
+go build -o $OUT/harness $ROOT/tools/harness
+swiftc -O -module-cache-path $OUT/mc -o $OUT/drive $ROOT/tools/webdrive/drive.swift
+$OUT/harness -v -dist $ROOT/frontend/dist -data $OUT/data $E2E_REPO > $OUT/harness.log 2>&1 &
+HPID=$!
+trap 'kill $HPID 2>/dev/null || true' EXIT
+export E2E_HPID=$HPID E2E_OUT=$OUT
+for i in {1..100}; do
+  URL=$(sed -n 's/^listening //p' $OUT/harness.log); [[ -n $URL ]] && break; sleep 0.05
+done
+$OUT/drive "${URL}?harness=1" ${LSP_STEPS:-$ROOT/tools/e2e/lsp_steps.json} -scale 2 -size 1280x800 -out $OUT > $OUT/result.json && ok=1 || ok=0
+# the language servers seen while both ran (before trust was taken back),
+# and the harness's children now, before it is killed outright
+echo "language servers while trusted:"; cat $OUT/servers-running.txt 2>/dev/null || true
+KIDS=($(awk '{print $2}' $OUT/servers-running.txt 2>/dev/null) $(ps -axo ppid=,pid= | awk -v p=$HPID '$1==p {print $2}'))
+echo "language server processes before kill -9 of the harness: ${KIDS[*]:-none}"
+kill -9 $HPID 2>/dev/null || true
+wait $HPID 2>/dev/null || true
+python3 - $OUT/result.json <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(json.dumps(d.get("saved", {}), ensure_ascii=False, indent=1))
+if not d["ok"]:
+    print("E2E FAIL:", d.get("error"))
+PY
+# no language server may outlive the harness, even killed with SIGKILL
+sleep 2
+left=0
+for k in $KIDS; do ps -p $k > /dev/null 2>&1 && left=$((left+1)); done
+echo "of ${#KIDS} language server processes, left 2s after kill -9: $left"
+[[ $left == 0 ]] || ok=0
+[[ $ok == 1 ]] && echo "e2e-lsp: PASS -> $OUT/result.json" || { echo "e2e-lsp: FAIL -> $OUT/result.json"; exit 1; }

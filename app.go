@@ -6,6 +6,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/itda-work/code-reader/internal/core"
+	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/repo"
 )
 
@@ -58,6 +59,36 @@ func (a *App) ReadFile(path string) (repo.File, error) { return a.core.ReadFile(
 
 // WatchFile makes path the file whose changes on disk are reported.
 func (a *App) WatchFile(path, hash string) error { return a.core.WatchFile(path, hash) }
+
+// Trust returns whether the open folder is trusted.
+func (a *App) Trust() (core.TrustInfo, error) { return a.core.Trust() }
+
+// SetTrust trusts the open folder or takes the trust back.
+func (a *App) SetTrust(on bool) (core.TrustInfo, error) { return a.core.SetTrust(on) }
+
+// Languages returns the language servers' states.
+func (a *App) Languages() []lsp.Status { return a.core.Languages() }
+
+// Definition asks where the symbol at path:line:col is defined.
+func (a *App) Definition(path string, line, col int) (lsp.Answer, error) {
+	return a.core.Definition(path, line, col)
+}
+
+// References asks where the symbol at path:line:col is used.
+func (a *App) References(path string, line, col int) (lsp.Answer, error) {
+	return a.core.References(path, line, col)
+}
+
+// Implementation asks where the symbol at path:line:col is implemented.
+func (a *App) Implementation(path string, line, col int) (lsp.Answer, error) {
+	return a.core.Implementation(path, line, col)
+}
+
+// Outline returns the symbol tree of path.
+func (a *App) Outline(path string) (lsp.SymbolAnswer, error) { return a.core.Outline(path) }
+
+// Symbols searches symbols in the open folder.
+func (a *App) Symbols(query string) (lsp.SymbolAnswer, error) { return a.core.Symbols(query) }
 
 // SetTitle sets the window title.
 func (a *App) SetTitle(title string) { runtime.WindowSetTitle(a.ctx, title) }

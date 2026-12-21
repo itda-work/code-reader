@@ -1,5 +1,5 @@
 // Test transport: the real Go core behind tools/harness, over HTTP + SSE.
-import type { Backend } from "./types";
+import type { Backend, LangChanged, LangStatus } from "./types";
 
 async function call<T>(method: string, ...args: unknown[]): Promise<T> {
   const res = await fetch(`/api/${method}`, { method: "POST", body: JSON.stringify(args) });
@@ -10,6 +10,8 @@ async function call<T>(method: string, ...args: unknown[]): Promise<T> {
 
 export function httpBackend(): Backend {
   const listeners = new Set<(p: string) => void>();
+  const langListeners = new Set<(s: LangStatus) => void>();
+  const changeListeners = new Set<(c: LangChanged) => void>();
   let source: EventSource | null = null;
   const ensure = () => {
     if (source) return;
@@ -17,6 +19,8 @@ export function httpBackend(): Backend {
     source.onmessage = (e) => {
       const msg = JSON.parse(e.data);
       if (msg.name === "file:changed") listeners.forEach((cb) => cb(msg.data.path));
+      if (msg.name === "lsp:status") langListeners.forEach((cb) => cb(msg.data));
+      if (msg.name === "lsp:changed") changeListeners.forEach((cb) => cb(msg.data));
     };
   };
   return {
@@ -38,6 +42,24 @@ export function httpBackend(): Backend {
       ensure();
       listeners.add(cb);
       return () => listeners.delete(cb);
+    },
+    trust: () => call("Trust"),
+    setTrust: (on) => call("SetTrust", on),
+    languages: async () => (await call<LangStatus[]>("Languages")) ?? [],
+    definition: (p, l, c) => call("Definition", p, l, c),
+    references: (p, l, c) => call("References", p, l, c),
+    implementation: (p, l, c) => call("Implementation", p, l, c),
+    outline: (p) => call("Outline", p),
+    symbols: (q) => call("Symbols", q),
+    onLangStatus(cb) {
+      ensure();
+      langListeners.add(cb);
+      return () => langListeners.delete(cb);
+    },
+    onLangChanged(cb) {
+      ensure();
+      changeListeners.add(cb);
+      return () => changeListeners.delete(cb);
     },
   };
 }

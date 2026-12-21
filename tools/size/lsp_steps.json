@@ -1,0 +1,48 @@
+[
+ {
+  "label": "ready with the repository",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 20000
+ },
+ {
+  "label": "open a file; trust band",
+  "eval": "await __cr.open('src/m03/f07.rs'); return true"
+ },
+ {
+  "label": "band shown",
+  "wait": "document.querySelector('[data-testid=trust-band]')",
+  "timeout": 5000
+ },
+ {
+  "label": "trust, then keep using the screen while the server indexes; record main-thread gaps",
+  "eval": "window.__m = { gaps: [], t0: performance.now(), last: performance.now(), opens: [], stop: false, states: [] }; const tick = () => { const n = performance.now(); __m.gaps.push(n - __m.last); __m.last = n; if (!__m.stop) setTimeout(tick, 16); }; tick(); document.querySelector('[data-testid=trust-on]').click(); (async () => { let i = 0; while (!__m.stop) { const p = `src/m${String(i % 10).padStart(2, '0')}/f${String((i * 7) % 20).padStart(2, '0')}.rs`; const t = performance.now(); await __cr.open(p); __m.opens.push(performance.now() - t); __m.states.push([Math.round(performance.now() - __m.t0), __cr.lsp().langs.rust]); i++; await new Promise(r => setTimeout(r, 100)); } })(); return true"
+ },
+ {
+  "label": "rust-analyzer ready",
+  "wait": "__cr.lsp().langs.rust === 'ready'",
+  "timeout": 300000
+ },
+ {
+  "label": "measurements",
+  "eval": "__m.stop = true; const g = __m.gaps.slice(1).sort((a, b) => a - b); const o = __m.opens.slice().sort((a, b) => a - b); const seen = [...new Set(__m.states.map(s => s[1]))]; return { msToReady: performance.now() - __m.t0, maxGapMs: g[g.length - 1], p99GapMs: g[Math.floor(g.length * 0.99)], ticks: g.length, opens: o.length, maxOpenMs: o[o.length - 1], medianOpenMs: o[Math.floor(o.length / 2)], statesSeen: seen }",
+  "save": "indexing"
+ },
+ {
+  "label": "uses of shared() after ready (counted over the crate)",
+  "eval": "await __cr.open('src/common.rs'); __cr.place('shared', 0); const t = performance.now(); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F7', code: 'F7', altKey: true, bubbles: true })); window.__t0 = t; return true"
+ },
+ {
+  "label": "uses final",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.state === 'final' && __cr.lsp().panel.n > 0",
+  "timeout": 60000
+ },
+ {
+  "label": "uses result",
+  "eval": "return { n: __cr.lsp().panel.n, ms: performance.now() - __t0 }",
+  "save": "uses"
+ },
+ {
+  "label": "memory sample",
+  "sh": "ps -axo ppid=,pid=,rss=,comm= | awk -v p=$E2E_HPID '$1==p' > $E2E_OUT/servers-ready.txt"
+ }
+]

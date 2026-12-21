@@ -1,12 +1,20 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { pickBackend, type AppInfo, type FileData, type Listing, type RepoInfo, type TypographyInfo } from "./lib/bridge";
+  import {
+    pickBackend, type Answer, type AppInfo, type FileData, type LangChanged, type LangStatus, type Listing, type Location, type RepoInfo,
+    type SymbolAnswer, type TrustInfo, type TypographyInfo,
+  } from "./lib/bridge";
   import { applyVars, loadCodeFont, profileVars, type FontState } from "./lib/profile";
   import { History } from "./lib/history";
   import { prepare, type Prepared } from "./lib/fuzzy";
+  import { isAt, langOf, stateWord, wordAtText, type Lang, type MenuItem, type Spot } from "./lib/nav";
   import FileTree from "./components/FileTree.svelte";
   import CodeView from "./components/CodeView.svelte";
   import QuickOpen from "./components/QuickOpen.svelte";
+  import LocationList from "./components/LocationList.svelte";
+  import SymbolPicker from "./components/SymbolPicker.svelte";
+  import TrustBand from "./components/TrustBand.svelte";
+  import ContextMenu from "./components/ContextMenu.svelte";
   import { scrollToLine } from "./lib/cm/editor";
 
   const backend = pickBackend();
@@ -41,6 +49,250 @@
   let code: CodeView;
   let root: HTMLDivElement;
 
+  // language servers
+  let trustInfo = $state<TrustInfo | null>(null);
+  let trustDismissed = $state(false);
+  let langs = $state<Record<string, LangStatus>>({});
+  type PanelKind = "references" | "implementation" | "definition";
+  interface Panel {
+    kind: PanelKind;
+    title: string;
+    what: string;
+    subject: string;
+    path: string;
+    at: Spot;
+    lang: Lang;
+    answer: Answer | null;
+    /** the asked place no longer holds the asked word: not asked again */
+    stale: boolean;
+  }
+  let panel = $state<Panel | null>(null);
+  let panelSeq = 0;
+  let list = $state<LocationList>();
+  let picker = $state<"outline" | "symbols" | null>(null);
+  let pickerRef = $state<SymbolPicker>();
+  let outlineAnswer = $state<SymbolAnswer | null>(null);
+  let outlineLine = $state(1);
+  let menu = $state<{ x: number; y: number; at: Spot } | null>(null);
+  let notice = $state("");
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let langDetail = $state(false);
+
+  const fileLang = $derived<Lang>(file?.kind === "text" ? langOf(file.path) : "");
+  const curLang = $derived(fileLang ? langs[fileLang] : undefined);
+  const showTrustBand = $derived(!!repo && !!trustInfo && !trustInfo.trusted && !trustDismissed && !!fileLang);
+
+  function say(msg: string) {
+    notice = msg;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = ""), 6000);
+  }
+
+  async function refreshTrust() {
+    try {
+      trustInfo = await backend.trust();
+    } catch {
+      trustInfo = null;
+    }
+  }
+
+  async function refreshLangs() {
+    const all = await backend.languages().catch(() => [] as LangStatus[]);
+    const next: Record<string, LangStatus> = {};
+    for (const s of all) if (s.lang) next[s.lang] = s;
+    langs = next;
+  }
+
+  async function setTrust(on: boolean) {
+    trustInfo = await backend.setTrust(on);
+    notice = "";
+    await refreshLangs();
+    if (on && file?.kind === "text") backend.watchFile(file.path, file.hash).catch(() => {}); // starts the server for this file
+    if (!on) trustDismissed = true;
+  }
+
+  function onLangStatus(st: LangStatus) {
+    if (!st.lang) {
+      // trust changed
+      refreshTrust();
+      refreshLangs();
+      return;
+    }
+    langs = { ...langs, [st.lang]: st };
+    const settled = st.state === "ready" || st.state === "unknown";
+    // the answer on screen is asked again once the server is settled
+    if (panel && panel.kind !== "definition" && !panel.stale && panel.lang === st.lang && settled && panel.answer) askPanel(false);
+    if (picker === "symbols" && settled) pickerRef?.refresh();
+    if (picker === "outline" && settled && outlineAnswer?.state !== "final" && file) loadOutline();
+  }
+
+  /** The identifier around a place, for the list's title. */
+  function wordAt(at: Spot): string {
+    const v = code?.editor();
+    if (!v) return "";
+    const line = v.state.doc.line(Math.min(at.line, v.state.doc.lines)).text;
+    const isWord = (c: string) => /[\p{L}\p{N}_]/u.test(c);
+    let s = at.col, e = at.col;
+    while (s > 0 && isWord(line[s - 1])) s--;
+    while (e < line.length && isWord(line[e])) e++;
+    return line.slice(s, e);
+  }
+
+  function here(at?: Spot): { path: string; at: Spot } | null {
+    if (!file || file.kind !== "text") return null;
+    const spot = at ?? code.caret();
+    if (!spot) return null;
+    if (!langOf(file.path)) {
+      say("이 파일에는 언어 서버가 없습니다. 구문 강조와 찾기만 됩니다.");
+      return null;
+    }
+    return { path: file.path, at: spot };
+  }
+
+  function explainUnavailable(a: Answer | SymbolAnswer) {
+    if (a.server?.state === "untrusted") {
+      trustDismissed = false;
+      say("이 폴더를 신뢰하지 않아 언어 서버를 띄우지 않았습니다. 위의 띠에서 켤 수 있습니다.");
+    } else say(a.reason ?? "답이 없습니다.");
+  }
+
+  /** Jump to a location inside the folder, recording it in back/forward. */
+  async function jumpTo(loc: Location, focusCode = true) {
+    if (!loc.path) {
+      say(`저장소 밖이라 열지 않습니다: ${loc.outside}`);
+      return;
+    }
+    const top = Math.max(1, loc.start.line - 6);
+    if (file && file.path === loc.path && file.kind === "text") {
+      history.jump({ path: loc.path, line: top, target: loc.start.line }, code.currentLine());
+      syncNav();
+    } else {
+      await openFile(loc.path, top);
+    }
+    if (file?.path === loc.path) {
+      code.revealRange(loc.start, loc.end);
+      if (focusCode) code.focus();
+    }
+  }
+
+  async function goDefinition(at?: Spot, viaClick = false) {
+    const h = here(at);
+    if (!h) return;
+    const a = await backend.definition(h.path, h.at.line, h.at.col);
+    const inside = a.items.filter((l) => l.path);
+    if (a.state === "unavailable") return explainUnavailable(a);
+    if (!a.items.length) {
+      say(a.state === "counting" ? "언어 서버가 색인 중이라 아직 찾지 못했습니다. 잠시 뒤 다시 해 보세요." : `「${wordAt(h.at)}」의 정의를 찾지 못했습니다.`);
+      return;
+    }
+    // ⌘-click on the definition itself shows its uses (as in PyCharm).
+    if (viaClick && a.items.some((l) => isAt(l, h.path, h.at.line, h.at.col))) return showList("references", h.at);
+    if (a.items.length === 1 && inside.length === 1) return jumpTo(inside[0]);
+    if (!inside.length && a.items.length === 1) return say(`정의가 저장소 밖에 있어 열지 않습니다: ${a.items[0].outside}`);
+    panel = { kind: "definition", title: "정의", what: "정의", subject: wordAt(h.at), path: h.path, at: h.at, lang: langOf(h.path), answer: a, stale: false };
+  }
+
+  async function askPanel(fresh: boolean) {
+    if (!panel) return;
+    const my = ++panelSeq;
+    const p = panel;
+    if (fresh) p.answer = null;
+    const f = p.kind === "references" ? backend.references : backend.implementation;
+    const a = await f(p.path, p.at.line, p.at.col);
+    if (my !== panelSeq || !panel) return;
+    panel.answer = a;
+    if (p.kind === "implementation" && fresh && a.state === "final" && a.items.length === 1 && a.items[0].path) {
+      const only = a.items[0];
+      panel = null;
+      jumpTo(only);
+    }
+  }
+
+  // Disk changes given to a server: open answers follow them. Changes that
+  // keep coming are gathered and asked about once.
+  let changeTimer: ReturnType<typeof setTimeout> | undefined;
+  const changedPaths = new Set<string>();
+  let changedLangs = new Set<string>();
+  function onLangChanged(ch: LangChanged) {
+    for (const p of ch.paths) changedPaths.add(p);
+    changedLangs.add(ch.lang);
+    clearTimeout(changeTimer);
+    changeTimer = setTimeout(followChanges, 300);
+  }
+
+  async function followChanges() {
+    const paths = new Set(changedPaths);
+    const langsNow = changedLangs;
+    changedPaths.clear();
+    changedLangs = new Set();
+    const p = panel;
+    if (p && p.kind !== "definition" && !p.stale && langsNow.has(p.lang)) {
+      let same = true;
+      if (paths.has(p.path)) {
+        const f = await backend.readFile(p.path).catch(() => null);
+        same = f?.kind === "text" && wordAtText(f.content, p.at.line, p.at.col) === p.subject;
+      }
+      if (panel === p) {
+        if (same) askPanel(false);
+        else p.stale = true;
+      }
+    }
+    if (picker === "outline" && file && paths.has(file.path)) loadOutline();
+  }
+
+  async function showList(kind: "references" | "implementation", at?: Spot) {
+    const h = here(at);
+    if (!h) return;
+    panel = {
+      kind, title: kind === "references" ? "사용처" : "구현", what: kind === "references" ? "사용처" : "구현",
+      subject: wordAt(h.at), path: h.path, at: h.at, lang: langOf(h.path), answer: null, stale: false,
+    };
+    await askPanel(true);
+    if (panel?.answer?.state === "unavailable" && panel.answer.server?.state === "untrusted") trustDismissed = false;
+  }
+
+  function closePanel() {
+    panel = null;
+    code.focus();
+  }
+
+  async function loadOutline() {
+    if (!file) return;
+    const path = file.path;
+    const a = await backend.outline(path);
+    if (file?.path === path) outlineAnswer = a;
+  }
+
+  function openOutline() {
+    if (!here()) return;
+    outlineAnswer = null;
+    // the caret's line (a click or a jump puts it where one is reading)
+    outlineLine = code.caret()?.line ?? code.currentLine();
+    picker = "outline";
+    loadOutline();
+  }
+
+  function openSymbols() {
+    if (!repo) return;
+    picker = "symbols";
+  }
+
+  async function pickSymbol(loc: Location) {
+    picker = null;
+    await jumpTo(loc);
+  }
+
+  function menuItems(at: Spot): MenuItem[] {
+    const ok = !!fileLang;
+    return [
+      { label: "정의로 가기", keys: "⌘B", action: () => goDefinition(at), disabled: !ok },
+      { label: "구현으로 가기", keys: "⌥⌘B", action: () => showList("implementation", at), disabled: !ok },
+      { label: "사용처 찾기", keys: "⌥F7", action: () => showList("references", at), disabled: !ok },
+      { label: "개요", keys: "⌘F12", action: openOutline, disabled: !ok },
+      { label: "심볼 찾기", keys: "⌥⌘O", action: openSymbols },
+    ];
+  }
+
   const fmtSize = (n: number) =>
     n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`;
 
@@ -67,7 +319,13 @@
       syncNav();
       listing = null;
       prepared = [];
+      panel = null;
+      picker = null;
+      trustDismissed = false;
+      langs = {};
       setTitle();
+      refreshTrust();
+      refreshLangs();
       await refreshList();
     } catch (e) {
       repoError = `열지 못했습니다: ${path} (${(e as Error).message ?? e})`;
@@ -154,24 +412,44 @@
   }
 
   function onkey(e: KeyboardEvent) {
-    if (!e.metaKey || e.ctrlKey || e.altKey) return;
-    const k = e.key.toLowerCase();
-    if (k === "p" && !e.shiftKey) {
+    if (e.ctrlKey) return;
+    const overlay = quick || picker !== null || menu !== null;
+    // PyCharm macOS keymap. With ⌥ held, e.key is a symbol, so use e.code.
+    if (e.altKey && !e.metaKey && !e.shiftKey && e.key === "F7") {
+      if (!overlay) showList("references");
+    } else if (e.altKey && e.metaKey && !e.shiftKey && e.code === "KeyB") {
+      if (!overlay) showList("implementation");
+    } else if (e.altKey && e.metaKey && !e.shiftKey && e.code === "KeyO") {
+      if (!overlay) openSymbols();
+    } else if (e.metaKey && !e.altKey && e.key === "F12") {
+      if (!overlay) openOutline();
+    } else if (e.metaKey && e.shiftKey && !e.altKey && (e.code === "KeyO" || e.key.toLowerCase() === "o")) {
+      if (repo && !overlay) quick = true;
+    } else if (e.metaKey && !e.altKey && !e.shiftKey && (e.code === "KeyB" || e.key.toLowerCase() === "b")) {
+      if (!overlay) goDefinition();
+    } else if (!e.metaKey || e.altKey) {
+      return;
+    } else if (e.key.toLowerCase() === "p" && !e.shiftKey) {
       if (repo) quick = true;
     } else if (e.key === "[" || e.code === "BracketLeft") {
       goBack();
     } else if (e.key === "]" || e.code === "BracketRight") {
       goForward();
-    } else if (k === "f" && !e.shiftKey) {
+    } else if (e.key.toLowerCase() === "f" && !e.shiftKey) {
       if (quick) return;
       if (file?.kind === "text") code.find();
-    } else if (k === "b" && !e.shiftKey) {
-      sidebar = !sidebar;
-    } else if (k === "o" && !e.shiftKey) {
+    } else if ((e.code === "KeyO" || e.key.toLowerCase() === "o") && !e.shiftKey) {
       pickRepo();
-    } else if (k === "1") {
-      sidebar = true;
-      tick().then(() => tree?.focus());
+    } else if (e.key === "1") {
+      // ⌘1 shows the tree and moves there; pressed in the tree it hides it
+      // (⌘B now goes to the definition, as in PyCharm).
+      if (sidebar && document.activeElement?.closest(".side")) {
+        sidebar = false;
+        code.focus();
+      } else {
+        sidebar = true;
+        tick().then(() => tree?.focus());
+      }
     } else return;
     e.preventDefault();
     e.stopPropagation();
@@ -185,6 +463,8 @@
 
   onMount(() => {
     const off = backend.onFileChanged(onDiskChange);
+    const offLang = backend.onLangStatus(onLangStatus);
+    const offChanged = backend.onLangChanged(onLangChanged);
     const onFocus = () => {
       if (repo) refreshList();
     };
@@ -246,10 +526,49 @@
         setSidebar: (b: boolean) => (sidebar = b),
         openRepo: (p: string) => openRepo(p),
         open: (p: string) => openFile(p),
+        lsp: () => ({
+          trusted: trustInfo?.trusted ?? null,
+          band: showTrustBand,
+          langs: Object.fromEntries(Object.entries(langs).map(([k, v]) => [k, v.state])),
+          statusText: document.querySelector("[data-testid=lang-status]")?.textContent?.trim() ?? null,
+          panel: panel ? { kind: panel.kind, state: panel.answer?.state ?? null, n: panel.answer?.items.length ?? 0, subject: panel.subject, stale: panel.stale } : null,
+          picker,
+          notice,
+          caret: code.caret(),
+          selection: (() => {
+            const v = code.editor();
+            if (!v) return null;
+            const s = v.state.selection.main;
+            return v.state.sliceDoc(s.from, s.to);
+          })(),
+        }),
+        /** Put the selection on the n-th occurrence of text in the shown file (as a click would). */
+        place: (text: string, n = 0) => {
+          const v = code.editor();
+          if (!v) return null;
+          const doc = v.state.doc.toString();
+          let at = -1;
+          for (let i = 0; i <= n; i++) at = doc.indexOf(text, at + 1);
+          if (at < 0) return null;
+          v.dispatch({ selection: { anchor: at } });
+          return code.caret();
+        },
+        /** Coordinates of the n-th occurrence of text, for real mouse-like events. */
+        coordsOf: (text: string, n = 0) => {
+          const v = code.editor();
+          if (!v) return null;
+          const doc = v.state.doc.toString();
+          let at = -1;
+          for (let i = 0; i <= n; i++) at = doc.indexOf(text, at + 1);
+          const c = at < 0 ? null : v.coordsAtPos(at + 1);
+          return c ? { x: c.left + 1, y: (c.top + c.bottom) / 2 } : null;
+        },
       };
     }
     return () => {
       off();
+      offLang();
+      offChanged();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVis);
     };
@@ -282,12 +601,25 @@
   {/if}
 
   <main class="main">
-    <div class={["code", { hidden: !file || file.kind !== "text" }]}>
+    <div class={["code", { hidden: !file || file.kind !== "text", "with-panel": !!panel }]}>
+      {#if showTrustBand && trustInfo}
+        <TrustBand info={trustInfo} ontrust={() => setTrust(true)} ondismiss={() => (trustDismissed = true)} />
+      {/if}
       {#if file?.invalidUtf8}
         <div class="banner warn">UTF-8이 아닌 바이트 {file.invalidBytes}개를 대체 문자(�)로 바꿔 보여 줍니다.</div>
       {/if}
-      <div class="editor"><CodeView bind:this={code} onlanguage={(n) => (langName = n)} /></div>
+      <div class="editor">
+        <CodeView bind:this={code} onlanguage={(n) => (langName = n)}
+          onnavclick={(at) => goDefinition(at, true)}
+          oncontext={(at, x, y) => (menu = { x, y, at })} />
+      </div>
     </div>
+    {#if panel}
+      <div class="bottom">
+        <LocationList bind:this={list} title={panel.title} what={panel.what} subject={panel.subject} answer={panel.answer} stale={panel.stale}
+          showLimit={panel.kind !== "definition"} onopen={async (l) => { await jumpTo(l, false); list?.focus(); }} onclose={closePanel} />
+      </div>
+    {/if}
 
     {#if !repo}
       <section class="panel">
@@ -313,11 +645,12 @@
         {:else}
           <h2>파일을 고르세요</h2>
           <p class="keys">
-            <span><kbd>⌘P</kbd> 빠른 열기</span>
-            <span><kbd>⌘1</kbd> 파일 트리</span>
+            <span><kbd>⌘P</kbd> <kbd>⇧⌘O</kbd> 파일 빠른 열기</span>
+            <span><kbd>⌥⌘O</kbd> 심볼 빠른 열기</span>
+            <span><kbd>⌘1</kbd> 파일 트리 (트리에서 다시 누르면 접기)</span>
             <span><kbd>⌘[</kbd> <kbd>⌘]</kbd> 뒤로·앞으로</span>
             <span><kbd>⌘F</kbd> 파일 안 찾기</span>
-            <span><kbd>⌘B</kbd> 왼쪽 접기</span>
+            <span><kbd>⌘B</kbd> 또는 <kbd>⌘</kbd>클릭 정의로 · <kbd>⌥⌘B</kbd> 구현 · <kbd>⌥F7</kbd> 사용처 · <kbd>⌘F12</kbd> 개요</span>
           </p>
         {/if}
       </section>
@@ -346,6 +679,13 @@
       {/if}
     {/if}
     <span class="grow"></span>
+    {#if repo && (fileLang || trustInfo?.trusted)}
+      <button class={["icon", "lang", curLang?.state, { warn: !!curLang?.message }]} data-testid="lang-status"
+        title="언어 서버 상태" onclick={() => (langDetail = !langDetail)}>
+        {#if !fileLang}신뢰함{:else if curLang}{curLang.server || (fileLang === "rust" ? "Rust" : "Python")}: {stateWord(curLang)}{curLang.message ? " ⚠" : ""}{:else if trustInfo && !trustInfo.trusted}언어 서버: 신뢰 안 함{:else}언어 서버: 꺼짐{/if}
+        {#if curLang?.state === "indexing" || curLang?.state === "starting"}<span class="spin"></span>{/if}
+      </button>
+    {/if}
     {#if listing}<span class="dim">{listing.files.length.toLocaleString()} 파일 · {listing.source === "git" ? "git" : "폴더"}{listing.truncated ? " (잘림)" : ""}</span>{/if}
     {#if listing_loading && listing}<span class="spin"></span>{/if}
     {#if font}
@@ -363,6 +703,37 @@
   {/if}
   {#if info.settingsError}
     <div class="toast warn bottom2" role="alert">설정 파일 문제로 기본값을 씁니다: {info.settingsError}</div>
+  {/if}
+
+  {#if langDetail && repo}
+    <div class="toast detail" role="dialog" aria-label="언어 서버" data-testid="lang-detail">
+      {#if curLang}
+        <p><b>{curLang.server || fileLang}</b> · {stateWord(curLang)}{curLang.readiness ? ` (준비 신호: ${curLang.readiness})` : ""}</p>
+        {#if curLang.command}<p class="dim">{curLang.command}</p>{/if}
+        {#if curLang.message}<p class="warn">{curLang.message}</p>{/if}
+        {#if curLang.fix}<p>직접 돌릴 명령(앱은 돌리지 않습니다): <code class="sel">{curLang.fix}</code></p>{/if}
+        {#if curLang.install}<p>설치: <code class="sel">{curLang.install}</code></p>{/if}
+        {#if curLang.restarts}<p class="dim">다시 띄운 횟수 {curLang.restarts}</p>{/if}
+      {/if}
+      <p>
+        {#if trustInfo?.trusted}
+          이 폴더를 신뢰합니다. <button onclick={() => setTrust(false)} data-testid="trust-off">신뢰 거두기</button>
+        {:else}
+          이 폴더를 신뢰하지 않습니다. <button onclick={() => setTrust(true)}>신뢰하고 켜기</button>
+        {/if}
+        <button class="icon" onclick={() => (langDetail = false)}>닫기</button>
+      </p>
+    </div>
+  {/if}
+  {#if notice}
+    <div class="toast notice" role="status" data-testid="notice">{notice}</div>
+  {/if}
+  {#if picker && repo}
+    <SymbolPicker bind:this={pickerRef} mode={picker} outline={outlineAnswer} line={outlineLine} search={(q) => backend.symbols(q)}
+      onpick={pickSymbol} onclose={() => { picker = null; code.focus(); }} />
+  {/if}
+  {#if menu}
+    <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.at)} onclose={() => (menu = null)} />
   {/if}
 
   {#if quick}
@@ -426,6 +797,51 @@
   }
   .code.hidden {
     visibility: hidden;
+  }
+  .code.with-panel {
+    bottom: 36%;
+  }
+  .bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 36%;
+    z-index: 2;
+  }
+  .lang.ready {
+    color: var(--muted);
+  }
+  .lang.warn,
+  .lang.failed,
+  .lang.restarting,
+  .lang.missing {
+    color: var(--warn);
+  }
+  .toast.detail {
+    bottom: 36px;
+    max-width: 560px;
+    -webkit-user-select: text;
+    user-select: text;
+    background: #2b2d3a;
+    border-color: #44475a;
+  }
+  .toast.detail p {
+    margin: 4px 0;
+  }
+  .toast.detail code {
+    font: 12px ui-monospace, Menlo, monospace;
+    background: #191a21;
+    padding: 1px 4px;
+    border-radius: 3px;
+  }
+  .toast.notice {
+    bottom: auto;
+    top: 16px;
+    right: 50%;
+    transform: translateX(50%);
+    background: #2b2d3a;
+    border-color: #44475a;
   }
   .editor {
     flex: 1;

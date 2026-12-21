@@ -1,0 +1,688 @@
+package lsp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/itda-work/code-reader/internal/repo"
+	"github.com/itda-work/code-reader/internal/trust"
+	"github.com/itda-work/code-reader/internal/watch"
+)
+
+// State is where a server is.
+type State string
+
+const (
+	StateUntrusted State = "untrusted" // folder not trusted: not started
+	StateMissing   State = "missing"   // server or a tool it needs not found
+	StateStarting  State = "starting"  // process started, initialize not answered
+	StateIndexing  State = "indexing"  // loading the project or indexing
+	StateReady     State = "ready"     // answers are complete
+	StateUnknown   State = "unknown"   // running, no readiness signal known
+	StateRestart   State = "restarting"
+	StateFailed    State = "failed"
+	StateStopped   State = "stopped"
+)
+
+// Status is what the screen and the reader tools see of a server.
+type Status struct {
+	Lang      Lang      `json:"lang"`
+	Server    string    `json:"server"`
+	Command   string    `json:"command,omitempty"` // resolved path
+	State     State     `json:"state"`
+	Readiness Readiness `json:"readiness,omitempty"`
+	Message   string    `json:"message,omitempty"` // what is wrong or missing
+	Fix       string    `json:"fix,omitempty"`     // a command the user can run (never run by the app)
+	Install   string    `json:"install,omitempty"`
+	Restarts  int       `json:"restarts"`
+	Gen       int       `json:"gen"` // grows with every state change
+}
+
+// Timeouts.
+var (
+	InitTimeout    = 60 * time.Second
+	RequestTimeout = 20 * time.Second
+	ShutdownGrace  = 2 * time.Second
+	MaxBackoff     = 60 * time.Second
+	FirstBackoff   = 500 * time.Millisecond
+)
+
+// ErrTimeout is returned when the server did not answer in time.
+var ErrTimeout = errors.New("lsp: the language server did not answer in time")
+
+type doc struct {
+	version int
+	hash    string
+	used    time.Time
+}
+
+// maxOpenDocs is how many files are kept open in a server at once.
+const maxOpenDocs = 32
+
+// Server keeps one language server running for one (folder, language).
+type Server struct {
+	spec     Spec
+	command  string
+	tools    map[string]string
+	repo     *repo.Repo
+	trust    *trust.Store
+	cacheDir string
+	log      *serverLog
+	onStatus func(Status)
+
+	mu       sync.Mutex
+	cond     *sync.Cond
+	status   Status
+	conn     *Conn
+	proc     *process
+	caps     map[string]json.RawMessage
+	docs     map[string]*doc
+	watchers map[string][]glob // registration id -> patterns
+	stopped  bool
+	stopCh   chan struct{}
+	done     chan struct{}
+}
+
+func newServer(spec Spec, command string, tools map[string]string, r *repo.Repo, t *trust.Store, cacheDir string, logf *serverLog, onStatus func(Status)) *Server {
+	s := &Server{spec: spec, command: command, tools: tools, repo: r, trust: t, cacheDir: cacheDir, log: logf,
+		onStatus: onStatus, docs: map[string]*doc{}, watchers: map[string][]glob{},
+		stopCh: make(chan struct{}), done: make(chan struct{})}
+	s.cond = sync.NewCond(&s.mu)
+	s.status = Status{Lang: spec.Lang, Server: spec.Name, Command: command, State: StateStarting, Readiness: spec.Readiness}
+	go s.supervise()
+	return s
+}
+
+// Status returns the current status.
+func (s *Server) Status() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status
+}
+
+func (s *Server) setLocked(state State, msg, fix string) {
+	if s.status.State == state && s.status.Message == msg && s.status.Fix == fix {
+		return
+	}
+	s.status.State, s.status.Message, s.status.Fix = state, msg, fix
+	s.status.Gen++
+	st := s.status
+	s.cond.Broadcast()
+	if s.onStatus != nil {
+		go s.onStatus(st)
+	}
+}
+
+func (s *Server) set(state State, msg, fix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setLocked(state, msg, fix)
+}
+
+// WaitSettled waits until the server is ready, has no readiness signal, or
+// cannot answer, or until ctx ends. It returns the status then.
+func (s *Server) WaitSettled(ctx context.Context) Status {
+	stop := context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		s.cond.Broadcast()
+		s.mu.Unlock()
+	})
+	defer stop()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ctx.Err() == nil {
+		switch s.status.State {
+		case StateReady, StateUnknown, StateFailed, StateStopped, StateMissing, StateUntrusted:
+			return s.status
+		}
+		s.cond.Wait()
+	}
+	return s.status
+}
+
+// Stop shuts the server down and waits for it.
+func (s *Server) Stop() {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		<-s.done
+		return
+	}
+	s.stopped = true
+	close(s.stopCh)
+	s.mu.Unlock()
+	<-s.done
+}
+
+func (s *Server) supervise() {
+	defer close(s.done)
+	backoff := FirstBackoff
+	for {
+		started := time.Now()
+		err := s.runOnce()
+		s.mu.Lock()
+		stopped := s.stopped
+		s.mu.Unlock()
+		if stopped {
+			s.set(StateStopped, "", "")
+			return
+		}
+		if errors.Is(err, ErrNotTrusted) {
+			s.set(StateUntrusted, "", "")
+			return
+		}
+		if time.Since(started) > 2*MaxBackoff {
+			backoff = FirstBackoff
+		}
+		s.mu.Lock()
+		s.status.Restarts++
+		s.setLocked(StateRestart, fmt.Sprintf("언어 서버가 멈췄습니다 (%v). %s 뒤에 다시 띄웁니다.", errText(err), backoff.Round(100*time.Millisecond)), "")
+		s.mu.Unlock()
+		select {
+		case <-s.stopCh:
+			s.set(StateStopped, "", "")
+			return
+		case <-time.After(backoff):
+		}
+		backoff *= 2
+		if backoff > MaxBackoff {
+			backoff = MaxBackoff
+		}
+	}
+}
+
+func errText(err error) string {
+	if err == nil {
+		return "끝남"
+	}
+	return err.Error()
+}
+
+// handler answers the server.
+type handler struct{ s *Server }
+
+func (h handler) Request(method string, params json.RawMessage) (any, error) {
+	s := h.s
+	switch method {
+	case "workspace/configuration":
+		var p struct {
+			Items []struct {
+				Section string `json:"section"`
+			} `json:"items"`
+		}
+		json.Unmarshal(params, &p)
+		conf := s.spec.Config(s.cacheDir)
+		out := make([]any, len(p.Items))
+		for i, it := range p.Items {
+			out[i] = section(conf, it.Section, s.spec.Name)
+		}
+		return out, nil
+	case "client/registerCapability":
+		var p struct {
+			Registrations []struct {
+				ID              string          `json:"id"`
+				Method          string          `json:"method"`
+				RegisterOptions json.RawMessage `json:"registerOptions"`
+			} `json:"registrations"`
+		}
+		json.Unmarshal(params, &p)
+		for _, r := range p.Registrations {
+			if r.Method != "workspace/didChangeWatchedFiles" {
+				continue
+			}
+			var o struct {
+				Watchers []struct {
+					GlobPattern json.RawMessage `json:"globPattern"`
+				} `json:"watchers"`
+			}
+			json.Unmarshal(r.RegisterOptions, &o)
+			var gs []glob
+			for _, w := range o.Watchers {
+				if g, ok := parseGlobPattern(w.GlobPattern, s.repo.Path()); ok {
+					gs = append(gs, g)
+				}
+			}
+			s.mu.Lock()
+			s.watchers[r.ID] = gs
+			s.mu.Unlock()
+		}
+		return nil, nil
+	case "client/unregisterCapability":
+		var p struct {
+			Unregisterations []struct {
+				ID string `json:"id"`
+			} `json:"unregisterations"`
+		}
+		json.Unmarshal(params, &p)
+		s.mu.Lock()
+		for _, u := range p.Unregisterations {
+			delete(s.watchers, u.ID)
+		}
+		s.mu.Unlock()
+		return nil, nil
+	case "window/workDoneProgress/create", "window/showMessageRequest", "workspace/codeLens/refresh",
+		"workspace/semanticTokens/refresh", "workspace/inlayHint/refresh", "workspace/diagnostic/refresh":
+		return nil, nil
+	case "workspace/workspaceFolders":
+		return []any{s.folder()}, nil
+	}
+	return nil, &ResponseError{Code: codeMethodNotFound, Message: "not supported: " + method}
+}
+
+// section picks a dotted section out of conf. rust-analyzer asks for
+// "rust-analyzer"; ty asks for "ty".
+func section(conf map[string]any, sec, server string) any {
+	if sec == "" || sec == server {
+		return conf
+	}
+	cur := any(conf)
+	for _, part := range strings.Split(strings.TrimPrefix(sec, server+"."), ".") {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = m[part]
+	}
+	return cur
+}
+
+func (h handler) Notify(method string, params json.RawMessage) {
+	s := h.s
+	switch method {
+	case "experimental/serverStatus":
+		if s.spec.Readiness != ReadyQuiescent {
+			return
+		}
+		var p struct {
+			Health    string `json:"health"`
+			Quiescent bool   `json:"quiescent"`
+			Message   string `json:"message"`
+		}
+		json.Unmarshal(params, &p)
+		msg, fix := "", ""
+		if p.Health != "ok" && p.Message != "" {
+			msg, fix = explainRust(p.Message)
+		}
+		s.mu.Lock()
+		if s.status.State == StateStarting || s.status.State == StateIndexing || s.status.State == StateReady {
+			if p.Quiescent {
+				s.setLocked(StateReady, msg, fix)
+			} else {
+				s.setLocked(StateIndexing, msg, fix)
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
+// explainRust turns rust-analyzer's health message into what is missing and
+// the command the user can run. The app never runs it.
+func explainRust(m string) (string, string) {
+	switch {
+	case strings.Contains(m, "cannot create the lock file") || strings.Contains(m, "lock file") && strings.Contains(m, "--locked"):
+		if strings.Contains(m, "needs to be updated") {
+			return "Cargo.lock이 Cargo.toml과 맞지 않습니다. 앱은 Cargo.lock을 고치지 않으므로 의존성 분석이 빠집니다.", "cargo update --workspace --offline"
+		}
+		return "Cargo.lock이 없습니다. 앱은 Cargo.lock을 만들지 않으므로 의존성 분석이 빠집니다.", "cargo generate-lockfile"
+	case strings.Contains(m, "--offline") || strings.Contains(m, "offline") && (strings.Contains(m, "download") || strings.Contains(m, "registry") || strings.Contains(m, "failed to get")):
+		return "의존성이 이 기기에 내려받아져 있지 않습니다. 앱은 네트워크로 나가지 않으므로 의존성 분석이 빠집니다.", "cargo fetch"
+	case strings.Contains(m, "rustc") && strings.Contains(m, "not found"), strings.Contains(m, "cargo") && strings.Contains(m, "not found"):
+		return "cargo 또는 rustc를 찾지 못했습니다.", "brew install rust"
+	}
+	if len(m) > 600 {
+		m = m[:600] + "…"
+	}
+	// The command shows cargo's own explanation; it changes nothing.
+	return "언어 서버가 프로젝트를 다 읽지 못했습니다: " + m, "cargo metadata --format-version 1 --locked --offline"
+}
+
+func (s *Server) folder() map[string]string {
+	return map[string]string{"uri": fileURI(s.repo.Path()), "name": s.repo.Name()}
+}
+
+func fileURI(p string) string {
+	return (&url.URL{Scheme: "file", Path: p}).String()
+}
+
+func uriPath(u string) (string, bool) {
+	pu, err := url.Parse(u)
+	if err != nil || pu.Scheme != "file" || pu.Path == "" {
+		return "", false
+	}
+	return filepath.Clean(pu.Path), true
+}
+
+func (s *Server) env() []string {
+	dirs := []string{filepath.Dir(s.command)}
+	for _, t := range s.spec.Tools {
+		if p := s.tools[t]; p != "" {
+			dirs = append(dirs, filepath.Dir(p))
+		}
+	}
+	dirs = append(dirs, "/usr/bin", "/bin", "/usr/sbin", "/sbin")
+	seen := map[string]bool{}
+	var uniq []string
+	for _, d := range dirs {
+		if !seen[d] {
+			seen[d] = true
+			uniq = append(uniq, d)
+		}
+	}
+	env := baseEnv(uniq)
+	if s.spec.Env != nil {
+		env = append(env, s.spec.Env(s.cacheDir, s.tools)...)
+	}
+	return env
+}
+
+// runOnce starts the server, initializes it and serves until it ends.
+func (s *Server) runOnce() error {
+	if err := os.MkdirAll(s.cacheDir, 0o700); err != nil {
+		return err
+	}
+	s.set(StateStarting, "", "")
+	tail := &tailWriter{}
+	logw := s.log.open() // trimmed to its end when over the limit
+	defer logw.Close()
+	p, err := spawn(s.trust, s.repo.Path(), s.command, s.spec.Args, s.env(), io.MultiWriter(logw, tail))
+	if err != nil {
+		return err
+	}
+	withTail := func(err error) error {
+		if last := tail.last(); last != "" {
+			return fmt.Errorf("%w: %s", err, last)
+		}
+		return err
+	}
+	conn := NewConn(p.stdout, p.stdin, p.stdin, handler{s})
+	s.mu.Lock()
+	s.conn, s.proc = conn, p
+	s.caps = nil
+	for id := range s.watchers {
+		delete(s.watchers, id)
+	}
+	for k := range s.docs {
+		delete(s.docs, k)
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.conn = nil
+		s.proc = nil
+		s.mu.Unlock()
+		p.kill(0)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), InitTimeout)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.stopCh:
+			cancel()
+		case <-conn.Done():
+		case <-ctx.Done():
+		}
+	}()
+	var init struct {
+		Capabilities map[string]json.RawMessage `json:"capabilities"`
+		ServerInfo   struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"serverInfo"`
+	}
+	params := map[string]any{
+		"processId":             os.Getpid(),
+		"clientInfo":            map[string]string{"name": "code-reader"},
+		"rootUri":               fileURI(s.repo.Path()),
+		"rootPath":              s.repo.Path(),
+		"workspaceFolders":      []any{s.folder()},
+		"initializationOptions": s.spec.Config(s.cacheDir),
+		"capabilities":          clientCapabilities,
+	}
+	if err := conn.Call(ctx, "initialize", params, &init); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ErrTimeout
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		select {
+		case <-p.exited:
+		case <-time.After(200 * time.Millisecond):
+		}
+		return withTail(err)
+	}
+	s.mu.Lock()
+	s.caps = init.Capabilities
+	s.mu.Unlock()
+	conn.Notify("initialized", map[string]any{})
+	s.mu.Lock()
+	switch s.spec.Readiness {
+	case ReadyQuiescent:
+		if s.status.State == StateStarting {
+			s.setLocked(StateIndexing, s.status.Message, s.status.Fix)
+		}
+	case ReadyOnDemand:
+		s.setLocked(StateReady, "", "")
+	default:
+		s.setLocked(StateUnknown, "", "")
+	}
+	s.mu.Unlock()
+
+	select {
+	case <-s.stopCh:
+		sctx, scancel := context.WithTimeout(context.Background(), ShutdownGrace)
+		conn.Call(sctx, "shutdown", nil, nil)
+		scancel()
+		conn.Notify("exit", nil)
+		select {
+		case <-p.exited:
+		case <-time.After(ShutdownGrace):
+		}
+		return nil
+	case <-conn.Done():
+		return withTail(errors.New("연결이 끊김"))
+	case <-p.exited:
+		return withTail(errors.New("프로세스가 끝남"))
+	}
+}
+
+// tailWriter keeps the last bytes a server wrote to stderr, to say why it died.
+type tailWriter struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (w *tailWriter) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, b...)
+	if len(w.buf) > 4096 {
+		w.buf = w.buf[len(w.buf)-4096:]
+	}
+	return len(b), nil
+}
+
+func (w *tailWriter) last() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	lines := strings.Split(strings.TrimSpace(string(w.buf)), "\n")
+	l := strings.TrimSpace(lines[len(lines)-1])
+	if len(l) > 300 {
+		l = l[:300] + "…"
+	}
+	return l
+}
+
+var clientCapabilities = map[string]any{
+	"general": map[string]any{"positionEncodings": []string{"utf-16"}},
+	"window":  map[string]any{"workDoneProgress": true},
+	"workspace": map[string]any{
+		"configuration":          true,
+		"workspaceFolders":       true,
+		"didChangeWatchedFiles":  map[string]any{"dynamicRegistration": true, "relativePatternSupport": true},
+		"symbol":                 map[string]any{"dynamicRegistration": false},
+		"didChangeConfiguration": map[string]any{"dynamicRegistration": false},
+	},
+	"textDocument": map[string]any{
+		"synchronization": map[string]any{"dynamicRegistration": false, "didSave": false},
+		"definition":      map[string]any{"linkSupport": true},
+		"implementation":  map[string]any{"linkSupport": true},
+		"references":      map[string]any{},
+		"documentSymbol":  map[string]any{"hierarchicalDocumentSymbolSupport": true},
+	},
+	"experimental": map[string]any{"serverStatusNotification": true},
+}
+
+// call sends a request to the running server, retrying when the server says
+// the content was modified under it (rust-analyzer does while loading).
+func (s *Server) call(ctx context.Context, method string, params, result any) error {
+	for attempt := 0; ; attempt++ {
+		s.mu.Lock()
+		conn := s.conn
+		s.mu.Unlock()
+		if conn == nil {
+			return ErrClosed
+		}
+		cctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+		err := conn.Call(cctx, method, params, result)
+		cancel()
+		var re *ResponseError
+		if errors.As(err, &re) && (re.Code == codeContentModified || re.Code == codeRequestCanceled) && attempt < 5 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
+			continue
+		}
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return ErrTimeout
+		}
+		return err
+	}
+}
+
+func (s *Server) connected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn != nil && s.caps != nil
+}
+
+// hasCap reports whether the server announced a capability.
+func (s *Server) hasCap(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.caps[name]
+	return ok && string(v) != "false" && string(v) != "null"
+}
+
+// Open makes sure rel is open in the server with its current content on disk,
+// read through repo.Read.
+func (s *Server) Open(rel string) error {
+	f, err := s.repo.Read(rel)
+	if err != nil {
+		return err
+	}
+	if f.Kind != repo.KindText {
+		return nil
+	}
+	s.mu.Lock()
+	conn := s.conn
+	if conn == nil {
+		s.mu.Unlock()
+		return ErrClosed
+	}
+	d := s.docs[rel]
+	uri := fileURI(filepath.Join(s.repo.Path(), rel))
+	var notify func() error
+	switch {
+	case d == nil:
+		d = &doc{version: 1, hash: f.Hash}
+		s.docs[rel] = d
+		notify = func() error {
+			return conn.Notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{
+				"uri": uri, "languageId": s.spec.Lang.languageID(), "version": d.version, "text": f.Content}})
+		}
+	case d.hash != f.Hash:
+		d.version++
+		d.hash = f.Hash
+		v := d.version
+		notify = func() error {
+			return conn.Notify("textDocument/didChange", map[string]any{
+				"textDocument":   map[string]any{"uri": uri, "version": v},
+				"contentChanges": []any{map[string]any{"text": f.Content}}})
+		}
+	}
+	d.used = time.Now()
+	var closeOld []string
+	if len(s.docs) > maxOpenDocs {
+		oldest, when := "", time.Now()
+		for k, v := range s.docs {
+			if k != rel && v.used.Before(when) {
+				oldest, when = k, v.used
+			}
+		}
+		if oldest != "" {
+			delete(s.docs, oldest)
+			closeOld = append(closeOld, oldest)
+		}
+	}
+	s.mu.Unlock()
+	if notify != nil {
+		if err := notify(); err != nil {
+			return err
+		}
+	}
+	for _, o := range closeOld {
+		conn.Notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": fileURI(filepath.Join(s.repo.Path(), o))}})
+	}
+	return nil
+}
+
+// FilesChanged tells the server about changes on disk: open files get their
+// new content, and every change that matches a pattern the server registered
+// goes out as workspace/didChangeWatchedFiles.
+func (s *Server) FilesChanged(changes []watch.Change) {
+	s.mu.Lock()
+	conn := s.conn
+	var pats []glob
+	for _, gs := range s.watchers {
+		pats = append(pats, gs...)
+	}
+	var reopen []string
+	for _, c := range changes {
+		if _, open := s.docs[c.Path]; open {
+			reopen = append(reopen, c.Path)
+		}
+	}
+	s.mu.Unlock()
+	if conn == nil {
+		return
+	}
+	for _, rel := range reopen {
+		s.Open(rel)
+	}
+	var events []any
+	for _, c := range changes {
+		abs := filepath.Join(s.repo.Path(), c.Path)
+		for _, g := range pats {
+			if g.match(abs) {
+				events = append(events, map[string]any{"uri": fileURI(abs), "type": int(c.Kind)})
+				break
+			}
+		}
+	}
+	if len(events) > 0 {
+		conn.Notify("workspace/didChangeWatchedFiles", map[string]any{"changes": events})
+	}
+}

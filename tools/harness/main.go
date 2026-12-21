@@ -54,7 +54,7 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no streaming", 500)
 		return
 	}
-	ch := make(chan []byte, 16)
+	ch := make(chan []byte, 512)
 	h.mu.Lock()
 	h.subs[ch] = struct{}{}
 	h.mu.Unlock()
@@ -129,6 +129,33 @@ func main() {
 			return c.ReadFile(str(0))
 		case "WatchFile":
 			return nil, c.WatchFile(str(0), str(1))
+		case "Trust":
+			return c.Trust()
+		case "SetTrust":
+			var on bool
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &on)
+			}
+			return c.SetTrust(on)
+		case "Languages":
+			return c.Languages(), nil
+		case "Definition", "References", "Implementation":
+			var line, col int
+			if len(args) > 2 {
+				json.Unmarshal(args[1], &line)
+				json.Unmarshal(args[2], &col)
+			}
+			switch method {
+			case "Definition":
+				return c.Definition(str(0), line, col)
+			case "References":
+				return c.References(str(0), line, col)
+			}
+			return c.Implementation(str(0), line, col)
+		case "Outline":
+			return c.Outline(str(0))
+		case "Symbols":
+			return c.Symbols(str(0))
 		case "SetTitle":
 			title.Lock()
 			title.v = str(0)

@@ -70,6 +70,7 @@ type Stamp struct {
 	Size    int64
 	ModTime time.Time
 	Inode   uint64
+	Dir     bool // set by DirStamps
 }
 
 // Listing is the result of Files.
@@ -200,11 +201,91 @@ func (r *Repo) Read(rel string) (File, error) {
 	return out, nil
 }
 
-// Stat fingerprints rel for change detection. A missing file gives Exists=false.
-func (r *Repo) Stat(rel string) (Stamp, error) {
-	name, err := CleanRel(rel)
+// Locate turns an absolute path that another program gave (a language
+// server's answer) into a relative name inside the root, by the same rules as
+// Read and the listing: the name must pass CleanRel, be confirmed as an entry
+// inside the root, and resolve inside the root through os.Root (so a link that
+// leads out is not inside). ok is false otherwise; the path is then only a
+// place to name, never to open.
+func (r *Repo) Locate(abs string) (string, bool) {
+	if !filepath.IsAbs(abs) || strings.ContainsRune(abs, 0) {
+		return "", false
+	}
+	rel, ok := underRoot(r.path, filepath.Clean(abs))
+	if !ok {
+		real, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return "", false
+		}
+		if rel, ok = underRoot(r.path, real); !ok {
+			return "", false
+		}
+	}
+	if len(r.confirm([]string{rel})) != 1 {
+		return "", false
+	}
+	if _, err := r.root.Stat(rel); err != nil {
+		return "", false
+	}
+	return rel, true
+}
+
+func underRoot(root, p string) (string, bool) {
+	if !strings.HasPrefix(p, root+string(filepath.Separator)) {
+		return "", false
+	}
+	rel := filepath.ToSlash(p[len(root)+1:])
+	if c, err := CleanRel(rel); err != nil || c != rel {
+		return "", false
+	}
+	return rel, true
+}
+
+// DirStamps fingerprints every entry of the folder dir ("." for the root),
+// without following links, through the root: the folder is opened once,
+// read, and closed. Followers of many files use it instead of one Stat per
+// file.
+func (r *Repo) DirStamps(dir string) (map[string]Stamp, error) {
+	sub := r.root
+	if dir != "." {
+		name, err := CleanRel(dir)
+		if err != nil {
+			return nil, err
+		}
+		if sub, err = r.root.OpenRoot(name); err != nil {
+			return nil, err
+		}
+		defer sub.Close()
+	}
+	d, err := sub.Open(".")
 	if err != nil {
-		return Stamp{}, err
+		return nil, err
+	}
+	defer d.Close()
+	infos, err := d.Readdir(-1)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]Stamp, len(infos))
+	for _, fi := range infos {
+		st := Stamp{Exists: true, Size: fi.Size(), ModTime: fi.ModTime(), Dir: fi.IsDir()}
+		if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
+			st.Inode = sys.Ino
+		}
+		out[fi.Name()] = st
+	}
+	return out, nil
+}
+
+// Stat fingerprints rel for change detection. A missing file gives
+// Exists=false. "." is the root folder itself.
+func (r *Repo) Stat(rel string) (Stamp, error) {
+	name := "."
+	if rel != "." {
+		var err error
+		if name, err = CleanRel(rel); err != nil {
+			return Stamp{}, err
+		}
 	}
 	fi, err := r.root.Stat(name)
 	if err != nil {

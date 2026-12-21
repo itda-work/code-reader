@@ -32,5 +32,15 @@ export function wailsBackend(): Backend {
     watchFile: (p, h) => app.WatchFile(p, h),
     setTitle: (t) => app.SetTitle(t),
     onFileChanged: (cb) => w.runtime!.EventsOn("file:changed", (d: { path: string }) => cb(d.path)),
+    trust: () => app.Trust(),
+    setTrust: (on) => app.SetTrust(on),
+    languages: async () => (await app.Languages()) ?? [],
+    definition: (p, l, c) => app.Definition(p, l, c),
+    references: (p, l, c) => app.References(p, l, c),
+    implementation: (p, l, c) => app.Implementation(p, l, c),
+    outline: (p) => app.Outline(p),
+    symbols: (q) => app.Symbols(q),
+    onLangStatus: (cb) => w.runtime!.EventsOn("lsp:status", cb),
+    onLangChanged: (cb) => w.runtime!.EventsOn("lsp:changed", cb),
   };
 }

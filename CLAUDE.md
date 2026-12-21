@@ -1,6 +1,6 @@
 # code-reader
 
-에이전트가 쓴 코드를 사람이 읽는 읽기 전용 macOS 앱. Go + Wails v2, 화면은 Svelte와 CodeMirror 6. 1단계(읽는 면)를 만드는 중이다.
+에이전트가 쓴 코드를 사람이 읽는 읽기 전용 macOS 앱. Go + Wails v2, 화면은 Svelte와 CodeMirror 6, 언어 서버는 rust-analyzer와 ty. 1단계(읽는 면)를 만드는 중이다.
 
 - 무엇을 왜 만드는지: `docs/PLAN.md`
 - 열린 일(할 일, 결함, 미룬 것, 결정이 필요한 것): GitHub 이슈 `itda-work/code-reader`. 로컬 파일로 관리하지 않는다.
@@ -19,6 +19,8 @@
 
 - 연 저장소는 신뢰하지 않는다. git은 `internal/gitlist`에서만 부르고, 방어 옵션과 환경을 붙이는 `gitlist.Command`로만 만든다.
 - 화면에 닿는 파일 내용은 `repo.Read`에서만 나온다. 목록에는 연 폴더 안에 실제로 있다고 확인한 이름만 넣는다.
+- 언어 서버는 `internal/lsp/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 신뢰(`internal/trust`)를 확인한다. 앱 코드에서 다른 프로그램을 띄우는 곳은 `gitlist`와 이곳 둘뿐이다. 띄울 명령은 앱 설정에서만 정한다.
+- 언어 서버의 답은 후보다. 답에 든 경로는 `repo.Locate`로 확인한 것만 열고, 밖이면 어디인지만 보인다.
 - `internal/`은 Wails를 import하지 않는다. 화면에서 Wails를 아는 곳은 `frontend/src/lib/bridge/wails.ts`뿐이다.
 - 저장소가 지정한 명령을 실행하거나 저장소 밖을 읽을 수 있는 길을 막았다고 말하려면, 막지 않았을 때 실제로 일어나는 것을 먼저 보이는 시험(양성 대조)을 둔다.
 - 코드 면의 글꼴, 줄 높이, 여백을 건드리면 `make typo`를 돌린다.

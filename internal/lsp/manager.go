@@ -1,0 +1,338 @@
+// Package lsp runs language servers for an opened folder and asks them where
+// things are defined and used.
+//
+// One process per (folder, language), started late (when the first file of
+// that language is viewed) and only for a folder the user trusts: spawn, in
+// spawn.go, is the only place that starts one and it checks the trust store
+// itself. Answers are candidates: every location a server gives goes through
+// repo.Locate, the same rules as repo.Read. Inside the folder it becomes a
+// relative name; outside it is only named, never opened.
+//
+// The questions return plain values that know nothing of the screen, so the
+// reader tools and later slices can use them as they are.
+package lsp
+
+import (
+	"context"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/itda-work/code-reader/internal/repo"
+	"github.com/itda-work/code-reader/internal/settings"
+	"github.com/itda-work/code-reader/internal/trust"
+	"github.com/itda-work/code-reader/internal/watch"
+)
+
+// Options configure a Manager.
+type Options struct {
+	Repo     *repo.Repo
+	Trust    *trust.Store
+	CacheDir string // the app's cache folder for this machine; servers get a folder below it
+	Servers  map[string]settings.LanguageServer
+	Finder   *Finder // nil: DefaultFinder
+	OnStatus func(Status)
+	// OnChanged is told, after the server of a language was given disk
+	// changes, which files (relative paths) they were, so open answers can
+	// be asked again.
+	OnChanged func(Changed)
+	LogDir    string        // server stderr goes to files here; "" discards it
+	Interval  time.Duration // disk-change check interval; 0 is watch.TreeInterval
+}
+
+// Manager holds the servers of one opened folder.
+type Manager struct {
+	o      Options
+	finder Finder
+
+	mu      sync.Mutex
+	servers map[Lang]*Server
+	missing map[Lang]Status
+	tree    *watch.Tree
+	closed  bool
+}
+
+// NewManager makes a manager. Nothing is started.
+func NewManager(o Options) *Manager {
+	f := DefaultFinder(o.Repo.Path())
+	if o.Finder != nil {
+		f = *o.Finder
+		f.Exclude = o.Repo.Path()
+	}
+	return &Manager{o: o, finder: f, servers: map[Lang]*Server{}, missing: map[Lang]Status{}}
+}
+
+// Trusted reports whether the folder is trusted.
+func (m *Manager) Trusted() bool { return m.o.Trust.Trusted(m.o.Repo.Path()) }
+
+// SetTrust records or takes back trust. Taking it back stops the servers.
+func (m *Manager) SetTrust(on bool) error {
+	if err := m.o.Trust.Set(m.o.Repo.Path(), on); err != nil {
+		return err
+	}
+	if !on {
+		m.stopServers()
+	}
+	m.emit(Status{State: StateUntrusted})
+	return nil
+}
+
+func (m *Manager) emit(st Status) {
+	if m.o.OnStatus != nil {
+		m.o.OnStatus(st)
+	}
+}
+
+// Statuses returns the status of each language.
+func (m *Manager) Statuses() []Status {
+	trusted := m.Trusted()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Status
+	for _, l := range Langs {
+		if s := m.servers[l]; s != nil {
+			out = append(out, s.Status())
+		} else if st, ok := m.missing[l]; ok {
+			out = append(out, st)
+		} else if !trusted {
+			out = append(out, Status{Lang: l, State: StateUntrusted})
+		} else {
+			out = append(out, Status{Lang: l, State: StateStopped})
+		}
+	}
+	return out
+}
+
+// Status returns the status of language l.
+func (m *Manager) Status(l Lang) Status {
+	for _, s := range m.Statuses() {
+		if s.Lang == l {
+			return s
+		}
+	}
+	return Status{Lang: l, State: StateStopped}
+}
+
+// resolve finds the server program and its tools for l.
+func (m *Manager) resolve(l Lang) (Spec, string, map[string]string, Status) {
+	specs := specsFor(l, m.o.Servers)
+	var miss Status
+	for i, sp := range specs {
+		cmd, ok := m.finder.Look(sp.Command)
+		if !ok {
+			if i == 0 {
+				miss = Status{Lang: l, Server: sp.Name, State: StateMissing, Readiness: sp.Readiness,
+					Message: sp.Name + "을(를) 찾지 못했습니다.", Install: sp.Install}
+			}
+			continue
+		}
+		tools := map[string]string{}
+		for _, t := range sp.Tools {
+			p, ok := m.finder.Look(t)
+			if !ok {
+				return sp, "", nil, Status{Lang: l, Server: sp.Name, Command: cmd, State: StateMissing, Readiness: sp.Readiness,
+					Message: sp.Name + "이(가) 쓰는 " + t + "을(를) 찾지 못했습니다.", Install: sp.Install}
+			}
+			tools[t] = p
+		}
+		return sp, cmd, tools, Status{}
+	}
+	return Spec{}, "", nil, miss
+}
+
+// Ensure returns the running server for l, starting it if the folder is
+// trusted. The second result explains why there is none.
+func (m *Manager) Ensure(l Lang) (*Server, Status) {
+	if l == "" {
+		return nil, Status{State: StateMissing, Message: "언어 서버가 없는 파일입니다."}
+	}
+	if !m.Trusted() {
+		return nil, Status{Lang: l, State: StateUntrusted}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, Status{Lang: l, State: StateStopped}
+	}
+	if s := m.servers[l]; s != nil {
+		return s, s.Status()
+	}
+	sp, cmd, tools, miss := m.resolve(l)
+	if cmd == "" {
+		m.missing[l] = miss
+		go m.emit(miss)
+		return nil, miss
+	}
+	delete(m.missing, l)
+	var logf *serverLog
+	if m.o.LogDir != "" {
+		logf = &serverLog{path: filepath.Join(m.o.LogDir, sp.Name+".log")}
+	}
+	cache := filepath.Join(m.o.CacheDir, "lsp", sp.Name, cacheKey(m.o.Repo.Path()))
+	s := newServer(sp, cmd, tools, m.o.Repo, m.o.Trust, cache, logf, m.emit)
+	m.servers[l] = s
+	if m.tree == nil {
+		m.tree = watch.NewTree(m.o.Repo, m.o.Interval, m.relevant, m.changed)
+		m.tree.Start()
+	}
+	return s, s.Status()
+}
+
+func (m *Manager) relevant(rel string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for l := range m.servers {
+		if l.relevant(rel) {
+			return true
+		}
+	}
+	// Servers may start after the first listing; follow every language's
+	// files from the start.
+	for _, l := range Langs {
+		if l.relevant(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) changed(changes []watch.Change) {
+	m.mu.Lock()
+	servers := make(map[Lang]*Server, len(m.servers))
+	for l, s := range m.servers {
+		servers[l] = s
+	}
+	m.mu.Unlock()
+	for l, s := range servers {
+		var mine []watch.Change
+		for _, c := range changes {
+			if l.relevant(c.Path) {
+				mine = append(mine, c)
+			}
+		}
+		if len(mine) > 0 {
+			s.FilesChanged(mine)
+			if m.o.OnChanged != nil {
+				paths := make([]string, len(mine))
+				for i, c := range mine {
+					paths[i] = c.Path
+				}
+				m.o.OnChanged(Changed{Lang: l, Paths: paths})
+			}
+		}
+	}
+}
+
+// Changed says which files of a language changed on disk and were passed to
+// its server.
+type Changed struct {
+	Lang  Lang     `json:"lang"`
+	Paths []string `json:"paths"`
+}
+
+// TreeStats reports the disk-change follower's last check.
+func (m *Manager) TreeStats() watch.TreeStats {
+	m.mu.Lock()
+	t := m.tree
+	m.mu.Unlock()
+	if t == nil {
+		return watch.TreeStats{}
+	}
+	return t.Stats()
+}
+
+// CheckDisk runs one disk-change check now (for tests).
+func (m *Manager) CheckDisk() {
+	m.mu.Lock()
+	t := m.tree
+	m.mu.Unlock()
+	if t != nil {
+		t.CheckNow()
+	}
+}
+
+// Viewed is called when the screen shows rel: the server of its language is
+// started (if trusted) and the file opened in it.
+func (m *Manager) Viewed(rel string) {
+	s, _ := m.Ensure(LangOf(rel))
+	if s == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), InitTimeout)
+		defer cancel()
+		m.whenConnected(ctx, s)
+		s.Open(rel)
+	}()
+}
+
+// whenConnected waits until the server has answered initialize.
+func (m *Manager) whenConnected(ctx context.Context, s *Server) {
+	stop := context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		s.cond.Broadcast()
+		s.mu.Unlock()
+	})
+	defer stop()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ctx.Err() == nil {
+		if s.caps != nil && s.conn != nil {
+			return
+		}
+		switch s.status.State {
+		case StateFailed, StateStopped, StateUntrusted, StateMissing:
+			return
+		}
+		s.cond.Wait()
+	}
+}
+
+// Running lists the languages whose server has been started.
+func (m *Manager) Running() []Lang {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Lang
+	for _, l := range Langs {
+		if m.servers[l] != nil {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// WaitSettled waits until the server for l is ready (or cannot be) and
+// returns its status. It starts the server if needed.
+func (m *Manager) WaitSettled(ctx context.Context, l Lang) Status {
+	s, st := m.Ensure(l)
+	if s == nil {
+		return st
+	}
+	return s.WaitSettled(ctx)
+}
+
+func (m *Manager) stopServers() {
+	m.mu.Lock()
+	servers := m.servers
+	m.servers = map[Lang]*Server{}
+	tree := m.tree
+	m.tree = nil
+	m.mu.Unlock()
+	if tree != nil {
+		tree.Stop()
+	}
+	var wg sync.WaitGroup
+	for _, s := range servers {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.Stop() }()
+	}
+	wg.Wait()
+}
+
+// Close stops every server. The manager cannot be used afterwards.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	m.stopServers()
+}

@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/itda-work/code-reader/internal/fonts"
+	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/repo"
 	"github.com/itda-work/code-reader/internal/settings"
+	"github.com/itda-work/code-reader/internal/trust"
 	"github.com/itda-work/code-reader/internal/watch"
 )
 
@@ -62,6 +64,8 @@ type Options struct {
 	Args           []string // command-line arguments after the program name
 	FontCandidates []string // nil means the PyCharm locations for this user
 	WatchInterval  time.Duration
+	TreeInterval   time.Duration // how often language-relevant files are checked for changes
+	Finder         *lsp.Finder   // nil: look for language servers in the usual places
 }
 
 // Core holds the open repository and settings.
@@ -72,15 +76,19 @@ type Core struct {
 	setErr  string
 	emit    Emitter
 	watcher *watch.Watcher
+	trust   *trust.Store
+	dataDir string
+	opts    Options
 
 	mu   sync.Mutex
 	repo *repo.Repo
+	lsp  *lsp.Manager
 	typo TypographyInfo
 }
 
 // New builds a Core. emit may be nil until SetEmitter is called.
 func New(o Options) *Core {
-	c := &Core{name: o.Name, store: settings.NewStore(o.DataDir)}
+	c := &Core{name: o.Name, store: settings.NewStore(o.DataDir), trust: trust.NewStore(o.DataDir), dataDir: o.DataDir, opts: o}
 	st, err := c.store.Load()
 	if err != nil {
 		c.setErr = err.Error()
@@ -142,10 +150,19 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 		return RepoInfo{}, err
 	}
 	c.watcher.Stop()
+	st, _ := c.store.Load()
+	m := lsp.NewManager(lsp.Options{
+		Repo: r, Trust: c.trust, CacheDir: filepath.Join(c.dataDir, "cache"), Servers: st.LanguageServers,
+		Finder: c.opts.Finder, OnStatus: c.emitStatus, OnChanged: c.emitChanged, LogDir: filepath.Join(c.dataDir, "logs"),
+		Interval: c.opts.TreeInterval,
+	})
 	c.mu.Lock()
-	old := c.repo
-	c.repo = r
+	old, oldLSP := c.repo, c.lsp
+	c.repo, c.lsp = r, m
 	c.mu.Unlock()
+	if oldLSP != nil {
+		oldLSP.Close()
+	}
 	if old != nil {
 		old.Close()
 	}
@@ -207,16 +224,180 @@ func (c *Core) WatchFile(rel, hash string) error {
 		return err
 	}
 	c.watcher.Watch(r, rel, hash)
+	// The file is on screen: its language server starts here (late, and only
+	// in a trusted folder) and the file is opened in it.
+	if m := c.manager(); m != nil {
+		m.Viewed(rel)
+	}
 	return nil
 }
 
-// Close stops watching and closes the repository.
+// Close stops watching, stops the language servers and closes the repository.
 func (c *Core) Close() {
 	c.watcher.Stop()
+	if m := c.manager(); m != nil {
+		m.Close()
+	}
 	if r := c.current(); r != nil {
 		r.Close()
 	}
 }
+
+func (c *Core) manager() *lsp.Manager {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lsp
+}
+
+// EventLangStatus is emitted with an lsp.Status when a language server's
+// state changes, and with State "untrusted" when trust changes.
+const EventLangStatus = "lsp:status"
+
+// EventLangChanged carries an lsp.Changed: disk changes given to a server.
+const EventLangChanged = "lsp:changed"
+
+func (c *Core) emitChanged(ch lsp.Changed) {
+	if c.emit != nil {
+		c.emit.Emit(EventLangChanged, ch)
+	}
+}
+
+func (c *Core) emitStatus(st lsp.Status) {
+	if c.emit != nil {
+		c.emit.Emit(EventLangStatus, st)
+	}
+}
+
+// TrustInfo is the trust state of the open folder.
+type TrustInfo struct {
+	Path         string   `json:"path"`
+	Trusted      bool     `json:"trusted"`
+	Policy       string   `json:"policy"`
+	Consequences []string `json:"consequences"`
+}
+
+// Trust returns whether the open folder is trusted.
+func (c *Core) Trust() (TrustInfo, error) {
+	r := c.current()
+	if r == nil {
+		return TrustInfo{}, ErrNoRepo
+	}
+	return TrustInfo{Path: r.Path(), Trusted: c.trust.Trusted(r.Path()), Policy: trust.Policy, Consequences: trust.Consequences()}, nil
+}
+
+// SetTrust trusts the open folder or takes the trust back (which stops its
+// language servers).
+func (c *Core) SetTrust(on bool) (TrustInfo, error) {
+	m := c.manager()
+	if m == nil {
+		return TrustInfo{}, ErrNoRepo
+	}
+	if err := m.SetTrust(on); err != nil {
+		return TrustInfo{}, err
+	}
+	return c.Trust()
+}
+
+// Languages returns the state of each language's server.
+func (c *Core) Languages() []lsp.Status {
+	m := c.manager()
+	if m == nil {
+		return []lsp.Status{}
+	}
+	return m.Statuses()
+}
+
+// queryTimeout bounds one navigation question, including waiting for the
+// server to finish starting.
+const queryTimeout = 60 * time.Second
+
+// Definition asks where the symbol at path:line:col is defined. line is
+// 1-based, col counts UTF-16 code units from 0.
+func (c *Core) Definition(path string, line, col int) (lsp.Answer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.Answer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.Definition(ctx, path, lsp.Position{Line: line, Col: col}), nil
+}
+
+// References asks where the symbol at path:line:col is used.
+func (c *Core) References(path string, line, col int) (lsp.Answer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.Answer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.References(ctx, path, lsp.Position{Line: line, Col: col}), nil
+}
+
+// Implementation asks where the symbol at path:line:col is implemented.
+func (c *Core) Implementation(path string, line, col int) (lsp.Answer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.Answer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.Implementation(ctx, path, lsp.Position{Line: line, Col: col}), nil
+}
+
+// Outline returns the symbol tree of path.
+func (c *Core) Outline(path string) (lsp.SymbolAnswer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.SymbolAnswer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.Outline(ctx, path), nil
+}
+
+// Symbols searches symbols in every language whose server is running (a
+// search does not start servers; viewing a file of the language does).
+func (c *Core) Symbols(query string) (lsp.SymbolAnswer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.SymbolAnswer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	langs := m.Running()
+	if len(langs) == 0 {
+		st := lsp.Status{State: lsp.StateStopped}
+		reason := "언어 서버가 아직 떠 있지 않습니다. Rust나 Python 파일을 하나 열면 띄웁니다."
+		if !m.Trusted() {
+			st.State = lsp.StateUntrusted
+			reason = "이 폴더를 신뢰하지 않아 언어 서버를 띄우지 않았습니다."
+		}
+		return lsp.SymbolAnswer{State: lsp.AnswerUnavailable, Reason: reason, Server: st, Symbols: []lsp.Symbol{}}, nil
+	}
+	// The combined state is the least certain of the answers that came; it
+	// is unavailable only when no server answered.
+	rank := map[lsp.AnswerState]int{lsp.AnswerFinal: 0, lsp.AnswerProvisional: 1, lsp.AnswerCounting: 2}
+	out := lsp.SymbolAnswer{State: lsp.AnswerUnavailable, Symbols: []lsp.Symbol{}}
+	for _, l := range langs {
+		a := m.Symbols(ctx, l, query)
+		out.Symbols = append(out.Symbols, a.Symbols...)
+		if a.State == lsp.AnswerUnavailable {
+			if out.State == lsp.AnswerUnavailable {
+				out.Reason, out.Server = a.Reason, a.Server
+			}
+			continue
+		}
+		if out.State == lsp.AnswerUnavailable || rank[a.State] > rank[out.State] {
+			out.State, out.Reason, out.Server = a.State, a.Reason, a.Server
+		}
+	}
+	return out, nil
+}
+
+// LangManager exposes the language-server manager of the open folder to
+// tests and tools in this module (nil when no folder is open).
+func (c *Core) LangManager() *lsp.Manager { return c.manager() }
 
 func (c *Core) current() *repo.Repo {
 	c.mu.Lock()

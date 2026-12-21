@@ -73,6 +73,9 @@ export const editorTheme = EditorView.theme(
     ".cm-textfield": { backgroundColor: "#191a21", color: colors.fg, border: "1px solid #44475a", borderRadius: "3px" },
     ".cm-button": { backgroundImage: "none", backgroundColor: "#343746", color: colors.fg, border: "1px solid #44475a", borderRadius: "3px" },
     ".cm-specialChar": { color: "#ff79c6" },
+    // the place a jump landed on: background only, so metrics stay
+    ".cm-target": { backgroundColor: "#44475a", borderRadius: "2px" },
+    "&.cm-nav-hover .cm-content": { cursor: "pointer" },
   },
   { dark: true },
 );

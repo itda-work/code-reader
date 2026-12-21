@@ -45,6 +45,8 @@ typo: frontend
 # Not part of the four commands; used for the report.
 e2e: frontend
 	zsh tools/e2e/run.sh e2e-$(STAMP)
+	zsh tools/e2e/lsp.sh lsp-$(STAMP)
 
 size: frontend
 	zsh tools/size/run.sh size-$(STAMP)
+	zsh tools/size/lsp.sh lsp-$(STAMP)
