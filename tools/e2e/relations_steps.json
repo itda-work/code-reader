@@ -202,7 +202,7 @@
  },
  {
   "label": "unfold low so the change must keep it",
-  "eval": "__t.fire('.fold', __t.node('low', 'in').path); await __t.sleep(500); __t.ok(__t.node('mid', 'in'), 'mid'); window.__t0 = Date.now(); return __t.names('in')",
+  "eval": "__t.fire('.fold', __t.node('low', 'in').path); await __t.sleep(500); __t.ok(__t.node('mid', 'in'), 'mid'); const allIn = () => __t.rel().nodes.filter(n => n.type !== 'root').map(n => ({ name: n.name ?? n.note ?? n.type, ok: !!__t.el('.node', n.path) && __t.inView(n.path).ok })); __cr.relPanel().fit(); await __t.sleep(200); const before = allIn(); __t.ok(before.every(x => x.ok), 'review 2: not all in view before the change ' + JSON.stringify(before)); window.__t0 = Date.now(); return __t.names('in')",
   "save": "beforeChange"
  },
  {
@@ -217,7 +217,7 @@
  },
  {
   "label": "after the change",
-  "eval": "__t.cover(); return { left: __t.names('in'), ms: Date.now() - __t0 }",
+  "eval": "const allIn = () => __t.rel().nodes.filter(n => n.type !== 'root').map(n => ({ name: n.name ?? n.note ?? n.type, ok: !!__t.el('.node', n.path) && __t.inView(n.path).ok })); await __t.sleep(300); __t.cover(); const after = allIn(); __t.ok(after.every(x => x.ok), 'review 2: a node out of view after the change ' + JSON.stringify(after)); return { left: __t.names('in'), ms: Date.now() - __t0, allIn: after }",
   "save": "afterChange"
  },
  {

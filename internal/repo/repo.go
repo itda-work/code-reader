@@ -277,6 +277,24 @@ func (r *Repo) DirStamps(dir string) (map[string]Stamp, error) {
 	return out, nil
 }
 
+// Present tells whether anything is at rel: a file, a folder or a link
+// (the last part is not followed). It is false only when nothing is there.
+// A path the root refuses (through a link that leaves it) is an error, not
+// "nothing there"; nothing outside the root is read or followed.
+func (r *Repo) Present(rel string) (bool, error) {
+	name, err := CleanRel(rel)
+	if err != nil {
+		return false, err
+	}
+	if _, err := r.root.Lstat(name); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // Stat fingerprints rel for change detection. A missing file gives
 // Exists=false. "." is the root folder itself.
 func (r *Repo) Stat(rel string) (Stamp, error) {

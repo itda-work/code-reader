@@ -125,6 +125,10 @@ var modPyPackageRule = true
 // have (modMissing); only tests clear it.
 var modDropMissing = true
 
+// modMissingWide is review 1's rule (every answer inside the folder that the
+// folder check refuses is left out); only the control of review 2 sets it.
+var modMissingWide = false
+
 var errModNotReady = errors.New("lsp: the server is not ready")
 
 // modSpan is one place naming a module: line (1-based), column and end
@@ -694,13 +698,17 @@ type modToken struct {
 func (m *Manager) fileImports(ctx context.Context, lang Lang, rel string) (*modEntry, int, error) {
 	asked := 0
 	defer func() { m.modAsked.Add(int64(asked)) }()
-	s, st, ok := m.prepare(ctx, rel)
-	if !ok || stateFor(st) != AnswerFinal {
-		return nil, 0, errModNotReady
-	}
+	// a file the folder will not give (a link that leaves it, not text)
+	// imports nothing that can be shown; it is not handed to the server, and
+	// it must not look like a server that is not ready (that would start the
+	// index over and over)
 	f, err := m.o.Repo.Read(rel)
 	if err != nil || f.Kind != repo.KindText {
 		return &modEntry{}, 0, nil
+	}
+	s, st, ok := m.prepare(ctx, rel)
+	if !ok || stateFor(st) != AnswerFinal {
+		return nil, 0, errModNotReady
 	}
 	text := f.Content
 	lg := s.modLegend()
@@ -871,10 +879,12 @@ func (m *Manager) fileImports(ctx context.Context, lang Lang, rel string) (*modE
 	return e, asked, nil
 }
 
-// modMissing tells an answer that points inside the open folder at a file
-// the folder does not have (a module file just deleted that the server still
+// modMissing tells an answer that points inside the open folder at a path
+// where there is nothing (a module file just deleted that the server still
 // names): it is not an edge, and not outside either; the name is left
 // unresolved, so the file is asked again when the module file comes back.
+// Whether something is there is asked of the repo (Present), which does not
+// follow links out of the folder.
 func (m *Manager) modMissing(l lspLocation) bool {
 	u := l.URI
 	if l.TargetURI != "" {
@@ -888,7 +898,16 @@ func (m *Manager) modMissing(l lspLocation) bool {
 		return false
 	}
 	r, err := filepath.Rel(m.o.Repo.Path(), p)
-	return err == nil && !filepath.IsAbs(r) && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
+	if err != nil || filepath.IsAbs(r) || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		return false
+	}
+	if modMissingWide {
+		return true // review 1's rule: inside and not confirmed
+	}
+	// only nothing there: something the folder check refuses (a link that
+	// leaves the folder) stays outside, where the picture shows where it is
+	present, err := m.o.Repo.Present(filepath.ToSlash(r))
+	return err == nil && !present
 }
 
 // useEnd is the end of the use statement whose keyword ends at from: past

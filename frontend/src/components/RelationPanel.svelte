@@ -113,6 +113,29 @@
   export function setReveal(on: boolean) {
     revealOn = on;
   }
+  // A change nobody made (the disk changed, the index filled the left side):
+  // the screen calls unattended() just before it puts the new answers in. If
+  // the whole picture was in view then, it is fitted again once drawn, as a
+  // new picture would be; if only a part was (zoomed or moved by the reader),
+  // it is left as the reader had it.
+  let autoFit: boolean | null = null;
+  let autoFitOn = true;
+  /** off only to show what happens without it (e2e positive control) */
+  export function setAutoFit(on: boolean) {
+    autoFitOn = on;
+  }
+  export function unattended() {
+    autoFit = allInView();
+  }
+  /** every node (and its fold button) inside the drawing area */
+  function allInView(): boolean {
+    const r = svgBox?.getBoundingClientRect();
+    if (!r || !r.width || mode !== "graph") return false;
+    const b = nodes.bounds;
+    const x0 = (b.minX - 22) * k + tx, x1 = (b.maxX + 22) * k + tx;
+    const y0 = (b.minY - 4) * k + ty, y1 = (b.maxY + 4) * k + ty;
+    return x0 >= -0.5 && y0 >= -0.5 && x1 <= r.width + 0.5 && y1 <= r.height + 0.5;
+  }
   let seen = new Set<string>();
   let seenSel: string | null | undefined;
   let seenRoot = "";
@@ -130,6 +153,14 @@
     seen = new Set(vs.map((v) => v.path));
     seenSel = sel;
     seenRoot = rootKey;
+    const refit = autoFit;
+    autoFit = null;
+    if (refit && autoFitOn && !newRoot) {
+      tick().then(() => {
+        if (!drag) fit();
+      });
+      return;
+    }
     if (newRoot || (!fresh.length && !selChanged)) return;
     const chosen = sel !== null ? nodes.byPath.get(sel) : undefined;
     tick().then(() => {

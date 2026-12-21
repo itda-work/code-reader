@@ -310,3 +310,62 @@ func TestModulesBeforeAllSeenFake(t *testing.T) {
 		t.Errorf("progress: %+v", ps)
 	}
 }
+
+// Review 2: an answer at a link in the folder that leads out of it stays an
+// "outside" node (where it is is shown); only an answer where nothing is
+// (a deleted module file) is left out. Positive control: review 1's wider rule
+// makes the link's import vanish without a word.
+func TestModulesLinkOutFake(t *testing.T) {
+	away := filepath.Join(t.TempDir(), "away.rs")
+	if err := os.WriteFile(away, []byte("fn away\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, _, _ := modFake(t, "mods", map[string]string{"a.rs": "use lnk\nuse gone\nuse b\n", "b.rs": "fn b\n", "gone.rs": "fn g\n"})
+	if err := os.Symlink(away, filepath.Join(f.root, "lnk.rs")); err != nil {
+		t.Fatal(err)
+	}
+	// gone.rs is deleted later; the fake still names its path (fakeModDef
+	// answers gone… by name, as rust-analyzer does for a deleted module file)
+	ctx := context.Background()
+	keys := func() []string { return modKeys(f.m.Modules(ctx, Rust, "a.rs", SideOut), SideOut) }
+	// the link is a file of the folder the repo will not read: the index
+	// still gets built (it once took it for a server that is not ready and
+	// started over and over)
+	if in := builtFake(t, f, "b.rs"); !slices.Equal(modKeys(in, SideIn), []string{"a.rs@3"}) {
+		t.Errorf("b.rs in = %q", modKeys(in, SideIn))
+	}
+	if got := keys(); !slices.Equal(got, []string{"b.rs@3", "gone.rs@2", "outside:lnk@1"}) {
+		t.Fatalf("before: %q", got)
+	}
+	if err := os.Remove(filepath.Join(f.root, "gone.rs")); err != nil {
+		t.Fatal(err)
+	}
+	f.m.CheckDisk()
+	f.m.dropMods(Rust)
+	got := keys()
+	if !slices.Equal(got, []string{"b.rs@3", "outside:lnk@1"}) {
+		t.Errorf("after deleting gone.rs: %q, want the link outside and nothing for gone.rs", got)
+	}
+	out := f.m.Modules(ctx, Rust, "a.rs", SideOut)
+	for _, e := range out.Edges {
+		if e.To.Outside != "" && !strings.HasSuffix(e.To.Outside, "lnk.rs") {
+			t.Errorf("outside node is not the link's place: %+v", e.To)
+		}
+	}
+	// without leaving out where nothing is, the deleted file comes back outside
+	modDropMissing = false
+	f.m.dropMods(Rust)
+	if got := keys(); !slices.Contains(got, "outside:gone@2") {
+		t.Errorf("control of the deleted file: %q", got)
+	}
+	modDropMissing = true
+	// control: review 1's rule
+	modMissingWide = true
+	f.m.dropMods(Rust)
+	ctrl := keys()
+	modMissingWide = false
+	if !slices.Equal(ctrl, []string{"b.rs@3"}) {
+		t.Errorf("control: with review 1's rule the link's import should vanish, got %q", ctrl)
+	}
+	t.Logf("link kept outside: %q; control (review 1's rule): %q", got, ctrl)
+}

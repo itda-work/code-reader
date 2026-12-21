@@ -370,3 +370,48 @@ func fromFiles(a ModAnswer) []string {
 	}
 	return out
 }
+
+// Review 2: what the real servers answer for a module file in the folder that
+// is a link to a file outside it. The answer must stay an outside node (where
+// it is), not vanish.
+func TestModulesRealLinkOut(t *testing.T) {
+	for _, l := range []Lang{Rust, Python} {
+		t.Run(string(l), func(t *testing.T) {
+			needServer(t, l)
+			t.Setenv("CARGO_HOME", filepath.Join(t.TempDir(), "cargo-home"))
+			away := t.TempDir()
+			files, first, link, user := modShapesRust(), "src/lib.rs", "src/lnk.rs", "src/b.rs"
+			body, use := "pub fn fl() -> u32 {\n    7\n}\n", "use crate::lnk::fl;\n"
+			if l == Python {
+				files, first, link, user = modShapesPython(), "pkg/m1.py", "pkg/lnk.py", "pkg/m2.py"
+				body, use = "def fl() -> int:\n    return 7\n", "from pkg import lnk\n"
+			}
+			target := filepath.Join(away, filepath.Base(link))
+			if err := os.WriteFile(target, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if l == Rust {
+				files["src/lib.rs"] += "pub mod lnk;\n"
+			}
+			files[user] = use + files[user]
+			f := newFixture(t, files, true)
+			if err := os.Symlink(target, filepath.Join(f.root, link)); err != nil {
+				t.Fatal(err)
+			}
+			f.m.Viewed(first)
+			f.settle(t, l, 3*time.Minute)
+			waitBuilt(t, f, l, first)
+			a := f.m.Modules(context.Background(), l, user, SideOut)
+			var outs []string
+			for _, e := range a.Edges {
+				if e.To.Outside != "" && e.Sites[0].Start.Line == 1 {
+					outs = append(outs, e.To.Outside)
+				}
+			}
+			t.Logf("%s: line 1 (%q) leads outside to %q; all: %q", l, strings.TrimSpace(use), outs, modKeys(a, SideOut))
+			if len(outs) == 0 {
+				t.Errorf("the import of the link vanished: %q", modKeys(a, SideOut))
+			}
+		})
+	}
+}

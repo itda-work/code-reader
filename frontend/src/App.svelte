@@ -700,6 +700,8 @@
       await Promise.all(want.map(async ([side, n]) => fresh.set(answerKey(side, n), await relNodeAsk(kind, side, n))));
       if (my !== relGen || !rel?.view) return;
     }
+    // nobody touched the picture: if all of it was in view, it stays so
+    relPanel?.unattended();
     relAnswers.clear();
     for (const [k, v] of fresh) relAnswers.set(k, v);
     rel.view = { ...rel.view, root };

@@ -819,8 +819,8 @@ func fakeModDef(root string, params json.RawMessage) any {
 	target := filepath.Join(root, name+".rs")
 	if strings.HasPrefix(name, "std") {
 		target = "/nonexistent/stdlib/" + name + ".rs"
-	} else if _, err := os.Stat(target); err != nil {
-		return nil
+	} else if _, err := os.Stat(target); err != nil && !strings.HasPrefix(name, "gone") {
+		return nil // gone…: named even when deleted, as rust-analyzer does
 	}
 	return []any{map[string]any{"uri": fileURI(target), "range": map[string]any{
 		"start": map[string]any{"line": 0, "character": 0}, "end": map[string]any{"line": 0, "character": 0}}}}

@@ -240,3 +240,55 @@ func TestStat(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Present: nothing there is false; a file, a folder, or a link (even one that
+// leaves the root) is there. A path through a link that leaves the root is an
+// error, not "nothing there", and the outside is not read.
+func TestPresent(t *testing.T) {
+	base := t.TempDir()
+	root, away := filepath.Join(base, "root"), filepath.Join(base, "away")
+	for _, d := range []string{filepath.Join(root, "dir"), away} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.rs"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(away, "x.rs"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(away, "x.rs"), filepath.Join(root, "lnk.rs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(away, filepath.Join(root, "out")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, c := range []struct {
+		rel     string
+		present bool
+		err     bool
+	}{
+		{"a.rs", true, false},
+		{"dir", true, false},
+		{"lnk.rs", true, false},
+		{"gone.rs", false, false},
+		{"dir/gone.rs", false, false},
+		{"out/x.rs", false, true},
+		{"../away/x.rs", false, true},
+	} {
+		got, err := r.Present(c.rel)
+		if got != c.present || (err != nil) != c.err {
+			t.Errorf("Present(%q) = %v, %v; want %v, error %v", c.rel, got, err, c.present, c.err)
+		}
+	}
+	// positive control: the link does lead to a file outside
+	if _, err := os.Stat(filepath.Join(root, "out", "x.rs")); err != nil {
+		t.Fatalf("control: %v", err)
+	}
+}

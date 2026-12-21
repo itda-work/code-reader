@@ -44,7 +44,9 @@
   - 연 폴더 안의 같은 언어 파일이면 간선으로 둔다.
   - 밖이면 "밖" 노드로 두고, 이름은 토큰의 글이다(`collections`, `os`).
   - 답이 없으면 그 파일을 "풀리지 않은 것이 있음"으로 표시한다. 나중에 파일이 생기면 다시 묻는다.
-  - 답이 연 폴더 안의 경로인데 `repo.Locate`가 확인하지 못하면(방금 지워진 모듈 파일을 서버가 여전히 가리킴) 간선도 "밖"도 아니다. 답이 없는 것과 같이 다룬다(검토 1차).
+  - 답이 연 폴더 안의 경로인데 **그 자리에 아무것도 없으면**(방금 지워진 모듈 파일을 서버가 여전히 가리킴) 간선도 "밖"도 아니다. 답이 없는 것과 같이 다룬다(검토 1차, 검토 2차에서 좁힘). 있는지는 `repo.Present`(뿌리 안에서 마지막 마디를 따라가지 않는 `Lstat`)로 본다.
+  - 무엇이 있는데 `repo.Locate`가 받지 않으면(폴더 밖으로 가는 링크, 밖으로 풀리는 폴더 아래) 전처럼 "밖" 노드다. 어디인지만 보이고, 그 파일을 "풀리지 않음"으로 두지 않는다(검토 2차).
+- 연 폴더가 내주지 않는 파일(밖으로 가는 링크, 글이 아닌 파일)은 서버에 묻지 않고 "가져오는 것 없음"으로 둔다(검토 2차에서 찾아 고친 결함, 아래).
 - 한 간선 안에서 자리는 줄마다 하나다.
 
 한 파일에 드는 요청은 의미 토큰 1개와 후보마다 정의 찾기 1개다. 화면과 코어는 언어 서버를 띄우는 곳을 늘리지 않았다(`TestOnlyTwoPlacesStartPrograms` 통과).
@@ -146,6 +148,8 @@ Go(`internal/lsp/modules_test.go`, 가짜 서버). 가짜 서버는 `use NAME` �
 | Python `from pkg.sub import deep`, `from .sub import deep` | 모듈(deep.py)로만 이어진다(검토 1차) | m1의 @8은 deep.py 하나, m11@1 |
 | Python `from pkg.sub import deep, helper`(모듈과 함수가 섞임) | 모듈과 패키지(`sub/__init__.py`) 둘 다 | m11@2 두 간선 |
 | 지워진 모듈 파일을 서버가 여전히 가리킴 | 그 이름은 풀리지 않은 것으로 남고, 그림에 나오지 않는다(검토 1차) | `TestModulesRealDisk` |
+| 연 폴더 안의 모듈 파일이 폴더 밖으로 가는 링크 | rust-analyzer와 ty 모두 **링크의 경로**(폴더 안)로 답한다. 그림에는 "밖" 노드로 서고 펴면 링크의 자리가 보인다. 링크가 가리키는 밖 파일은 읽지 않는다(검토 2차) | `TestModulesRealLinkOut`, `TestModulesLinkOutFake` |
+| Python `from pkg import lnk`에서 `lnk`가 밖으로 가는 링크 | 모듈로 확인되지 않으므로 `pkg/__init__.py` 간선도 남는다 | `TestModulesRealLinkOut` |
 
 다듬은 한계 문구(그림 면에 늘 적는다):
 
@@ -260,7 +264,7 @@ e2e에서는 그림을 연 채 가운데 util.rs를 시험 단계의 python `os.
 4. Rust에서 `use` 문 범위는 `use` 키워드에서 묶음 밖의 첫 `;`까지로 잡는다. 문자열 안의 `;`이나 `{`가 든 특이한 `use`는 시험하지 않았다.
 5. Python에서 가져온 이름이 모듈인지는 ty가 `namespace` 토큰을 주고 정의 찾기가 파일을 주는지로만 가른다. 이 둘이 어긋나는 경우(예: 하위 모듈과 같은 이름의 함수를 `__init__.py`가 내보냄)는 시험하지 않았다. 그때는 모듈로 보고 `__init__.py` 간선을 뺀다.
 6. 검토 1차의 대조 시험을 처음 쓸 때, 서버가 막 준비된 직후 색인을 기다리지 않고 m1.py를 바로 물었더니 `import os`의 답이 비어 밖 os가 빠진 적이 한 번 있었다. 색인이 선 뒤 물으면 늘 나온다. 첫 오른쪽 답에서 표준 라이브러리 모듈이 잠깐 빠질 수 있다는 뜻으로 보이지만 따로 재지는 않았다.
-7. 가운데 파일이 지워진 그림은 옛 왼쪽 노드를 그대로 두고 알림만 띄운다(호출 그림과 같다). 화면 사진에서 그림이 옮겨진 채라 맨 위 노드(app.rs)가 그림 면 위 가장자리에 반쯤 잘려 보였다. 방향 말 밑에 든 것은 아니라 `__t.cover()`에는 걸리지 않았다.
+7. 가운데 파일이 지워진 그림은 옛 왼쪽 노드를 그대로 두고 알림만 띄운다(호출 그림과 같다). 검토 1차의 사진에서는 맨 위 노드(app.rs)가 그림 면 위 가장자리에 반쯤 잘려 보였다. 검토 2차에서 고쳤다. 손대지 않았는데 그림이 바뀔 때 전에 전체가 보였으면 다시 맞춘다. 고친 뒤의 사진에는 잘린 노드가 없다.
 
 ## 정한 것 (검토 1차의 답)
 
@@ -356,7 +360,7 @@ e2e에서는 그림을 연 채 가운데 util.rs를 시험 단계의 python `os.
   - 그것을 가져오던 types.rs의 그림을 다시 열면 util.rs 노드가 없다.
 - **이 걸음에서 찾은 결함**
   - 처음 돌렸을 때 types.rs의 오른쪽에 "밖 1개"가 섰다. 펴 보니 지워진 `src/core/util.rs`였다. rust-analyzer는 `mod.rs`의 `pub mod util;`이 남아 있어 `super::util`을 그 경로로 계속 답한다. `repo.Locate`는 없는 파일이라 받지 않았고, 그래서 "밖"으로 그려졌다.
-  - 고친 것(`modMissing`): 연 폴더 안을 가리키지만 확인되지 않는 답은 간선도 밖도 아니다. 답이 없는 것으로 다룬다. 그 파일은 "풀리지 않음"이 되어, 모듈 파일이 다시 생기면 다시 묻는다.
+  - 고친 것(`modMissing`): 연 폴더 안을 가리키지만 확인되지 않는 답은 간선도 밖도 아니다(검토 2차에서 "그 자리에 아무것도 없는 답"으로 좁혔다). 답이 없는 것으로 다룬다. 그 파일은 "풀리지 않음"이 되어, 모듈 파일이 다시 생기면 다시 묻는다.
   - 고친 뒤 types.rs의 오른쪽은 "이 파일이 가져오는 모듈을 찾지 못함"이다.
   - **양성 대조**(`TestModulesRealDisk`, Rust와 Python): 규칙(`modDropMissing`)을 끄면 지운 파일(src/e.rs, pkg/m6.py)이 가져오던 쪽의 오른쪽에 밖 노드로 돌아온다. 켜면 없다.
 - `internal/lsp/modprobe_test.go` 머리에 무엇을 재는 시험이고 언제 돌리는지 적었다.
@@ -369,6 +373,8 @@ e2e에서는 그림을 연 채 가운데 util.rs를 시험 단계의 python `os.
 - 고친 뒤 가짜 서버 시험을 `-count=30`, `-race -count=5`로 돌려 통과했다.
 
 ### 다시 돌린 결과
+
+검토 2차의 모든 변경을 마친 코드로 다시 돌린 결과는 "검토 2차"의 "다시 돌린 결과"에 있다. 아래는 검토 1차를 마쳤을 때의 결과다.
 
 | 명령 | 결과 |
 |---|---|
@@ -390,3 +396,66 @@ e2e에서는 그림을 연 채 가운데 util.rs를 시험 단계의 python `os.
   - 옛 왼쪽 노드는 남아 있고, 맨 위 app.rs가 그림 면 위 가장자리에 반쯤 잘려 있다("확인 못 한 것" 7).
 - `e2e-4a2-r1-empty-words.png`: src/ 묶은 그림이다. 왼쪽 점선 상자에 "이 폴더를 가져오는 파일을 찾지 못함"이 한 줄로 다 들어 있다. 오른쪽은 core/, net/이다.
 - `e2e-4a2-7-python-folder.png`: pkg/ → net/ 간선에는 수가 없고(1), net/ → base/는 3, 밖 1개다.
+
+## 검토 2차 (`docs/briefs/4a2-review-2.md`)
+
+### 1. 없는 파일만 뺀다
+
+- 고친 것
+  - `internal/repo/repo.go`에 `Present(rel)`을 더했다. 뿌리(`os.Root`) 안에서 `Lstat`한다. 아무것도 없으면 `false`이고, 파일·폴더·링크(밖으로 가는 링크라도)가 있으면 `true`다. 밖으로 나가는 링크를 지나야 하는 경로는 오류로 준다. 밖을 읽거나 따라가지 않는다.
+  - `modMissing`은 답의 경로가 연 폴더 안이고 `Present`가 "아무것도 없음"이라 할 때만 참이다. 그 밖(있는데 `Locate`가 받지 않음, 오류)은 전처럼 "밖" 노드다. 앱 코드에서 서버가 준 경로에 `os.Stat`을 부르지 않는다.
+- 시험
+  - `TestPresent`(repo): 파일, 폴더, 밖으로 가는 링크는 있음이다. 없는 파일과 없는 폴더 안의 파일은 없음이다. 밖으로 가는 폴더 링크를 지나는 경로와 `..`은 오류다. 대조로 그 링크가 실제로 밖의 파일로 이어지는 것을 보인다.
+  - `TestModulesLinkOutFake`(가짜 서버)
+    - 연 폴더 안 `lnk.rs`가 폴더 밖 파일로 가는 링크이고, 정의 찾기가 그 링크 경로를 답한다. a.rs의 오른쪽에 "밖 lnk@1"이 서고, 그 밖 노드의 자리는 링크의 경로다.
+    - 지워진 `gone.rs`를 가짜가 계속 이름으로 답해도 그림에 나오지 않는다. 대조로 `modDropMissing`을 끄면 밖 노드로 돌아온다.
+  - **양성 대조**: 1차의 규칙(`modMissingWide`, "안이고 확인 안 되면 뺌")으로 돌리면 링크의 import가 말없이 사라진다(a.rs 오른쪽 = [b.rs@3]뿐).
+  - `TestModulesRealDisk`(지워진 파일과 그 대조)는 그대로 통과했다.
+  - `TestModulesRealLinkOut`(실제 서버)
+    - rust-analyzer: `use crate::lnk::fl;`(lib.rs에 `pub mod lnk;`)의 답은 링크 경로 `…/repo/src/lnk.rs`다. 그림에는 "밖 lnk@1"로 선다.
+    - ty: `from pkg import lnk`의 답은 링크 경로 `…/repo/pkg/lnk.py`다. 그림에는 "밖 lnk@1"과 `pkg/__init__.py`@1로 선다.
+    - 두 서버 모두 링크가 가리키는 밖의 경로가 아니라 폴더 안의 링크 경로로 답한다. 한계 표에 적었다.
+- **이 시험에서 찾은 결함: 링크 하나가 색인을 멈춘다**
+  - 실제 서버 시험을 처음 돌렸을 때 Rust와 Python 모두 색인이 2분 안에 서지 않았다. 왼쪽이 끝없이 "모으는 중"이었다.
+  - 까닭: 색인은 목록의 모든 그 언어 파일을 묻는다. 링크 파일은 `repo.Read`가 내주지 않아 서버에 건넬 수 없었고, `prepare`가 실패했다. 이것을 "서버가 준비되지 않음"으로 읽어 그 차례를 버리고 처음부터 다시 돌았다.
+  - 고친 것: `fileImports`가 서버에 묻기 전에 `repo.Read`로 읽는다. 읽을 수 없거나 글이 아니면 서버에 묻지 않고 "가져오는 것 없음"으로 둔다. 서버의 준비 상태와 섞이지 않는다.
+  - 시험: `TestModulesLinkOutFake`가 링크가 있는 폴더에서 색인이 서는 것(b.rs 왼쪽 = [a.rs@3])을 본다. **양성 대조**: 순서를 잠시 옛 것으로 되돌려 돌리면 "timed out waiting for index built"로 실패했다. 되돌린 뒤 통과했다.
+  - 고친 뒤 `TestModulesRealLinkOut`은 3.2초에 통과한다.
+
+### 2. 저절로 바뀐 그림의 보기 위치
+
+- 고친 것(`RelationPanel.svelte`, 호출·타입·모듈 그림이 같이 쓴다)
+  - 화면이 디스크 변경이나 모으기 끝으로 다시 물은 답을 넣기 직전에 `unattended()`를 부른다(`App.svelte`의 `relRefresh`). 그 순간 모든 노드(펴기 단추 포함)가 그림 면 안에 있었는지 기억한다.
+  - 다음 그리기에서, 기억한 것이 "전체가 보였음"이면 "맞춤"과 같은 `fit()`을 한다. 새로 연 그림과 같은 모습이다.
+  - 일부만 보이던 때(읽는 사람이 키우거나 옮김)는 지금처럼 새 노드만 따라 옮기고 크기는 그대로다.
+  - 읽는 사람이 한 일(펴기, 고르기, 뒤로·앞으로, 새 가운데)의 따라 옮기기는 그대로다. 끄는 동안에는 맞추지 않는다.
+- 시험(e2e 모듈, `tools/e2e/modules_steps.json`)
+  - util.rs 그림 전체가 보일 때 `src/net/mod.rs`에 줄을 더한다. 왼쪽이 넷이 되면 네 노드와 오른쪽 말이 모두 그림 면 안에 있다. 줄을 빼 셋이 되어도 셋 모두 안에 있다.
+  - **양성 대조**: 고친 것을 끄고(`setAutoFit(false)`) 같은 걸음을 하면 넷일 때 app.rs가 면 밖이다(`ctrlAfterAdd`, 사진 `e2e-4a2-r2-control.png`).
+  - 일부만 보던 때: 2.2배로 키워 일부만 보이게 한 뒤 줄을 더하면, 배율이 그대로다(2.70 → 2.70).
+- 시험(e2e 관계, 호출 그림)
+  - leaf의 호출 그림에서 low를 편 뒤 맞춤으로 전체를 보이게 한다. 다른 파일에 부르는 함수를 더하면 spare2가 생긴 뒤에도 모든 노드가 그림 면 안에 있다.
+- 사진을 직접 보고 확인한 것(`.scratch/e2e-modules/r2a-232026/`)
+  - `e2e-4a2-5-added.png`: 가져오는 파일 넷(app.rs, types.rs, client.rs, mod.rs)이 모두 온전히 보인다. 맨 위 app.rs도 잘리지 않았다. 그림은 새로 연 때처럼 조금 작아졌다.
+  - `e2e-4a2-r1-gone.png`: "시작한 파일 「util.rs」이(가) 사라졌습니다"와 함께 왼쪽 셋이 모두 온전히 보인다. 1차 사진의 반쯤 잘린 app.rs는 없다.
+
+### 다시 돌린 결과
+
+검토 2차의 모든 변경을 마친 코드로 돌렸다(`.scratch/r2-final-232251/`).
+
+| 명령 | 결과 |
+|---|---|
+| `make test` (Go 전체, vitest 78개) | 첫 번에는 `internal/core`의 `TestTrustReachesOutsideTheFolder/member_of_a_parent_workspace`가 "workspace changed"로 한 번 실패했다(`test.log`). 이번에 건드리지 않은 시험이고, 모듈 색인을 부르지 않는다. 같은 시험만 `-count=3`으로 다시 돌리니 통과했고, `make test`를 다시 돌리니 모두 통과했다(`test2.log`). 우연히 일어나는 실패로 보이지만 원인은 확인하지 못했다 |
+| TMPDIR 없이 `go test ./internal/... -count=3` | 통과(`notmpdir.log`) |
+| `make e2e` (1단계 가·나·제목 띠·오버레이·관계 그림·모듈 그림) | 모두 PASS(`e2e.log`). 단계마다 하네스를 `kill -9`하고 2초 뒤 남은 언어 서버 0개 |
+| `make typo` | PASS. 코드 면의 글꼴, 줄 높이, 여백은 건드리지 않았다 |
+| 끝난 뒤 남은 rust-analyzer, ty 프로세스 | 없음 |
+| `gofmt -l`, `go vet ./...` | 깨끗함 |
+
+### 바꾼 파일
+
+- `internal/repo/repo.go`(`Present`), `internal/repo/repo_test.go`(`TestPresent`)
+- `internal/lsp/modules.go`: `modMissing`을 좁힘, `modMissingWide`, `fileImports`가 서버에 묻기 전에 읽음
+- `internal/lsp/modules_test.go`(`TestModulesLinkOutFake`), `internal/lsp/modules_real_test.go`(`TestModulesRealLinkOut`), `internal/lsp/fake_test.go`(가짜가 `gone…` 이름은 지워져도 답함)
+- `frontend/src/components/RelationPanel.svelte`(`unattended`, `setAutoFit`), `frontend/src/App.svelte`(`relRefresh`가 `unattended()`를 부름)
+- `tools/e2e/modules_steps.json`, `tools/e2e/relations_steps.json`

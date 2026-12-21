@@ -6,7 +6,7 @@
  },
  {
   "label": "helpers; open src/core/util.rs",
-  "eval": "window.__t = {\n  key: (o, el) => (el || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, o))),\n  sleep: (ms) => new Promise(r => setTimeout(r, ms)),\n  ok: (c, m) => { if (!c) throw new Error(m); },\n  rel: () => __cr.relation(),\n  node: (name, side, n) => (__cr.relation()?.nodes ?? []).filter(x => x.name === name && (side === undefined || x.side === side) && (x.type === 'symbol' || x.type === 'root'))[n || 0],\n  el: (sel, path) => document.querySelector(sel + '[data-path=\"' + CSS.escape(path) + '\"]'),\n  fire: (sel, path, type) => { const e = __t.el(sel, path); __t.ok(e, 'no ' + sel + ' ' + path); e.dispatchEvent(new MouseEvent(type || 'click', { bubbles: true, cancelable: true })); },\n  cover: () => { const c = document.querySelector('[data-testid=relation-panel] .canvas'); if (!c) return []; const cr = c.getBoundingClientRect(); const labels = [...document.querySelectorAll('[data-testid=relation-dir-left], [data-testid=relation-dir-right], [data-testid=relation-hint], [data-testid=relation-panel] .hint')].map(e => ({ id: e.dataset.testid || 'hint', r: e.getBoundingClientRect() })); const hits = []; for (const g of c.querySelectorAll('.node')) { const r = g.getBoundingClientRect(); const x0 = Math.max(r.left, cr.left), x1 = Math.min(r.right, cr.right), y0 = Math.max(r.top, cr.top), y1 = Math.min(r.bottom, cr.bottom); if (x1 <= x0 || y1 <= y0) continue; for (const l of labels) if (x0 < l.r.right && l.r.left < x1 && y0 < l.r.bottom && l.r.top < y1) hits.push((g.querySelector('.name')?.textContent ?? g.textContent).slice(0, 24) + ' / ' + l.id); } window.__coverChecks = (window.__coverChecks || 0) + 1; if (hits.length) { (window.__covers = window.__covers || []).push(hits); if (__t.coverThrow !== false) throw new Error('a node under the direction words or the help line: ' + hits.join(', ')); } return hits; },\n  where: () => (__t.cover(), { path: __cr.state().path, line: __cr.state().line, caret: __cr.lsp().caret, selected: __cr.relation()?.selected ?? null, root: __cr.relation()?.view?.root ?? null }),\n  inView: (path) => { const e = __t.el('.node', path); if (!e) return { ok: false, why: 'no element' }; const r = e.getBoundingClientRect(), c = document.querySelector('.canvas').getBoundingClientRect(); return { ok: r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5, box: [r.left, r.top, r.right, r.bottom].map(Math.round), canvas: [c.left, c.top, c.right, c.bottom].map(Math.round) }; },\n  selInView: () => __t.inView(__cr.relation().selected),\n  leftSum: () => (__cr.relation()?.nodes ?? []).filter(x => x.side === 'in' && x.depth === 1).reduce((s, x) => s + (x.sites || 0), 0),\n  names: (side) => (__cr.relation()?.nodes ?? []).filter(x => x.side === side).map(x => x.type === 'symbol' ? x.name + (x.back ? '↩' : '') : x.type + ':' + (x.count ?? x.note)),\n};\n\nObject.assign(__t, {\n  mkey: () => __t.key({ key: 'µ', code: 'KeyM', ctrlKey: true, altKey: true }),\n  look: () => { const o = __cr.overlays(); return JSON.stringify({ uses: o.uses.map(u => u.line + ' ' + u.text).sort(), types: [...o.types].sort() }); },\n  stats: async () => (await (await fetch('/api/ModStats', { method: 'POST', body: '[]' })).json()).value,\n  root: () => __cr.relation()?.view?.rootPath ?? null,\n  group: () => document.querySelector('[data-testid=relation-group]').click(),\n  treeMenu: async (path) => { const row = document.querySelector('.side [data-path=\"' + CSS.escape(path) + '\"]'); __t.ok(row, 'no tree row ' + path); const r = row.getBoundingClientRect(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 5 })); await __t.sleep(100); const items = [...document.querySelectorAll('[data-testid=context-menu] [role=menuitem]')]; return items.map(i => i.textContent); },\n  menuPick: (label) => { const it = [...document.querySelectorAll('[data-testid=context-menu] [role=menuitem]')].find(i => i.textContent.includes(label)); __t.ok(it, 'no menu item ' + label); it.click(); },\n  step: () => { const w = __t.where(); w.view = __cr.relation()?.selected ? __t.selInView() : { ok: true }; w.rootPath = __t.root(); w.group = __cr.relation()?.view?.group; return w; },\n});\nawait __cr.open('src/core/util.rs'); return true"
+  "eval": "window.__t = {\n  key: (o, el) => (el || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, o))),\n  sleep: (ms) => new Promise(r => setTimeout(r, ms)),\n  ok: (c, m) => { if (!c) throw new Error(m); },\n  rel: () => __cr.relation(),\n  node: (name, side, n) => (__cr.relation()?.nodes ?? []).filter(x => x.name === name && (side === undefined || x.side === side) && (x.type === 'symbol' || x.type === 'root'))[n || 0],\n  el: (sel, path) => document.querySelector(sel + '[data-path=\"' + CSS.escape(path) + '\"]'),\n  fire: (sel, path, type) => { const e = __t.el(sel, path); __t.ok(e, 'no ' + sel + ' ' + path); e.dispatchEvent(new MouseEvent(type || 'click', { bubbles: true, cancelable: true })); },\n  cover: () => { const c = document.querySelector('[data-testid=relation-panel] .canvas'); if (!c) return []; const cr = c.getBoundingClientRect(); const labels = [...document.querySelectorAll('[data-testid=relation-dir-left], [data-testid=relation-dir-right], [data-testid=relation-hint], [data-testid=relation-panel] .hint')].map(e => ({ id: e.dataset.testid || 'hint', r: e.getBoundingClientRect() })); const hits = []; for (const g of c.querySelectorAll('.node')) { const r = g.getBoundingClientRect(); const x0 = Math.max(r.left, cr.left), x1 = Math.min(r.right, cr.right), y0 = Math.max(r.top, cr.top), y1 = Math.min(r.bottom, cr.bottom); if (x1 <= x0 || y1 <= y0) continue; for (const l of labels) if (x0 < l.r.right && l.r.left < x1 && y0 < l.r.bottom && l.r.top < y1) hits.push((g.querySelector('.name')?.textContent ?? g.textContent).slice(0, 24) + ' / ' + l.id); } window.__coverChecks = (window.__coverChecks || 0) + 1; if (hits.length) { (window.__covers = window.__covers || []).push(hits); if (__t.coverThrow !== false) throw new Error('a node under the direction words or the help line: ' + hits.join(', ')); } return hits; },\n  where: () => (__t.cover(), { path: __cr.state().path, line: __cr.state().line, caret: __cr.lsp().caret, selected: __cr.relation()?.selected ?? null, root: __cr.relation()?.view?.root ?? null }),\n  inView: (path) => { const e = __t.el('.node', path); if (!e) return { ok: false, why: 'no element' }; const r = e.getBoundingClientRect(), c = document.querySelector('.canvas').getBoundingClientRect(); return { ok: r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5, box: [r.left, r.top, r.right, r.bottom].map(Math.round), canvas: [c.left, c.top, c.right, c.bottom].map(Math.round) }; },\n  selInView: () => __t.inView(__cr.relation().selected),\n  leftSum: () => (__cr.relation()?.nodes ?? []).filter(x => x.side === 'in' && x.depth === 1).reduce((s, x) => s + (x.sites || 0), 0),\n  names: (side) => (__cr.relation()?.nodes ?? []).filter(x => x.side === side).map(x => x.type === 'symbol' ? x.name + (x.back ? '↩' : '') : x.type + ':' + (x.count ?? x.note)),\n};\n\nObject.assign(__t, {\n  mkey: () => __t.key({ key: 'µ', code: 'KeyM', ctrlKey: true, altKey: true }),\n  look: () => { const o = __cr.overlays(); return JSON.stringify({ uses: o.uses.map(u => u.line + ' ' + u.text).sort(), types: [...o.types].sort() }); },\n  stats: async () => (await (await fetch('/api/ModStats', { method: 'POST', body: '[]' })).json()).value,\n  root: () => __cr.relation()?.view?.rootPath ?? null,\n  group: () => document.querySelector('[data-testid=relation-group]').click(),\n  treeMenu: async (path) => { const row = document.querySelector('.side [data-path=\"' + CSS.escape(path) + '\"]'); __t.ok(row, 'no tree row ' + path); const r = row.getBoundingClientRect(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 5 })); await __t.sleep(100); const items = [...document.querySelectorAll('[data-testid=context-menu] [role=menuitem]')]; return items.map(i => i.textContent); },\n  menuPick: (label) => { const it = [...document.querySelectorAll('[data-testid=context-menu] [role=menuitem]')].find(i => i.textContent.includes(label)); __t.ok(it, 'no menu item ' + label); it.click(); },\n  allIn: () => __t.rel().nodes.filter(n => n.type !== 'root').map(n => ({ name: n.name ?? n.note, ok: !!__t.el('.node', n.path) && __t.inView(n.path).ok })),\n  step: () => { const w = __t.where(); w.view = __cr.relation()?.selected ? __t.selInView() : { ok: true }; w.rootPath = __t.root(); w.group = __cr.relation()?.view?.group; return w; },\n});\nawait __cr.open('src/core/util.rs'); return true"
  },
  {
   "label": "untrusted, file shown",
@@ -152,6 +152,41 @@
   "save": "kinds"
  },
  {
+  "label": "review 2 control: refitting off; the whole picture in view; add a line",
+  "eval": "__t.key({ key: 'Escape', code: 'Escape' }); await __cr.open('src/core/util.rs'); await __t.sleep(200); __cr.place('pub fn u'); __t.mkey(); for (let i = 0; i < 300 && !(__t.root() === 'src/core/util.rs' && __t.names('in').length === 3); i++) await __t.sleep(20); await __t.sleep(300); __cr.relPanel().setAutoFit(false); const before = __t.allIn(); __t.ok(before.every(x => x.ok), 'not all in view before ' + JSON.stringify(before)); return before",
+  "save": "ctrlBefore"
+ },
+ {
+  "label": "control: add a line",
+  "sh": "printf 'use crate::core::util;\\n' >> \"$E2E_REPO/src/net/mod.rs\""
+ },
+ {
+  "label": "control: mod.rs appears",
+  "wait": "__t.names('in').includes('mod.rs') && !__t.rel().stale",
+  "timeout": 30000
+ },
+ {
+  "label": "control: without refitting, a node is out of the picture",
+  "eval": "await __t.sleep(300); const a = __t.allIn(); __t.ok(a.some(x => !x.ok), 'control: all in view without refitting ' + JSON.stringify(a)); return a",
+  "save": "ctrlAfterAdd"
+ },
+ {
+  "snapshot": "e2e-4a2-r2-control.png"
+ },
+ {
+  "label": "control: take the line away",
+  "sh": "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); open(p,'w').write(s.replace('use crate::core::util;\\n', ''))\" \"$E2E_REPO/src/net/mod.rs\""
+ },
+ {
+  "label": "control: mod.rs gone",
+  "wait": "!__t.names('in').includes('mod.rs') && __t.names('in').length === 3 && !__t.rel().stale",
+  "timeout": 30000
+ },
+ {
+  "label": "refitting on; fit (맞춤) so the whole picture is in view",
+  "eval": "await __t.sleep(300); __cr.relPanel().setAutoFit(true); __cr.relPanel().fit(); await __t.sleep(200); const a = __t.allIn(); __t.ok(a.every(x => x.ok), 'not all in view ' + JSON.stringify(a)); return a"
+ },
+ {
   "label": "disk: requests so far; add an import line to src/net/mod.rs",
   "eval": "window.__s0 = await __t.stats(); window.__t1 = Date.now(); return __s0.index.rust",
   "save": "statsBefore"
@@ -168,7 +203,7 @@
  },
  {
   "label": "only the changed file was asked again",
-  "eval": "const s = await __t.stats(); const d = s.index.rust.asked - __s0.index.rust.asked; __t.cover(); __t.ok(d > 0 && d <= 4, 'asked ' + d + ' requests after one change'); return { asked: d, left: __t.names('in'), ms: Date.now() - __t1, index: s.index.rust }",
+  "eval": "await __t.sleep(300); const all4 = __t.allIn(); __t.ok(all4.length === 4 + 1 && all4.every(x => x.ok), 'four importers not all in view ' + JSON.stringify(all4)); const s = await __t.stats(); const d = s.index.rust.asked - __s0.index.rust.asked; __t.cover(); __t.ok(d > 0 && d <= 4, 'asked ' + d + ' requests after one change'); return { all4, asked: d, left: __t.names('in'), ms: Date.now() - __t1, index: s.index.rust }",
   "save": "afterAdd"
  },
  {
@@ -180,9 +215,45 @@
  },
  {
   "label": "mod.rs is gone from the left",
-  "wait": "!__t.names('in').includes('mod.rs') && __t.names('in').length === 3",
+  "wait": "!__t.names('in').includes('mod.rs') && __t.names('in').length === 3 && !__t.rel().stale",
   "timeout": 30000,
   "save": "msToGoneNode"
+ },
+ {
+  "label": "after the line went: the three in view",
+  "eval": "await __t.sleep(300); const a = __t.allIn(); __t.ok(a.every(x => x.ok), 'three not all in view ' + JSON.stringify(a)); return a",
+  "save": "all3"
+ },
+ {
+  "label": "partly in view (zoomed in by the reader): a change keeps the zoom",
+  "eval": "__cr.relPanel().zoomBy(2.2); await __t.sleep(200); window.__k = __t.rel().k; const a = __t.allIn(); __t.ok(a.some(x => !x.ok), 'zoomed in but all in view ' + JSON.stringify(a)); return { k: __k }"
+ },
+ {
+  "label": "partly: add a line",
+  "sh": "printf 'use crate::core::util;\\n' >> \"$E2E_REPO/src/net/mod.rs\""
+ },
+ {
+  "label": "partly: mod.rs appears",
+  "wait": "__t.names('in').includes('mod.rs') && !__t.rel().stale",
+  "timeout": 30000
+ },
+ {
+  "label": "partly: the zoom is as the reader left it",
+  "eval": "await __t.sleep(300); const k = __t.rel().k; __t.ok(Math.abs(k - __k) < 1e-6, 'zoom changed ' + __k + ' -> ' + k); return { before: __k, after: k }",
+  "save": "partly"
+ },
+ {
+  "label": "partly: take the line away",
+  "sh": "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); open(p,'w').write(s.replace('use crate::core::util;\\n', ''))\" \"$E2E_REPO/src/net/mod.rs\""
+ },
+ {
+  "label": "partly: mod.rs gone; fit again for the next steps",
+  "wait": "!__t.names('in').includes('mod.rs') && __t.names('in').length === 3 && !__t.rel().stale",
+  "timeout": 30000
+ },
+ {
+  "label": "fit",
+  "eval": "await __t.sleep(200); __cr.relPanel().fit(); await __t.sleep(200); return __t.allIn().every(x => x.ok)"
  },
  {
   "label": "gone: the picture of util.rs open, the file deleted",
