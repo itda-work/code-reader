@@ -4,6 +4,8 @@
 #   off         ?harness=1                         as before: no band, nothing moves
 #   on          ?harness=1&titlebar=1              the band the real window shows
 #   fullscreen  ?harness=1&titlebar=1&fullscreen=1 the band without the buttons' place
+# and checks that the window buttons macOS draws (tools/e2e/winbuttons.swift)
+# fall inside the place the band leaves empty, measured on the screen.
 # Output: .scratch/e2e-titlebar/<run>/ (never deleted).
 set -eu
 ROOT=${0:A:h:h:h}
@@ -23,6 +25,9 @@ $G -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
 
 go build -o $OUT/harness $ROOT/tools/harness
 swiftc -O -module-cache-path $OUT/mc -o $OUT/drive $ROOT/tools/webdrive/drive.swift
+# where this macOS puts the window buttons (a window shaped like Wails', never shown)
+swiftc -O -module-cache-path $OUT/mc -o $OUT/winbuttons $ROOT/tools/e2e/winbuttons.swift
+$OUT/winbuttons > $OUT/winbuttons.json
 $OUT/harness -dist $ROOT/frontend/dist -data $OUT/data $REPO > $OUT/harness.log 2>&1 &
 HPID=$!
 trap 'kill $HPID 2>/dev/null || true' EXIT
@@ -80,6 +85,28 @@ check(on["titleBox"]["left"] >= 84, f"on: title starts at {on['titleBox']['left'
 # positive control for the corner check: with the band off, the folder name sits there
 check(off["textInZone"] != [], "control: with the band off, nothing was found in the corner (the check sees nothing)")
 check(fs["titleBox"]["left"] < 84, f"fullscreen: the buttons' place is kept ({fs['titleBox']['left']})")
+# The window buttons, as this macOS places them, against the band as drawn:
+# the empty place is [0, title's left edge) x [0, band height).
+wb = json.load(open(f"{out}/winbuttons.json"))
+band_h, keep = on["titlebar"]["height"], on["titleBox"]["left"]
+print("window buttons (macOS %s, title bar %s):" % (wb["macOS"], wb["titlebarHeight"]),
+      "; ".join("%s x %g..%g y %g..%g" % (b["name"], b["left"], b["right"], b["top"], b["bottom"]) for b in wb["buttons"]),
+      "| band kept: %g x %g" % (keep, band_h))
+def outside(keep_w, h):
+    bad = []
+    for b in wb["buttons"]:
+        if b["left"] < 0 or b["top"] < 0 or b["right"] > keep_w or b["bottom"] > h:
+            bad.append(f"{b['name']} outside {keep_w}x{h}")
+        if abs(b["centreY"] - h / 2) > 1:
+            bad.append(f"{b['name']} centre y {b['centreY']} vs band centre {h / 2}")
+    return bad
+check(len(wb["buttons"]) == 3, f"window buttons found: {len(wb['buttons'])}")
+for m in outside(keep, band_h):
+    check(False, "buttons: " + m)
+# positive control: a 60px empty place catches the zoom button
+control = outside(60, band_h)
+print("control with 60px:", control)
+check(any(m.startswith("zoom outside") for m in control), "control: a 60px place did not catch the zoom button (the check sees nothing)")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY
