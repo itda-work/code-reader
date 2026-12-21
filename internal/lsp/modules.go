@@ -117,6 +117,14 @@ var modNoGate = false
 // only tests clear it (the control of the names used in code).
 var modUseOnly = true
 
+// modPyPackageRule leaves out the package's __init__.py when a from ...
+// import statement imports only modules of that package; only tests clear it.
+var modPyPackageRule = true
+
+// modDropMissing leaves out answers inside the folder at files it does not
+// have (modMissing); only tests clear it.
+var modDropMissing = true
+
 var errModNotReady = errors.New("lsp: the server is not ready")
 
 // modSpan is one place naming a module: line (1-based), column and end
@@ -705,9 +713,12 @@ func (m *Manager) fileImports(ctx context.Context, lang Lang, rel string) (*modE
 		return nil, asked, err
 	}
 	toks := decodeModTokens(text, res.Data)
-	var pyLines map[int]bool
+	var pyLines map[int]int
+	var pyStmts map[int]pyStmt
 	if lang == Python {
-		pyLines = pyImportLines(strings.Split(text, "\n"))
+		lines := strings.Split(text, "\n")
+		pyLines = pyImportLines(lines)
+		pyStmts = pyFromStatements(lines, pyLines)
 	}
 	isPath := func(t *modToken) bool {
 		if t.typ == lg.namespace && lg.namespace >= 0 {
@@ -770,7 +781,7 @@ func (m *Manager) fileImports(ctx context.Context, lang Lang, rel string) (*modE
 				continue // this module
 			}
 		case Python:
-			if !pyLines[t.line] {
+			if pyLines[t.line] == 0 {
 				continue
 			}
 			if strings.HasPrefix(text[t.endOff:], ".") {
@@ -799,19 +810,35 @@ func (m *Manager) fileImports(ctx context.Context, lang Lang, rel string) (*modE
 		}
 		im.sites = append(im.sites, modSpan{line: t.line + 1, col: t.col, end: t.col + t.n, use: inUse(t.off)})
 	}
-	for _, t := range cands {
+	answers := make([][]Location, len(cands))
+	for i, t := range cands {
 		var raw json.RawMessage
 		asked++
 		p := map[string]any{"textDocument": params["textDocument"], "position": lspPos{Line: t.line, Character: t.col}}
 		if err := s.call(ctx, "textDocument/definition", p, &raw); err != nil {
 			return nil, asked, err
 		}
-		locs := m.locationsWith(decodeLocations(raw), func(Location) bool { return false })
+		var found []lspLocation
+		for _, l := range decodeLocations(raw) {
+			if !modDropMissing || !m.modMissing(l) {
+				found = append(found, l)
+			}
+		}
+		answers[i] = m.locationsWith(found, func(Location) bool { return false })
+	}
+	var skip map[*modToken]string
+	if lang == Python && modPyPackageRule {
+		skip = pyPackageSkips(cands, answers, pyLines, pyStmts)
+	}
+	for i, t := range cands {
+		locs := answers[i]
 		if len(locs) == 0 {
 			e.unresolved = true
 		}
 		for _, l := range locs {
 			switch {
+			case l.Path != "" && skip[t] == l.Path:
+				// from pkg import mod: the module, not the package's __init__
 			case l.Path == rel:
 				// this file (self, an inline module)
 			case l.Path != "":
@@ -842,6 +869,26 @@ func (m *Manager) fileImports(ctx context.Context, lang Lang, rel string) (*modE
 		return a.Path+a.Outside < b.Path+b.Outside
 	})
 	return e, asked, nil
+}
+
+// modMissing tells an answer that points inside the open folder at a file
+// the folder does not have (a module file just deleted that the server still
+// names): it is not an edge, and not outside either; the name is left
+// unresolved, so the file is asked again when the module file comes back.
+func (m *Manager) modMissing(l lspLocation) bool {
+	u := l.URI
+	if l.TargetURI != "" {
+		u = l.TargetURI
+	}
+	p, ok := uriPath(u)
+	if !ok {
+		return false
+	}
+	if _, inside := m.o.Repo.Locate(p); inside {
+		return false
+	}
+	r, err := filepath.Rel(m.o.Repo.Path(), p)
+	return err == nil && !filepath.IsAbs(r) && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
 }
 
 // useEnd is the end of the use statement whose keyword ends at from: past
@@ -969,19 +1016,148 @@ func groupNamesItem(text string, open int, at map[int]*modToken, isPath func(*mo
 	return false
 }
 
+// pyStmt is a from ... import statement: the byte offset of its import
+// keyword in the file's text, and the names it imports.
+type pyStmt struct {
+	kwOff int
+	names []string
+}
+
+// pyFromStatements reads each from ... import statement (statement ids from
+// pyImportLines): where its import keyword is and the names it imports
+// (without as aliases; * is kept as a name).
+func pyFromStatements(lines []string, ids map[int]int) map[int]pyStmt {
+	out := map[int]pyStmt{}
+	starts := make([]int, len(lines))
+	for i := 1; i < len(lines); i++ {
+		starts[i] = starts[i-1] + len(lines[i-1]) + 1
+	}
+	for i := 0; i < len(lines); i++ {
+		id := ids[i]
+		if id == 0 || (i > 0 && ids[i-1] == id) {
+			continue
+		}
+		if !strings.HasPrefix(strings.TrimSpace(lines[i]), "from ") {
+			continue
+		}
+		st := pyStmt{kwOff: -1}
+		var rest strings.Builder
+		for j := i; j < len(lines) && ids[j] == id; j++ {
+			t := lines[j]
+			if k := strings.IndexByte(t, '#'); k >= 0 {
+				t = t[:k]
+			}
+			if st.kwOff < 0 {
+				if k := pyImportWord(t); k >= 0 {
+					st.kwOff = starts[j] + k
+					rest.WriteString(t[k+len("import"):])
+				}
+			} else {
+				rest.WriteString(" " + t)
+			}
+		}
+		if st.kwOff < 0 {
+			continue
+		}
+		list := strings.NewReplacer("(", " ", ")", " ", "\\", " ").Replace(rest.String())
+		for _, item := range strings.Split(list, ",") {
+			if f := strings.Fields(item); len(f) > 0 {
+				st.names = append(st.names, f[0])
+			}
+		}
+		out[id] = st
+	}
+	return out
+}
+
+// pyImportWord is the byte column of the word import in a from line, or -1.
+func pyImportWord(t string) int {
+	for k := 0; ; {
+		i := strings.Index(t[k:], "import")
+		if i < 0 {
+			return -1
+		}
+		i += k
+		before := i == 0 || t[i-1] == ' ' || t[i-1] == '\t' || t[i-1] == ')'
+		after := i+6 == len(t) || t[i+6] == ' ' || t[i+6] == '\t' || t[i+6] == '('
+		if before && after && i > 0 {
+			return i
+		}
+		k = i + 6
+	}
+}
+
+// pyPackageSkips finds, for each from ... import statement whose names all
+// resolve to modules inside the package named before import, that package's
+// __init__.py: the edge from the package's name to it is not made (from
+// pkg.base import util is util.py, as import pkg.m2 is m2.py). A name that is
+// not a module (a function, a class, a name the package exports) keeps the
+// __init__.py edge, since that name comes from there.
+func pyPackageSkips(cands []*modToken, answers [][]Location, ids map[int]int, stmts map[int]pyStmt) map[*modToken]string {
+	out := map[*modToken]string{}
+	before := func(t *modToken, st pyStmt) bool {
+		return t.off < st.kwOff
+	}
+	for id, st := range stmts {
+		var pkg *modToken
+		var pkgAt int
+		for i, t := range cands {
+			if ids[t.line] == id && before(t, st) && (pkg == nil || t.off > pkg.off) {
+				pkg, pkgAt = t, i
+			}
+		}
+		if pkg == nil || len(st.names) == 0 {
+			continue
+		}
+		init := ""
+		for _, l := range answers[pkgAt] {
+			if path.Base(l.Path) == "__init__.py" {
+				init = l.Path
+			}
+		}
+		if init == "" {
+			continue
+		}
+		dir := path.Dir(init)
+		all := true
+		for _, name := range st.names {
+			mod := false
+			for i, t := range cands {
+				if ids[t.line] != id || before(t, st) || t.text != name {
+					continue
+				}
+				for _, l := range answers[i] {
+					if l.Path != "" && l.Path != init && strings.HasPrefix(l.Path, dir+"/") {
+						mod = true
+					}
+				}
+			}
+			if !mod {
+				all = false
+			}
+		}
+		if all {
+			out[pkg] = init
+		}
+	}
+	return out
+}
+
 // pyImportLines finds the lines (0-based) of import statements: import ...
 // and from ... import ..., with lines continued by parentheses or a
 // backslash.
-func pyImportLines(lines []string) map[int]bool {
-	out := map[int]bool{}
+func pyImportLines(lines []string) map[int]int {
+	out := map[int]int{}
+	id := 0
 	for i := 0; i < len(lines); i++ {
 		s := strings.TrimSpace(lines[i])
 		if !strings.HasPrefix(s, "import ") && !(strings.HasPrefix(s, "from ") && strings.Contains(s, " import")) {
 			continue
 		}
 		depth := 0
+		id++
 		for j := i; j < len(lines); j++ {
-			out[j] = true
+			out[j] = id
 			t := lines[j]
 			if k := strings.IndexByte(t, '#'); k >= 0 {
 				t = t[:k]

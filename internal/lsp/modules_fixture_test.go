@@ -124,6 +124,10 @@ import importlib
 
 mod = importlib.import_module("pkg.m10")
 `,
+		// from a package: only modules (the modules), a module and a function
+		// (the module and the package's __init__, where the function comes
+		// from), only modules of the top package
+		"pkg/m11.py":          "from pkg.sub import deep\nfrom pkg.sub import deep, helper\nfrom pkg import m2, m3\n",
 		"pkg/m9.py":           "",
 		"pkg/m10.py":          "",
 		"pkg/sub/__init__.py": "def helper() -> int:\n    return 0\n",

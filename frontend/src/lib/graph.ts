@@ -96,15 +96,18 @@ export interface BuildOptions {
 }
 
 /** Why a side has nothing to draw; never an empty side without words. */
-export function sideNote(a: RelAnswer | undefined, kind: RelKind, side: RelSide): string | null {
+export function sideNote(a: RelAnswer | undefined, kind: RelKind, side: RelSide, group = false): string | null {
   if (!a) return "묻는 중…";
   if (a.state === "counting") return "색인 중 — 끝나면 그립니다";
   if (a.state === "collecting") return a.total ? `모으는 중 (${a.seen ?? 0} / ${a.total}) — 다 보면 그립니다` : "모으는 중 (파일 목록을 읽는 중) — 다 보면 그립니다";
   if (a.state === "unavailable") return a.reason || "답이 없습니다";
   if (a.unsupported) return a.unsupported;
   if (a.edges.length === 0) {
+    if (kind === "modules") {
+      if (side === "in") return group ? "이 폴더를 가져오는 파일을 찾지 못함" : "이 파일을 가져오는 파일을 찾지 못함";
+      return group ? "이 폴더가 가져오는 모듈을 찾지 못함" : "이 파일이 가져오는 모듈을 찾지 못함";
+    }
     const what = kind === "calls" ? (side === "in" ? "부르는 곳" : "부르는 것")
-      : kind === "modules" ? (side === "in" ? "가져오는 파일" : "가져오는 모듈")
       : side === "in" ? "위 타입" : "아래 타입";
     return `언어 서버가 찾은 ${what} 없음`;
   }
@@ -124,7 +127,7 @@ export function build(view: GraphView, answers: Map<string, RelAnswer>, o: Build
   const visit = (parentPath: string, parent: RelNode, side: RelSide, depth: number, ancestors: Set<string>) => {
     const a = answers.get(answerKey(side, parent));
     const elsewhere = side === "in" ? a?.elsewhere ?? [] : [];
-    const note = sideNote(a, view.kind, side);
+    const note = sideNote(a, view.kind, side, !!view.group);
     if (note && (!a || (a.edges.length === 0 && elsewhere.length === 0))) {
       const { lines, w } = wrapNote(note);
       out.push({ path: childPath(parentPath, side, "@note"), type: "note", side, depth, parent: parentPath, note, lines, w, canExpand: false, expanded: false, loading: !a, x: 0, y: 0 });

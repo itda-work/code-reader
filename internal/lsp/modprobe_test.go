@@ -12,6 +12,10 @@ import (
 	"unicode/utf16"
 )
 
+// TestModProbe prints how rust-analyzer and ty mark module names in import
+// lines (semantic token types and modifiers) and what definition gives for
+// each, the facts the module picture's rules rest on. It runs only with
+// MODPROBE=1: run it when a language server is updated.
 func TestModProbe(t *testing.T) {
 	if os.Getenv("MODPROBE") == "" {
 		t.Skip()

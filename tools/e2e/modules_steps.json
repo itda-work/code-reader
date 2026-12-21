@@ -35,7 +35,7 @@
  },
  {
   "label": "the first picture: importers left, nothing right; the picture said 모으는 중 before",
-  "eval": "clearInterval(__noteTimer); __t.cover(); await __t.sleep(200); window.__start = __t.step(); window.__look0 = __t.look(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['app.rs', 'types.rs', 'client.rs']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(__t.names('out').length === 1 && __t.names('out')[0].startsWith('note:'), 'right ' + JSON.stringify(__t.names('out'))); __t.ok(__t.node('client.rs', 'in').sites === 2, 'client sites ' + JSON.stringify(__t.node('client.rs', 'in'))); __t.ok(r.dirs[0] === '가져오는 쪽' && r.limit.includes('이름으로 가리킨 모듈만'), 'words ' + JSON.stringify([r.dirs, r.limit])); const containers = r.nodes.filter(n => n.side === 'in').map(n => n.container); return { left: __t.names('in'), right: __t.names('out'), containers, notes: [...__notes], ms: Date.now() - __t0, dirs: r.dirs, limit: r.limit, status: r.status, look: JSON.parse(__look0) }",
+  "eval": "clearInterval(__noteTimer); __t.cover(); await __t.sleep(200); window.__start = __t.step(); window.__look0 = __t.look(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['app.rs', 'types.rs', 'client.rs']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['note:이 파일이 가져오는 모듈을 찾지 못함']), 'right ' + JSON.stringify(__t.names('out'))); __t.ok(__t.node('client.rs', 'in').sites === 2, 'client sites ' + JSON.stringify(__t.node('client.rs', 'in'))); __t.ok(r.dirs[0] === '가져오는 쪽' && r.limit.includes('이름으로 가리킨 모듈만'), 'words ' + JSON.stringify([r.dirs, r.limit])); const containers = r.nodes.filter(n => n.side === 'in').map(n => n.container); return { left: __t.names('in'), right: __t.names('out'), containers, notes: [...__notes], ms: Date.now() - __t0, dirs: r.dirs, limit: r.limit, status: r.status, look: JSON.parse(__look0) }",
   "save": "first"
  },
  {
@@ -94,7 +94,7 @@
  },
  {
   "label": "core/: net/ (three places) and src/ (one) on the left; types.rs -> util.rs inside core/ is left out; the code stays",
-  "eval": "__t.cover(); await __t.sleep(200); const r = __t.rel(); const w = __t.step(); __t.ok(w.path === 'src/core/util.rs', 'code moved ' + w.path); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['src/', 'net/']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(__t.node('net/', 'in').sites === 3 && __t.node('src/', 'in').sites === 1, 'counts ' + JSON.stringify(r.nodes)); __t.ok(__t.names('out').every(n => n.startsWith('note:')), 'right ' + JSON.stringify(__t.names('out'))); window.__grouped = w; return { left: __t.names('in'), right: __t.names('out'), status: r.status, root: w.rootPath }",
+  "eval": "__t.cover(); await __t.sleep(200); const r = __t.rel(); const w = __t.step(); __t.ok(w.path === 'src/core/util.rs', 'code moved ' + w.path); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['src/', 'net/']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(__t.node('net/', 'in').sites === 3 && __t.node('src/', 'in').sites === 1, 'counts ' + JSON.stringify(r.nodes)); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['note:이 폴더가 가져오는 모듈을 찾지 못함']), 'right ' + JSON.stringify(__t.names('out'))); window.__grouped = w; return { left: __t.names('in'), right: __t.names('out'), status: r.status, root: w.rootPath }",
   "save": "grouped"
  },
  {
@@ -139,6 +139,14 @@
   "timeout": 20000
  },
  {
+  "label": "app.rs: nobody imports it; grouped, nobody imports src/",
+  "eval": "await __t.sleep(200); __t.cover(); const a = __t.names('in'); __t.ok(JSON.stringify(a) === JSON.stringify(['note:이 파일을 가져오는 파일을 찾지 못함']), 'left ' + JSON.stringify(a)); __t.group(); for (let i = 0; i < 300 && !(__t.root() === 'src' && __t.names('in')[0]?.startsWith('note:이')); i++) await __t.sleep(20); __t.cover(); const g = __t.names('in'); __t.ok(JSON.stringify(g) === JSON.stringify(['note:이 폴더를 가져오는 파일을 찾지 못함']), 'grouped left ' + JSON.stringify(g)); return { file: a, folder: g, right: __t.names('out') }",
+  "save": "emptyWords"
+ },
+ {
+  "snapshot": "e2e-4a2-r1-empty-words.png"
+ },
+ {
   "label": "the head switches: calls (from the caret), back to modules",
   "eval": "await __cr.open('src/core/util.rs'); await __t.sleep(200); __cr.place('pub fn u'); __t.mkey(); for (let i = 0; i < 200 && __t.root() !== 'src/core/util.rs'; i++) await __t.sleep(20); __cr.place('u() -> u32'); document.querySelector('[data-testid=relation-kind-calls]').click(); for (let i = 0; i < 300 && __t.rel()?.kind !== 'calls'; i++) await __t.sleep(20); for (let i = 0; i < 300 && !__t.rel()?.view; i++) await __t.sleep(20); const calls = { kind: __t.rel().kind, root: __t.rel().view?.root, left: __t.names('in') }; __t.ok(calls.kind === 'calls' && calls.root === 'u', 'calls ' + JSON.stringify(calls)); document.querySelector('[data-testid=relation-kind-modules]').click(); for (let i = 0; i < 300 && __t.root() !== 'src/core/util.rs'; i++) await __t.sleep(20); __t.ok(__t.rel().kind === 'modules', 'modules again'); return { calls, back: __t.root() }",
   "save": "kinds"
@@ -175,6 +183,33 @@
   "wait": "!__t.names('in').includes('mod.rs') && __t.names('in').length === 3",
   "timeout": 30000,
   "save": "msToGoneNode"
+ },
+ {
+  "label": "gone: the picture of util.rs open, the file deleted",
+  "eval": "__t.cover(); __t.ok(__t.root() === 'src/core/util.rs', 'root ' + __t.root()); window.__t2 = Date.now(); return __t.names('in')"
+ },
+ {
+  "label": "delete src/core/util.rs (one file of the test's own repository)",
+  "sh": "python3 -c \"import os, sys; os.remove(sys.argv[1])\" \"$E2E_REPO/src/core/util.rs\""
+ },
+ {
+  "label": "the picture says the file is gone, untouched",
+  "wait": "(__t.rel()?.rootNote ?? '').includes('사라졌')",
+  "timeout": 30000,
+  "save": "msToGone"
+ },
+ {
+  "label": "gone note",
+  "eval": "__t.cover(); return { note: __t.rel().rootNote, ms: Date.now() - __t2 }",
+  "save": "goneNote"
+ },
+ {
+  "snapshot": "e2e-4a2-r1-gone.png"
+ },
+ {
+  "label": "types.rs imported util.rs: its picture opened again has no util.rs",
+  "eval": "await __cr.open('src/core/types.rs'); await __t.sleep(200); __cr.place('pub fn t'); __t.mkey(); for (let i = 0; i < 300 && __t.root() !== 'src/core/types.rs'; i++) await __t.sleep(20); for (let i = 0; i < 300 && __t.names('out').some(n => n === 'note:묻는 중…'); i++) await __t.sleep(20); const r = __t.names('out'); __t.ok(!r.includes('util.rs'), 'util.rs still drawn ' + JSON.stringify(r)); __t.ok(JSON.stringify(r) === JSON.stringify(['note:이 파일이 가져오는 모듈을 찾지 못함']), 'right ' + JSON.stringify(r)); const st = await __t.stats(); return { right: r, left: __t.names('in'), index: st.index.rust }",
+  "save": "afterGone"
  },
  {
   "label": "Python: open pkg/base/util.py, ctrl+alt+M",
@@ -215,7 +250,7 @@
  },
  {
   "label": "Python base/: net/ on the left; the relations inside base/ left out",
-  "eval": "__t.cover(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['net/']), 'left ' + __t.names('in')); __t.ok(__t.names('out').every(n => n.startsWith('note:')), 'right ' + JSON.stringify(__t.names('out'))); return { left: __t.names('in'), sites: __t.node('net/', 'in').sites, right: __t.names('out') }",
+  "eval": "__t.cover(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['net/']), 'left ' + __t.names('in')); __t.ok(__t.rel().nodes.find(n => n.name === 'net/').sites === 3, 'net/ -> base/ places, want 3 (the import lines)'); __t.ok(__t.names('out').every(n => n.startsWith('note:')), 'right ' + JSON.stringify(__t.names('out'))); return { left: __t.names('in'), sites: __t.node('net/', 'in').sites, right: __t.names('out') }",
   "save": "pyGrouped"
  },
  {
@@ -230,7 +265,7 @@
  },
  {
   "label": "Python net/: pkg/ on the left; base/ and outside on the right",
-  "eval": "__t.cover(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['pkg/']), 'left ' + __t.names('in')); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['base/', 'outside:1']), 'right ' + JSON.stringify(__t.names('out'))); return { left: __t.names('in'), right: __t.names('out'), covers: window.__covers ?? [], coverChecks: window.__coverChecks }",
+  "eval": "__t.cover(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['pkg/']), 'left ' + __t.names('in')); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['base/', 'outside:1']), 'right ' + JSON.stringify(__t.names('out'))); const sites = Object.fromEntries(__t.rel().nodes.filter(n => n.type === 'symbol').map(n => [n.name, n.sites])); __t.ok(sites['base/'] === 3 && sites['pkg/'] === 1, 'places ' + JSON.stringify(sites)); return { sites, left: __t.names('in'), right: __t.names('out'), covers: window.__covers ?? [], coverChecks: window.__coverChecks }",
   "save": "pyTreeFolder"
  },
  {

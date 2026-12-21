@@ -1,6 +1,6 @@
 # 보고: 4단계 가 둘째 조각, 모듈 관계 그림 (#7)
 
-지시서: `docs/briefs/4a2-module-relations.md`. 커밋, 푸시, 이슈 쓰기는 하지 않았다.
+지시서: `docs/briefs/4a2-module-relations.md`, 검토 1차 `docs/briefs/4a2-review-1.md`. 커밋, 푸시, 이슈 쓰기는 하지 않았다. 검토 1차에서 바꾼 규칙과 표는 제자리에 반영했고, 항목별 내용은 맨 끝 "검토 1차" 절에 있다.
 
 ## 요약
 
@@ -12,7 +12,7 @@
 - ⌃⌥M, 코드 면 오른쪽 클릭 메뉴 "모듈 관계 그림", 파일 트리 오른쪽 클릭 메뉴(새로 만듦) "모듈 관계"로 연다. 그림 면 머리의 "호출 / 타입 / 모듈"로 관계를 바꿔 본다.
 - 시험 1~8을 모두 통과했다. 자세한 것은 아래. 파일 2000개 저장소에서 색인은 Rust 0.6초, Python 2.2초였다.
 - 하다가 고친 것: Rust에서 `use`로 들여온 이름을 코드에서 쓴 자리(`use crate::core::util;` 뒤의 `util::u()`)가 가져오는 자리로 함께 잡혔다. 같은 대상을 `use` 줄로 가져온 간선이면 `use` 밖의 자리를 뺀다. `use` 없이 경로로만 가리킨 것(`crate::a::inner::fi()`)은 그대로 자리로 남는다(시험 2, 대조 있음).
-- **지워 주셔야 할 파일 하나**: 크기 시험 도구를 만들다가 `go build ./tools/harness`를 저장소 맨 위에서 돌려 실행 파일 `./harness`가 생겼다. 금지선 때문에 지우지 못했다. 커밋하기 전에 지워 주시기 바랍니다.
+- 검토 1차에서 고친 것은 셋이다. Python의 `from 패키지 import 모듈`은 모듈 파일로만 이어진다. 빈 방향의 말이 어느 쪽인지 읽히게 바꿨다. 가운데 파일을 지우는 걸음을 e2e에 넣었다. 이 걸음을 넣으면서, 지워진 모듈 파일을 서버가 계속 가리킬 때 그것이 "밖"으로 그려지던 결함도 찾아 고쳤다.
 
 ## 구조
 
@@ -38,11 +38,13 @@
 - Python
   - import 문(괄호와 `\`로 이어진 줄 포함) 안의 `namespace` 토큰만 쓴다. import 문이 아닌 곳의 `pkg.m2.f2()`는 ty가 엉뚱한 답(여럿, 빈 답, `__init__.py:1:5`)을 주어서 뺀다.
   - `import pkg.m`의 `pkg`처럼 뒤에 `.`과 모듈이 오는 마디는 버린다.
+  - `from 패키지 import 이름들`에서 가져온 이름이 모두 그 패키지 폴더 안의 모듈 파일로 풀리면, 같은 문에서 패키지 `__init__.py`로 가는 간선은 만들지 않는다(검토 1차). `from pkg.base import util`은 `util.py`만, `from .sub import deep`은 `deep.py`만이다. 이름 가운데 하나라도 모듈이 아니면(함수, 클래스, 패키지가 내보낸 이름) `__init__.py`도 남는다. 그 이름이 거기서 오기 때문이다. 모듈인지는 서버의 답으로 가른다. `namespace` 토큰이고 정의 찾기가 그 패키지 폴더 안 파일을 준 이름만 모듈로 본다.
 - 정의 찾기의 답
   - 그 파일 자신이면 뺀다(안쪽 모듈, `self`).
   - 연 폴더 안의 같은 언어 파일이면 간선으로 둔다.
   - 밖이면 "밖" 노드로 두고, 이름은 토큰의 글이다(`collections`, `os`).
   - 답이 없으면 그 파일을 "풀리지 않은 것이 있음"으로 표시한다. 나중에 파일이 생기면 다시 묻는다.
+  - 답이 연 폴더 안의 경로인데 `repo.Locate`가 확인하지 못하면(방금 지워진 모듈 파일을 서버가 여전히 가리킴) 간선도 "밖"도 아니다. 답이 없는 것과 같이 다룬다(검토 1차).
 - 한 간선 안에서 자리는 줄마다 하나다.
 
 한 파일에 드는 요청은 의미 토큰 1개와 후보마다 정의 찾기 1개다. 화면과 코어는 언어 서버를 띄우는 곳을 늘리지 않았다(`TestOnlyTwoPlacesStartPrograms` 통과).
@@ -92,7 +94,7 @@ Go(`internal/lsp/modules_test.go`, 가짜 서버). 가짜 서버는 `use NAME` �
 | `TestModulesFolderFake` | 폴더 `.`의 파일 = [a.rs, b.rs](바로 아래만). 폴더의 왼쪽도 색인이 선 뒤 `final`. |
 | `TestModulesBeforeAllSeenFake` | 시험 4 |
 
-화면(vitest, `src/lib/modgraph.test.ts`, 7개. 전체 77개 통과).
+화면(vitest, `src/lib/modgraph.test.ts`, 8개. 전체 78개 통과).
 
 | 시험 | 확인한 것 |
 |---|---|
@@ -102,6 +104,7 @@ Go(`internal/lsp/modules_test.go`, 가짜 서버). 가짜 서버는 `use NAME` �
 | 사라짐 | 가운데가 없으면 답에 가운데가 없다(화면이 "사라졌습니다"를 띄우는 근거). |
 | 이력 | 파일 그림 → 노드 고르기 → 묶기 켬 → 폴더 노드를 가운데로. ⌘[와 ⌘]가 그림 종류(파일·폴더), 묶기 여부, 고른 노드, 코드 위치를 차례로 되살린다. |
 | 폴더의 언어 | 많은 쪽을 고르고, 바로 아래에 없으면 그 아래에서 고른다. |
+| 빈 방향의 말(검토 1차) | 왼쪽 "이 파일을 가져오는 파일을 찾지 못함", 오른쪽 "이 파일이 가져오는 모듈을 찾지 못함". 묶으면 "이 폴더를", "이 폴더가". 호출 그림의 말은 그대로다. |
 
 ### 2. 실제 서버의 모양 (`internal/lsp/modules_real_test.go`, 표본 `modules_fixture_test.go`)
 
@@ -115,9 +118,10 @@ Go(`internal/lsp/modules_test.go`, 가짜 서버). 가짜 서버는 `use NAME` �
 | Rust `src/lib.rs`, `src/a/mod.rs` | 오른쪽 | 없음 | `mod a;`는 선언이다 |
 | Rust `src/a/mod.rs` | 왼쪽 | a/inner.rs@1, b.rs@1 | 뒤집기 |
 | Rust `src/e.rs` | 왼쪽 | b.rs@9, d.rs@2 | `cfg`가 꺼진 d.rs의 `use`도 든다 |
-| Python `pkg/m1.py` | 오른쪽 | 밖 os@1, m2@2, m3@3, m4@7, m6@13, `pkg/__init__.py`@9, `sub/__init__.py`@8, sub/deep.py@8 | `import pkg.m2`, 괄호로 여러 줄인 `from pkg.m3 import (…)`, `from . import m4`, `from .sub import deep`(패키지와 모듈 둘), `from pkg import passed`(패키지), 함수 안 import |
+| Python `pkg/m1.py` | 오른쪽 | 밖 os@1, m2@2, m3@3, m4@7, m6@13, `pkg/__init__.py`@9, sub/deep.py@8 | `import pkg.m2`, 괄호로 여러 줄인 `from pkg.m3 import (…)`, `from . import m4`, `from .sub import deep`(모듈만), `from pkg import passed`(패키지), 함수 안 import |
+| Python `pkg/m11.py` | 오른쪽 | m2@3, m3@3, `sub/__init__.py`@2, sub/deep.py@1,2 | `from pkg.sub import deep`(모듈만), `from pkg.sub import deep, helper`(모듈과 함수: 둘 다), `from pkg import m2, m3`(모듈만). **대조**(`TestModulesRealPackageControl`): 규칙을 끄면 `pkg/__init__.py`@3, `sub/__init__.py`@1,2가 따라붙고, m1에도 `sub/__init__.py`@8이 붙는다 |
 | Python `pkg/sub/deep.py` | 오른쪽 | m2@1 | `from ..m2 import f2` |
-| Python `pkg/m2.py` | 왼쪽 | m1@2, sub/deep@1 | 뒤집기 |
+| Python `pkg/m2.py` | 왼쪽 | m1@2, m11@3, sub/deep@1 | 뒤집기 |
 
 **옛 방법의 대조**(`TestModulesLineMethodMisses`): 4단계 가 시험 9의 줄 머리 읽기 방법으로 같은 파일을 재면 다음을 놓친다.
 
@@ -139,13 +143,15 @@ Go(`internal/lsp/modules_test.go`, 가짜 서버). 가짜 서버는 `use NAME` �
 | Python 동적 import `importlib.import_module("pkg.m10")` | 빠진다 | m10 왼쪽 = 없음 |
 | Python `from . import helper`(패키지 `__init__`의 이름) | 빠진다. 정의가 그 파일 안 함수라서 | sub/other 오른쪽 = [sub/deep.py@2] |
 | Python 다시 내보내기(`__init__`의 `from .m5 import f5`)를 거쳐 쓴 것 | `__init__.py`로 이어진다 | m5 왼쪽 = [`pkg/__init__.py`@1] |
-| Python `from pkg.sub import deep` | 패키지(`sub/__init__.py`)와 모듈(deep.py)로 둘 다 이어진다 | m1의 @8 두 간선 |
+| Python `from pkg.sub import deep`, `from .sub import deep` | 모듈(deep.py)로만 이어진다(검토 1차) | m1의 @8은 deep.py 하나, m11@1 |
+| Python `from pkg.sub import deep, helper`(모듈과 함수가 섞임) | 모듈과 패키지(`sub/__init__.py`) 둘 다 | m11@2 두 간선 |
+| 지워진 모듈 파일을 서버가 여전히 가리킴 | 그 이름은 풀리지 않은 것으로 남고, 그림에 나오지 않는다(검토 1차) | `TestModulesRealDisk` |
 
 다듬은 한계 문구(그림 면에 늘 적는다):
 
 > 이름으로 가리킨 모듈만. 다시 내보낸 것은 거쳐 온 파일로 이어진다. 꺼진 조건(cfg)의 import도 든다. 동적 import와 매크로가 만든 모듈은 빠진다.
 
-지시서의 문구에서 "매크로가 만든 모듈"을 더했다. Python의 `from pkg import x`가 패키지 파일로도 이어지는 것은 문구에 넣지 않았다(아래 "정해야 할 것" 2).
+지시서의 문구에서 "매크로가 만든 모듈"을 더했다. 검토 1차에서 Python의 패키지 규칙을 바꾼 뒤에도 문구는 그대로 맞는다. `from . import helper`처럼 패키지 `__init__`의 이름을 상대 경로로 가져온 것이 빠지는 것은 그대로다(위 표).
 
 ### 4. 다 보기 전 (`TestModulesBeforeAllSeenFake`, e2e)
 
@@ -165,6 +171,7 @@ Go(`internal/lsp/modules_test.go`, 가짜 서버). 가짜 서버는 `use NAME` �
 | 그동안 색인이 보낸 요청 / 그 파일 하나의 요청 | 2 / 2 | 2 / 2 |
 | 그 줄을 지움 → 노드가 사라짐 | 통과 | 통과 |
 | 가운데 파일을 지움 → `Gone`, 색인에서 빠짐(파일 수 −1) | 통과 | 통과 |
+| 그 파일을 가져오던 파일의 오른쪽에 그 파일도, 그 자리의 "밖"도 없음(검토 1차). **대조**: 규칙(`modDropMissing`)을 끄면 지운 파일이 밖 노드로 돌아온다 | 통과 | 통과 |
 
 e2e(`tools/e2e/modules.sh`)에서는 다음을 확인했다.
 
@@ -172,7 +179,7 @@ e2e(`tools/e2e/modules.sh`)에서는 다음을 확인했다.
 - 지우면 0.9초 안에 사라졌다.
 - rust-analyzer는 파일이 바뀌어도 준비 상태를 잃지 않았다. 그래서 색인이 버려지지 않았다(요청 수가 증거다).
 
-e2e에서 가운데 파일을 지우는 걸음은 넣지 않았다. 셸에서 파일을 지우는 것이 금지선에 걸리기 때문이다. 코어는 Go 시험(`t.TempDir` 안의 `os.Remove`)으로, 화면은 단위 시험("사라짐")과 호출 그림과 같은 `relRefresh` 길로 덮었다. 화면 끝까지 이어 본 것은 아니다(아래 "확인 못 한 것").
+e2e에서는 그림을 연 채 가운데 util.rs를 시험 단계의 python `os.remove`로 지운다(그 파일 하나만). 손대지 않아도 1.0초 안에 "시작한 파일 「util.rs」이(가) 사라졌습니다"가 뜬다. 그 파일을 가져오던 types.rs의 그림을 다시 열면 util.rs도 밖 노드도 없고 "이 파일이 가져오는 모듈을 찾지 못함"이 선다(검토 1차).
 
 ### 6. 끝에서 끝 (`tools/e2e/modules.sh`, `make e2e`에 넣음)
 
@@ -180,20 +187,21 @@ e2e에서 가운데 파일을 지우는 걸음은 넣지 않았다. 셸에서 �
 
 | 걸음 | 결과 |
 |---|---|
-| Rust: util.rs에서 ⌃⌥M | 왼쪽 [app.rs, types.rs, client.rs(자리 2)], 오른쪽 "언어 서버가 찾은 가져오는 모듈 없음". 방향 말과 한계 문구를 확인했다. |
+| Rust: util.rs에서 ⌃⌥M | 왼쪽 [app.rs, types.rs, client.rs(자리 2)], 오른쪽 "이 파일이 가져오는 모듈을 찾지 못함". 방향 말과 한계 문구를 확인했다. |
 | 두 단계 따라가기 | client.rs를 누르면 코드가 client.rs로 간다. client.rs를 펴서 그 뒤의 app.rs(깊이 2)를 누르면 app.rs로 간다. 고른 노드가 영역 안에 있다. |
 | 간선으로 import 줄 | client.rs 간선을 두 번 누르면 client.rs 2줄, 7줄로 가고 `util`이 선택된다. |
 | ⌘[ | 자리 둘, 두 걸음, 시작으로 차례로 돌아온다. 경로, 커서 줄, 고른 노드가 맞고 영역 안에 있다. 줄 끝 정보(사용처 수, 추론 타입)가 시작 때와 같다. |
 | 두 번 누르기 | client.rs가 가운데가 된다. 왼쪽 [app.rs], 오른쪽 [types.rs, util.rs(2), 밖 1개]. ⌘[로 되돌아온다. |
-| 폴더 묶기 켬 | 가운데 core/, 왼쪽 [src/(1), net/(3)]. core/ 안의 types.rs→util.rs는 빠진다. 코드는 그대로다. |
+| 폴더 묶기 켬 | 가운데 core/, 왼쪽 [src/(1), net/(3)], 오른쪽 "이 폴더가 가져오는 모듈을 찾지 못함". core/ 안의 types.rs→util.rs는 빠진다. 코드는 그대로다. |
 | 폴더 노드 누르기 | 코드는 그대로이고 트리에서 src/net이 펴진다. net/ 간선은 client.rs의 1·2·7줄을 차례로 돈다. |
 | 묶기 끔, ⌘[ | 다시 파일 그림이 된다. ⌘[ 7번이 간선 자리 넷 → 폴더 노드 → 묶기 켬 → 처음 파일 그림으로 돌아온다. |
 | 트리 오른쪽 클릭, 폴더 src/net | 메뉴 "모듈 관계 (폴더로 묶어)". net/ 왼쪽 [src/], 오른쪽 [core/(3), 밖 1개]. |
-| 트리 오른쪽 클릭, 파일 src/app.rs | 묶지 않은 app.rs 그림 |
+| 트리 오른쪽 클릭, 파일 src/app.rs | 묶지 않은 app.rs 그림. 왼쪽 "이 파일을 가져오는 파일을 찾지 못함". 묶으면 src/의 왼쪽 "이 폴더를 가져오는 파일을 찾지 못함" |
+| 가운데 파일 지움 | 5절 |
 | 머리의 관계 바꾸기 | "호출"을 누르면 커서의 `u`로 호출 그림(왼쪽 run, t, twice, c), "모듈"을 누르면 util.rs 모듈 그림 |
 | Python: util.py에서 ⌃⌥M | 왼쪽 [types.py, client.py(2)]. client.py → app.py 두 단계, 간선으로 3줄·7줄, ⌘[로 네 걸음 되돌아옴 |
-| Python 폴더 묶기 | base/ 왼쪽 [net/] |
-| Python 트리 오른쪽 클릭, pkg/net | 왼쪽 [pkg/(2)], 오른쪽 [base/(5), 밖 1개] |
+| Python 폴더 묶기 | base/ 왼쪽 [net/(3)]. 수가 import 줄 수(client.py 2·3·7줄)와 같다 |
+| Python 트리 오른쪽 클릭, pkg/net | 왼쪽 [pkg/(1)], 오른쪽 [base/(3), 밖 1개] |
 | 끝난 뒤 | 하네스의 언어 서버 자식 프로세스 4개(Rust, Python), 하네스를 `kill -9`하고 2초 뒤 남은 것 0개 |
 
 화면 사진(`.scratch/e2e-modules/m6-222238/e2e-4a2-*.png`)을 직접 열어 보았다.
@@ -246,22 +254,21 @@ e2e에서 가운데 파일을 지우는 걸음은 넣지 않았다. 셸에서 �
 
 ## 확인 못 한 것
 
-1. 화면 끝까지 이어서 가운데 파일이 지워졌다는 알림을 본 적은 없다(5절, 셸에서 지우기 금지). 코어의 `Gone`과 화면의 단위 시험만 있다.
-2. 실제 큰 저장소(수천 파일, 긴 파일)에서 색인 시간과 그동안의 정의 찾기 기다림은 재지 않았다. 지어낸 2000파일 표본만 쟀다.
-3. 폴더 노드를 펴면 그 폴더를 다시 폴더로 묻는다. 깊게 편 묶은 그림의 모양은 시험 하나(화면 단위의 펴기와 겹침 검사)만 있다.
-4. ty가 import 문이 아닌 곳의 모듈 사용(`pkg.m2.f2()`)에 엉뚱한 답을 주는 까닭은 보지 않았다. 그 자리는 쓰지 않는다.
-5. Rust에서 `use` 문 범위는 `use` 키워드에서 묶음 밖의 첫 `;`까지로 잡는다. 문자열 안의 `;`이나 `{`가 든 특이한 `use`는 시험하지 않았다.
+1. 실제 큰 저장소(수천 파일, 긴 파일)에서 색인 시간과 그동안의 정의 찾기 기다림은 재지 않았다. 지어낸 2000파일 표본만 쟀다.
+2. 폴더 노드를 펴면 그 폴더를 다시 폴더로 묻는다. 깊게 편 묶은 그림의 모양은 시험 하나(화면 단위의 펴기와 겹침 검사)만 있다.
+3. ty가 import 문이 아닌 곳의 모듈 사용(`pkg.m2.f2()`)에 엉뚱한 답을 주는 까닭은 보지 않았다. 그 자리는 쓰지 않는다.
+4. Rust에서 `use` 문 범위는 `use` 키워드에서 묶음 밖의 첫 `;`까지로 잡는다. 문자열 안의 `;`이나 `{`가 든 특이한 `use`는 시험하지 않았다.
+5. Python에서 가져온 이름이 모듈인지는 ty가 `namespace` 토큰을 주고 정의 찾기가 파일을 주는지로만 가른다. 이 둘이 어긋나는 경우(예: 하위 모듈과 같은 이름의 함수를 `__init__.py`가 내보냄)는 시험하지 않았다. 그때는 모듈로 보고 `__init__.py` 간선을 뺀다.
+6. 검토 1차의 대조 시험을 처음 쓸 때, 서버가 막 준비된 직후 색인을 기다리지 않고 m1.py를 바로 물었더니 `import os`의 답이 비어 밖 os가 빠진 적이 한 번 있었다. 색인이 선 뒤 물으면 늘 나온다. 첫 오른쪽 답에서 표준 라이브러리 모듈이 잠깐 빠질 수 있다는 뜻으로 보이지만 따로 재지는 않았다.
+7. 가운데 파일이 지워진 그림은 옛 왼쪽 노드를 그대로 두고 알림만 띄운다(호출 그림과 같다). 화면 사진에서 그림이 옮겨진 채라 맨 위 노드(app.rs)가 그림 면 위 가장자리에 반쯤 잘려 보였다. 방향 말 밑에 든 것은 아니라 `__t.cover()`에는 걸리지 않았다.
 
-## 정해야 할 것
+## 정한 것 (검토 1차의 답)
 
-1. **`ModParallel`**: 2로 두었다. 4로 올리면 Rust 색인이 1.5배 빨라지고 정의 찾기는 2ms 더 기다린다. 실제 큰 저장소에서 재 보고 정하면 좋겠다.
-2. **Python에서 패키지와 모듈이 함께 이어지는 것**: `from pkg.base import util`은 `pkg/base/__init__.py`와 `util.py` 둘로 이어진다(ty가 `base`와 `util` 모두 모듈로 답한다). 그래서 폴더 묶기의 수가 줄 수보다 크게 나온다. e2e의 net/→base/는 세 줄에 자리 5다. 지시서의 "수는 자리 수의 합"대로 두었다. 다음 셋 가운데 정해 주시기 바랍니다.
-   - 패키지 `__init__.py`로 가는 간선은 그 줄에 같은 패키지 안 모듈 간선이 있으면 뺀다.
-   - 묶기의 수를 줄 수로 센다.
-   - 지금대로 둔다.
-3. **간선을 누른 뒤의 알림**("가져오는 자리 2/2"): 호출 그림과 같이 다음 걸음까지 남는다. 그대로 둘지 정해 주시기 바랍니다.
-4. **탐색 시험 `internal/lsp/modprobe_test.go`**: 토큰 모양을 재는 데 쓴 시험이다(`MODPROBE=1`일 때만 돌고, 지어낸 표본만 쓴다). 지우지 못해 남겼다. 둘지 지울지 정해 주시기 바랍니다.
-5. **`./harness`**: 위 요약의 실수로 생긴 실행 파일이다. 지워 주셔야 한다.
+1. `ModParallel`: 2로 둔다. 실제 큰 저장소에서 재는 것은 이슈로 남긴다.
+2. Python의 패키지와 모듈: `from 패키지 import 모듈`은 모듈 파일로만 이어진다(위 규칙, "검토 1차"의 1).
+3. 간선을 누른 뒤의 알림: 그대로 둔다.
+4. `internal/lsp/modprobe_test.go`: 둔다. 파일 머리에 무엇을 재는 시험이고 언제 돌리는지(`MODPROBE=1`, 언어 서버가 바뀌었을 때) 적었다.
+5. `./harness`: 오케스트레이터가 `.gitignore`에 넣었다. 이번에는 도구를 `-o`로 `.scratch/` 아래에만 빌드했다.
 
 ## 사용자가 눈으로 확인하는 절차
 
@@ -302,4 +309,84 @@ e2e에서 가운데 파일을 지우는 걸음은 넣지 않았다. 셸에서 �
   - 코어: `internal/lsp/manager.go`(색인을 버리고 고치는 때), `internal/repo/repo.go`(`Stat`의 `Dir`), `internal/core/core.go`, `app.go`
   - 시험 도구: `internal/lsp/fake_test.go`(가짜 서버의 모듈 모드), `tools/harness/main.go`(`Modules`, `ModStats`, `-modpar`), `Makefile`(`e2e`, `size`에 새 시험)
   - 화면: `frontend/src/App.svelte`, `components/RelationPanel.svelte`, `components/FileTree.svelte`, `lib/graph.ts`, `lib/bridge/{types,http,wails,fake}.ts`
-- 지워야 할 파일: `./harness`(실수로 생긴 실행 파일)
+
+## 검토 1차 (`docs/briefs/4a2-review-1.md`)
+
+### 1. Python: 패키지의 `__init__.py`로 가는 간선
+
+- 고친 것: `internal/lsp/modules.go`의 `pyFromStatements`, `pyPackageSkips`.
+  - `from … import …` 문마다 `import` 낱말의 자리와 가져온 이름들을 읽는다. 괄호, `\`, `as` 별칭, 주석을 다룬다.
+  - `import` 앞의 마지막 모듈 토큰이 패키지 `__init__.py`로 풀리고, 가져온 이름이 모두 그 패키지 폴더 안의 파일로 풀리는 `namespace` 토큰이면, 그 문에서 `__init__.py`로 가는 간선을 만들지 않는다.
+  - 모듈이 아닌 이름이 하나라도 있으면 둘 다 남긴다. `helper` 같은 함수는 `namespace` 토큰이 아니어서 서버의 답으로 모듈이 아님을 안다. `*`도 모듈이 아닌 이름으로 본다.
+- 시험(실제 ty, 표본 `pkg/m11.py`를 더함)
+  - `from pkg.sub import deep` → deep.py@1만
+  - `from pkg.sub import deep, helper` → deep.py@2와 `sub/__init__.py`@2
+  - `from pkg import m2, m3` → m2@3, m3@3만
+  - m1의 `from .sub import deep` → deep.py@8만
+  - `from pkg import passed` → `pkg/__init__.py`@9 그대로
+- **양성 대조**(`TestModulesRealPackageControl`): 규칙(`modPyPackageRule`)을 끄면 m11에 `pkg/__init__.py`@3, `sub/__init__.py`@1,2가, m1에 `sub/__init__.py`@8이 따라붙는다.
+- 옛 줄 읽기 방법의 대조(`TestModulesLineMethodMisses`)
+  - 이제 그 방법이 m1에서 `sub/__init__.py`를 더 찾는다. 그림이 일부러 빼는 것이라 "일부러 뺀 것"으로 적어 두었다.
+  - 그 밖에 그 방법만 찾는 것은 없다.
+- e2e의 묶은 수가 import 줄 수와 같다.
+  - net/ → base/ 3: client.py의 2·3·7줄. 전에는 5였다.
+  - pkg/ → net/ 1: app.py의 1줄. 전에는 2였다.
+- 한계 표(시험 3)를 고쳤다. `from . import helper`가 빠지는 것은 그대로 남겼다.
+
+### 2. 빈 방향의 말
+
+- 고친 것: `src/lib/graph.ts`의 `sideNote`가 묶기 여부를 받는다. 모듈 그림의 빈 방향은 다음과 같이 적는다.
+
+  | 그림 | 왼쪽 | 오른쪽 |
+  |---|---|---|
+  | 파일 | "이 파일을 가져오는 파일을 찾지 못함" | "이 파일이 가져오는 모듈을 찾지 못함" |
+  | 폴더로 묶음 | "이 폴더를 가져오는 파일을 찾지 못함" | "이 폴더가 가져오는 모듈을 찾지 못함" |
+
+  호출 그림과 타입 그림의 말은 그대로다.
+- 시험
+  - vitest가 네 말과 호출 그림의 말이 그대로인 것을 본다.
+  - e2e가 네 말을 모두 본다: util.rs 오른쪽, core/ 오른쪽, app.rs 왼쪽, src/ 왼쪽.
+  - 말 상자 안에 글이 다 드는지는 이미 있는 검사가 보고 통과했다.
+
+### 3. 가운데 파일이 지워졌을 때, 화면 끝까지
+
+- e2e(Rust)에 걸음을 더했다.
+  - util.rs 그림을 연 채 시험 단계의 python `os.remove`로 `$E2E_REPO/src/core/util.rs` 하나를 지운다.
+  - 손대지 않아도 1.0초 안에 "시작한 파일 「util.rs」이(가) 사라졌습니다"가 뜬다.
+  - 그것을 가져오던 types.rs의 그림을 다시 열면 util.rs 노드가 없다.
+- **이 걸음에서 찾은 결함**
+  - 처음 돌렸을 때 types.rs의 오른쪽에 "밖 1개"가 섰다. 펴 보니 지워진 `src/core/util.rs`였다. rust-analyzer는 `mod.rs`의 `pub mod util;`이 남아 있어 `super::util`을 그 경로로 계속 답한다. `repo.Locate`는 없는 파일이라 받지 않았고, 그래서 "밖"으로 그려졌다.
+  - 고친 것(`modMissing`): 연 폴더 안을 가리키지만 확인되지 않는 답은 간선도 밖도 아니다. 답이 없는 것으로 다룬다. 그 파일은 "풀리지 않음"이 되어, 모듈 파일이 다시 생기면 다시 묻는다.
+  - 고친 뒤 types.rs의 오른쪽은 "이 파일이 가져오는 모듈을 찾지 못함"이다.
+  - **양성 대조**(`TestModulesRealDisk`, Rust와 Python): 규칙(`modDropMissing`)을 끄면 지운 파일(src/e.rs, pkg/m6.py)이 가져오던 쪽의 오른쪽에 밖 노드로 돌아온다. 켜면 없다.
+- `internal/lsp/modprobe_test.go` 머리에 무엇을 재는 시험이고 언제 돌리는지 적었다.
+
+### 시험 하나의 기대를 넓힌 것
+
+- TMPDIR 없이 `-count=3`으로 돌릴 때 `TestModulesIndexFake`가 두 번 실패했다. c.rs를 물은 횟수가 기대한 2가 아니라 1이었다.
+- 까닭: 첫 질문이 색인을 띄우므로, 색인이 c.rs를 먼저 물으면 c.rs 오른쪽은 색인에서 나와 따로 묻지 않는다. 어느 쪽이 먼저인지는 경합이고, 시험의 기대가 한쪽만 맞다고 박아 두었다. 코드의 결함이 아니다.
+- 고친 것: 색인이 파일마다 꼭 한 번 묻고, a.rs와 c.rs만 오른쪽 때문에 한 번 더 물을 수 있는 것으로 단언한다. 한 파일 변경 뒤에는 그 파일만 한 번 더 묻는다는 단언과 대조는 그대로다.
+- 고친 뒤 가짜 서버 시험을 `-count=30`, `-race -count=5`로 돌려 통과했다.
+
+### 다시 돌린 결과
+
+| 명령 | 결과 |
+|---|---|
+| `make test` (Go 전체, vitest 78개) | 통과(`.scratch/r1-final2-230816/`) |
+| TMPDIR 없이 `go test ./internal/... -count=3` | 처음에는 `TestModulesIndexFake`가 두 번 실패했다(위 "시험 하나의 기대를 넓힌 것"). 고친 뒤 통과(`.scratch/r1-final2-230816/`) |
+| `make e2e` (1단계 가·나·제목 띠·1단계 다·관계 그림·모듈 그림) | 모두 PASS(`.scratch/r1-final-230030/`). 그 뒤에 고친 것은 시험 파일 하나라 e2e에 닿지 않는다. 단계마다 하네스를 `kill -9`하고 2초 뒤 남은 언어 서버 0개 |
+| `make typo` | PASS. 코드 면의 글꼴, 줄 높이, 여백은 건드리지 않았다 |
+| 끝난 뒤 남은 rust-analyzer, ty 프로세스 | 없음 |
+| `gofmt -l`, `go vet ./...` | 깨끗함 |
+
+### 화면 사진을 보고 확인한 것
+
+사진은 `.scratch/e2e-modules/r1b-225922/`에 있다.
+
+- `e2e-4a2-r1-gone.png`
+  - 코드 면은 "디스크에 없는 파일 src/core/util.rs"이다.
+  - 그림 머리에 주황 글씨로 "시작한 파일 「util.rs」이(가) 사라졌습니다"가 있다.
+  - 오른쪽은 "이 파일이 가져오는 모듈을 찾지 못함"이다.
+  - 옛 왼쪽 노드는 남아 있고, 맨 위 app.rs가 그림 면 위 가장자리에 반쯤 잘려 있다("확인 못 한 것" 7).
+- `e2e-4a2-r1-empty-words.png`: src/ 묶은 그림이다. 왼쪽 점선 상자에 "이 폴더를 가져오는 파일을 찾지 못함"이 한 줄로 다 들어 있다. 오른쪽은 core/, net/이다.
+- `e2e-4a2-7-python-folder.png`: pkg/ → net/ 간선에는 수가 없고(1), net/ → base/는 3, 밖 1개다.

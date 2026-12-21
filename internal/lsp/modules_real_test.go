@@ -115,6 +115,19 @@ func TestModulesRealUseOnlyControl(t *testing.T) {
 	runModCases(t, f, Rust, []modCase{{"src/f.rs", SideOut, []string{"src/a/sib.rs@1,4"}}})
 }
 
+// Control of the package rule (review 1): without it, from pkg.sub import
+// deep and from pkg import m2, m3 also lead to the package's __init__.py.
+func TestModulesRealPackageControl(t *testing.T) {
+	f := modFixture(t, Python)
+	modPyPackageRule = false
+	waitBuilt(t, f, Python, "pkg/m2.py")
+	defer func() { modPyPackageRule = true }()
+	runModCases(t, f, Python, []modCase{
+		{"pkg/m11.py", SideOut, []string{"pkg/__init__.py@3", "pkg/m2.py@3", "pkg/m3.py@3", "pkg/sub/__init__.py@1,2", "pkg/sub/deep.py@1,2"}},
+		{"pkg/m1.py", SideOut, []string{"outside:os@1", "pkg/__init__.py@9", "pkg/m2.py@2", "pkg/m3.py@3", "pkg/m4.py@7", "pkg/m6.py@13", "pkg/sub/__init__.py@8", "pkg/sub/deep.py@8"}},
+	})
+}
+
 // Test 2 (Python): the shapes, from ty.
 func TestModulesRealPython(t *testing.T) {
 	f := modFixture(t, Python)
@@ -123,10 +136,13 @@ func TestModulesRealPython(t *testing.T) {
 		// import os (outside), import pkg.m2, from pkg.m3 import (...) over
 		// lines, from . import m4, from .sub import deep (the package and the
 		// module), from pkg import passed (the package), import inside a function
-		{"pkg/m1.py", SideOut, []string{"outside:os@1", "pkg/__init__.py@9", "pkg/m2.py@2", "pkg/m3.py@3", "pkg/m4.py@7", "pkg/m6.py@13", "pkg/sub/__init__.py@8", "pkg/sub/deep.py@8"}},
+		{"pkg/m1.py", SideOut, []string{"outside:os@1", "pkg/__init__.py@9", "pkg/m2.py@2", "pkg/m3.py@3", "pkg/m4.py@7", "pkg/m6.py@13", "pkg/sub/deep.py@8"}},
+		// from a package: modules only (the modules, not __init__), a module
+		// and a function (both), modules of the top package (the modules)
+		{"pkg/m11.py", SideOut, []string{"pkg/m2.py@3", "pkg/m3.py@3", "pkg/sub/__init__.py@2", "pkg/sub/deep.py@1,2"}},
 		// from ..m2 import f2
 		{"pkg/sub/deep.py", SideOut, []string{"pkg/m2.py@1"}},
-		{"pkg/m2.py", SideIn, []string{"pkg/m1.py@2", "pkg/sub/deep.py@1"}},
+		{"pkg/m2.py", SideIn, []string{"pkg/m1.py@2", "pkg/m11.py@3", "pkg/sub/deep.py@1"}},
 	})
 }
 
@@ -193,10 +209,13 @@ func TestModulesLineMethodMisses(t *testing.T) {
 		lang Lang
 		file string
 		miss []string // what the line method must miss
+		left []string // what the line method finds and the picture leaves out on purpose
 	}{
-		{Rust, "src/b.rs", []string{"src/a/inner.rs", "src/c.rs", "src/d.rs"}},
-		{Rust, "src/a/inner.rs", []string{"src/a/mod.rs", "src/lib.rs"}},
-		{Python, "pkg/m1.py", []string{"pkg/m4.py", "pkg/sub/deep.py"}},
+		{Rust, "src/b.rs", []string{"src/a/inner.rs", "src/c.rs", "src/d.rs"}, nil},
+		{Rust, "src/a/inner.rs", []string{"src/a/mod.rs", "src/lib.rs"}, nil},
+		// from .sub import deep: the line method reads the package, the picture
+		// keeps the module only (review 1)
+		{Python, "pkg/m1.py", []string{"pkg/m4.py", "pkg/sub/deep.py"}, []string{"pkg/sub/__init__.py"}},
 	} {
 		t.Run(string(c.lang)+"/"+c.file, func(t *testing.T) {
 			f := modFixture(t, c.lang)
@@ -209,7 +228,7 @@ func TestModulesLineMethodMisses(t *testing.T) {
 					t.Errorf("control: the line method found %s", m)
 				}
 			}
-			if extra := missingFrom(old, now); len(extra) > 0 {
+			if extra := missingFrom(old, now); !slices.Equal(extra, c.left) {
 				t.Errorf("the line method found what the tokens did not: %v", extra)
 			}
 		})
@@ -312,6 +331,33 @@ func TestModulesRealDisk(t *testing.T) {
 				st := f.m.ModStats().Index[l]
 				return st.Built && st.Files == st.Seen && st.Files == before.Total-1
 			})
+			// the files that imported it: no edge to it, and nothing outside
+			// in its place (the server may still name the deleted file)
+			importer := map[Lang]string{Rust: "src/b.rs", Python: "pkg/m1.py"}[l]
+			outs := func() []string {
+				var o []string
+				for _, e := range f.m.Modules(ctx, l, importer, SideOut).Edges {
+					o = append(o, e.To.Path+e.To.Outside)
+				}
+				return o
+			}
+			got := outs()
+			for _, o := range got {
+				if strings.HasSuffix(o, gone) {
+					t.Errorf("%s still leads to the deleted %s: %q", importer, gone, got)
+				}
+			}
+			// control: without leaving out answers at missing files, the
+			// deleted file comes back as a place outside the folder
+			modDropMissing = false
+			f.m.dropMods(l)
+			waitBuilt(t, f, l, importer)
+			ctrl := outs()
+			modDropMissing = true
+			if !slices.ContainsFunc(ctrl, func(o string) bool { return strings.HasSuffix(o, gone) }) {
+				t.Errorf("control: without the rule the deleted %s should come back outside, got %q", gone, ctrl)
+			}
+			t.Logf("after deleting %s, %s leads to %q; control %q", gone, importer, got, ctrl)
 		})
 	}
 }

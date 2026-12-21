@@ -2,7 +2,6 @@ package lsp
 
 import (
 	"context"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,9 +110,19 @@ func TestModulesIndexFake(t *testing.T) {
 	}
 	asked := tokensAsked(logPath)
 	t.Logf("tokens asked after the index: %v", asked)
-	// a.rs and c.rs: once for the right side (asked before the index had
-	// them) and once by the index; the others once
-	if !maps.Equal(asked, map[string]int{"a.rs": 2, "b.rs": 1, "c.rs": 2, "d.rs": 1}) {
+	// the index asks every file once; a.rs and c.rs may also have been
+	// asked for the right side, when the index did not have them yet (the
+	// index starts with the first question, so which comes first is a race)
+	for rel, n := range asked {
+		lo, hi := 1, 1
+		if rel == "a.rs" || rel == "c.rs" {
+			hi = 2
+		}
+		if n < lo || n > hi {
+			t.Errorf("%s asked %d times, want %d to %d (%v)", rel, n, lo, hi, asked)
+		}
+	}
+	if len(asked) != 4 {
 		t.Errorf("asked %v", asked)
 	}
 	// the right side now comes from the index

@@ -152,3 +152,15 @@ describe("module picture", () => {
     expect(folderLang(fs, "none", lang)).toBe("");
   });
 });
+
+describe("module picture: the words of an empty side", () => {
+  const empty = toRel(mod("src/c.rs", []), "out", fileNode("src/c.rs"));
+  it("say which way, file or folder", () => {
+    expect(sideNote(empty, "modules", "in")).toBe("이 파일을 가져오는 파일을 찾지 못함");
+    expect(sideNote(empty, "modules", "out")).toBe("이 파일이 가져오는 모듈을 찾지 못함");
+    expect(sideNote(empty, "modules", "in", true)).toBe("이 폴더를 가져오는 파일을 찾지 못함");
+    expect(sideNote(empty, "modules", "out", true)).toBe("이 폴더가 가져오는 모듈을 찾지 못함");
+    // calls and types keep theirs
+    expect(sideNote(empty, "calls", "in")).toBe("언어 서버가 찾은 부르는 곳 없음");
+  });
+});
