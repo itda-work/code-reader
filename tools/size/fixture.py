@@ -21,4 +21,8 @@ while len(big) < 9999:
     big += [f"/// 함수 {i}.", f"pub fn big_{i}(x: u32) -> u32 {{", f"    let y = x * {i}; // 곱한다", "    y + 1", "}", ""]
 big = big[:9999]
 (root / "big.rs").write_text("\n".join(big) + "\n")
-print(n + 1, "files")
+# one 3.9 MB line, like a minified bundle (text search on very long lines)
+unit = "function a(b){return b+1};"
+(root / "web/bundle.min.js").parent.mkdir(parents=True, exist_ok=True)
+(root / "web/bundle.min.js").write_text(unit * (3_900_000 // len(unit)) + "\n")
+print(n + 2, "files")

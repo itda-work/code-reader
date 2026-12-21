@@ -49,5 +49,23 @@ export function wailsBackend(): Backend {
     symbols: (q) => app.Symbols(q),
     onLangStatus: (cb) => w.runtime!.EventsOn("lsp:status", cb),
     onLangChanged: (cb) => w.runtime!.EventsOn("lsp:changed", cb),
+    useCounts: async (p, at) => {
+      const a = await app.UseCounts(p, at);
+      return { ...a, counts: a.counts ?? [] };
+    },
+    inlayTypes: async (p, from, to) => {
+      const a = await app.InlayTypes(p, from, to);
+      return { ...a, hints: a.hints ?? [] };
+    },
+    semantic: async (p) => {
+      const a = await app.Semantic(p);
+      return { ...a, marks: a.marks ?? [] };
+    },
+    inlays: () => app.Inlays(),
+    setInlays: (v) => app.SetInlays(v),
+    search: (o) => app.Search(o),
+    cancelSearch: () => app.CancelSearch(),
+    onSearchResults: (cb) => w.runtime!.EventsOn("search:results", (d: any) => cb({ ...d, matches: d.matches ?? [] })),
+    onSearchDone: (cb) => w.runtime!.EventsOn("search:done", cb),
   };
 }

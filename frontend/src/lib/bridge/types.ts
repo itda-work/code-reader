@@ -94,6 +94,10 @@ export interface Location {
   start: Position;
   end: Position;
   preview?: string;
+  /** text search: the line's UTF-16 column where preview starts ("…" before it when > 0) */
+  previewCol?: number;
+  /** text search: FNV-1a 32 of the whole line's UTF-8 bytes (no trailing CR) */
+  lineHash?: number;
 }
 
 export type AnswerState = "final" | "counting" | "provisional" | "unavailable";
@@ -120,6 +124,86 @@ export interface SymbolAnswer {
   reason?: string;
   server: LangStatus;
   symbols: SymbolItem[];
+}
+
+/** The number of uses of the declaration at line:col; shown only when final. */
+export interface UseCount {
+  line: number;
+  col: number;
+  state: AnswerState;
+  count: number;
+}
+
+export interface CountAnswer {
+  server: LangStatus;
+  counts: UseCount[];
+  /** how many went to the server (the rest came from the core's memory) */
+  asked: number;
+}
+
+/** An inferred type: the variable ends at line:col. */
+export interface Hint {
+  line: number;
+  col: number;
+  label: string;
+}
+
+export interface HintAnswer {
+  state: AnswerState;
+  reason?: string;
+  server: LangStatus;
+  hints: Hint[];
+}
+
+/** A semantic mark (internal/lsp/semantic.go decides which and how). */
+export interface Mark {
+  line: number;
+  col: number;
+  len: number;
+  look: "mutable" | "self" | string;
+}
+
+export interface MarkAnswer {
+  state: AnswerState;
+  reason?: string;
+  server: LangStatus;
+  marks: Mark[];
+}
+
+/** Which hints are drawn at line ends (app settings). */
+export interface Inlays {
+  useCounts: boolean;
+  inferredTypes: boolean;
+}
+
+export interface SearchOptions {
+  query: string;
+  caseSensitive: boolean;
+  word: boolean;
+  regexp: boolean;
+  max?: number;
+}
+
+export interface SearchSummary {
+  files: number;
+  searched: number;
+  skipped: number;
+  matches: number;
+  more: boolean;
+  firstMs: number;
+  totalMs: number;
+  canceled: boolean;
+}
+
+export interface SearchResults {
+  id: number;
+  matches: Location[];
+}
+
+export interface SearchDone {
+  id: number;
+  summary: SearchSummary;
+  error?: string;
 }
 
 export interface TrustInfo {
@@ -166,4 +250,15 @@ export interface Backend {
   /** Subscribe to language-server state changes. */
   onLangStatus(cb: (st: LangStatus) => void): () => void;
   onLangChanged(cb: (ch: LangChanged) => void): () => void;
+
+  useCounts(path: string, at: Position[]): Promise<CountAnswer>;
+  inlayTypes(path: string, from: number, to: number): Promise<HintAnswer>;
+  semantic(path: string): Promise<MarkAnswer>;
+  inlays(): Promise<Inlays>;
+  setInlays(v: Inlays): Promise<Inlays>;
+  /** Start a text search; returns its id. Results come through onSearchResults/onSearchDone. */
+  search(o: SearchOptions): Promise<number>;
+  cancelSearch(): Promise<void>;
+  onSearchResults(cb: (r: SearchResults) => void): () => void;
+  onSearchDone(cb: (d: SearchDone) => void): () => void;
 }

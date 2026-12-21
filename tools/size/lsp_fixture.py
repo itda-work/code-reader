@@ -19,7 +19,14 @@ def w(rel, text):
 w("Cargo.toml", '[package]\nname = "medium"\nversion = "0.1.0"\nedition = "2021"\n')
 w("Cargo.lock", 'version = 4\n\n[[package]]\nname = "medium"\nversion = "0.1.0"\n')
 w(".gitignore", "target/\n")
-lib = ["//! 지어낸 중간 크기 크레이트.", "pub mod common;"]
+lib = ["//! 지어낸 중간 크기 크레이트.", "pub mod common;", "pub mod many;"]
+# 500 declarations in one file, for scrolling with use counts (slice 1 c);
+# each function calls the one before, so every count but the last is 1
+many = ["//! 선언 500개.", ""]
+for i in range(500):
+    body = f"g{i - 1}(x) + 1" if i else "x"
+    many += [f"pub fn g{i}(x: u64) -> u64 {{", f"    let y = {body};", "    y", "}", ""]
+w("src/many.rs", "\n".join(many))
 lib += [f"pub mod m{m:02};" for m in range(MODS)]
 w("src/lib.rs", "\n".join(lib) + "\n")
 w("src/common.rs", "pub trait Score {\n    fn score(&self) -> u64;\n}\n\npub fn shared(x: u64) -> u64 {\n    x.wrapping_mul(31) ^ 7\n}\n")

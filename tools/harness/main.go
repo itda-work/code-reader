@@ -24,6 +24,9 @@ import (
 
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/fonts"
+	"github.com/itda-work/code-reader/internal/lsp"
+	"github.com/itda-work/code-reader/internal/search"
+	"github.com/itda-work/code-reader/internal/settings"
 )
 
 type hub struct {
@@ -156,6 +159,45 @@ func main() {
 			return c.Outline(str(0))
 		case "Symbols":
 			return c.Symbols(str(0))
+		case "UseCounts":
+			var at []lsp.Position
+			if len(args) > 1 {
+				json.Unmarshal(args[1], &at)
+			}
+			return c.UseCounts(str(0), at)
+		case "InlayTypes":
+			var from, to int
+			if len(args) > 2 {
+				json.Unmarshal(args[1], &from)
+				json.Unmarshal(args[2], &to)
+			}
+			return c.InlayTypes(str(0), from, to)
+		case "Semantic":
+			return c.Semantic(str(0))
+		case "Inlays":
+			return c.Inlays(), nil
+		case "SetInlays":
+			var in settings.Inlays
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &in)
+			}
+			return c.SetInlays(in)
+		case "Search":
+			var o search.Options
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &o)
+			}
+			return c.Search(o)
+		case "CancelSearch":
+			c.CancelSearch()
+			return nil, nil
+		case "CountStats":
+			// for the size test: uses questions sent to servers, counts from memory
+			if m := c.LangManager(); m != nil {
+				asked, mem := m.CountStats()
+				return map[string]int64{"asked": asked, "fromMemory": mem}, nil
+			}
+			return map[string]int64{}, nil
 		case "SetTitle":
 			title.Lock()
 			title.v = str(0)

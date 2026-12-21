@@ -93,7 +93,7 @@ func main() {
 			// (frontend/src/components/TitleBar.svelte), which drags the
 			// window. The window title is still set: Mission Control and the
 			// Window menu use it.
-			TitleBar: mac.TitleBarHidden(),
+			TitleBar:   mac.TitleBarHidden(),
 			Appearance: mac.NSAppearanceNameDarkAqua,
 			About:      &mac.AboutInfo{Title: name, Message: "Read-only code reader"},
 		},

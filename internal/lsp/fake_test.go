@@ -72,6 +72,11 @@ func fakeServer(mode, logPath string) {
 			reply(map[string]any{"capabilities": map[string]any{
 				"definitionProvider": true, "referencesProvider": true, "documentSymbolProvider": true,
 				"implementationProvider": false, "workspaceSymbolProvider": true,
+				"inlayHintProvider": map[string]any{},
+				"semanticTokensProvider": map[string]any{"full": true, "legend": map[string]any{
+					"tokenTypes":     []string{"function", "variable", "parameter", "selfParameter", "operator"},
+					"tokenModifiers": []string{"declaration", "mutable", "reference"},
+				}},
 			}, "serverInfo": map[string]any{"name": "fake"}})
 		case "initialized":
 			// a server-to-client request; the answer is logged
@@ -80,6 +85,11 @@ func fakeServer(mode, logPath string) {
 			send(map[string]any{"jsonrpc": "2.0", "id": "c2", "method": "client/registerCapability",
 				"params": map[string]any{"registrations": []any{map[string]any{"id": "w", "method": "workspace/didChangeWatchedFiles",
 					"registerOptions": map[string]any{"watchers": []any{map[string]any{"globPattern": "**/*.fk"}}}}}}})
+			if mode == "quiescent" || mode == "slowrefs" {
+				// indexing until the test says "test/ready"
+				send(map[string]any{"jsonrpc": "2.0", "method": "experimental/serverStatus",
+					"params": map[string]any{"health": "ok", "quiescent": false}})
+			}
 			if mode == "crash" {
 				logLine("crashing")
 				fmt.Fprintln(os.Stderr, "crash "+strings.Repeat("x", 2000))
@@ -101,8 +111,50 @@ func fakeServer(mode, logPath string) {
 				loc("/nonexistent/stdlib/lib.rs", 10),
 				loc(filepath.Join(root, "a.fk"), 1), // duplicate
 			})
+		case "test/ready":
+			send(map[string]any{"jsonrpc": "2.0", "method": "experimental/serverStatus",
+				"params": map[string]any{"health": "ok", "quiescent": true}})
+		case "test/indexing":
+			send(map[string]any{"jsonrpc": "2.0", "method": "experimental/serverStatus",
+				"params": map[string]any{"health": "ok", "quiescent": false}})
 		case "textDocument/references":
-			reply([]any{})
+			// Asked at line L (0-based): the import on line 0 of x.rs and L+1
+			// uses on line 1. Counts thus differ by the asked line.
+			if mode == "slowrefs" {
+				time.Sleep(400 * time.Millisecond)
+			}
+			var p struct {
+				Position lspPos `json:"position"`
+			}
+			json.Unmarshal(msg.Params, &p)
+			at := func(line, col int) map[string]any {
+				return map[string]any{"uri": fileURI(filepath.Join(root, "x.rs")), "range": map[string]any{
+					"start": map[string]any{"line": line, "character": col}, "end": map[string]any{"line": line, "character": col + 1}}}
+			}
+			locs := []any{at(0, 4)}
+			for i := 0; i <= p.Position.Line; i++ {
+				locs = append(locs, at(1, i))
+			}
+			reply(locs)
+		case "textDocument/semanticTokens/full":
+			// line 2: `mut x` (variable, declaration+mutable), `y` (&mut:
+			// parameter, mutable+reference), `+=` (operator, mutable);
+			// line 3 col 4: self (selfParameter)
+			reply(map[string]any{"data": []int{
+				1, 4, 1, 1, 0b011, // variable declaration|mutable -> mutable
+				0, 3, 1, 2, 0b110, // parameter mutable|reference (&mut) -> mutable
+				0, 2, 2, 4, 0b010, // operator mutable -> nothing
+				1, 4, 4, 3, 0, // selfParameter -> self
+				0, 6, 1, 1, 0, // plain variable -> nothing
+			}})
+		case "textDocument/inlayHint":
+			logLine("hint range " + string(msg.Params))
+			reply([]any{
+				map[string]any{"position": map[string]any{"line": 1, "character": 5}, "label": ": u32", "kind": 1},
+				map[string]any{"position": map[string]any{"line": 1, "character": 9}, "label": "count:", "kind": 2},
+				map[string]any{"position": map[string]any{"line": 2, "character": 3}, "kind": 1,
+					"label": []any{map[string]any{"value": ": "}, map[string]any{"value": "Vec", "location": map[string]any{}}, map[string]any{"value": "<u8>"}}},
+			})
 		case "shutdown":
 			reply(nil)
 		case "exit":

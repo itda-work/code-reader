@@ -14,6 +14,7 @@ import (
 	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/repo"
+	"github.com/itda-work/code-reader/internal/search"
 	"github.com/itda-work/code-reader/internal/settings"
 	"github.com/itda-work/code-reader/internal/trust"
 	"github.com/itda-work/code-reader/internal/watch"
@@ -84,6 +85,9 @@ type Core struct {
 	repo *repo.Repo
 	lsp  *lsp.Manager
 	typo TypographyInfo
+
+	searchID   int
+	searchStop context.CancelFunc
 }
 
 // New builds a Core. emit may be nil until SetEmitter is called.
@@ -150,6 +154,7 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 		return RepoInfo{}, err
 	}
 	c.watcher.Stop()
+	c.CancelSearch()
 	st, _ := c.store.Load()
 	m := lsp.NewManager(lsp.Options{
 		Repo: r, Trust: c.trust, CacheDir: filepath.Join(c.dataDir, "cache"), Servers: st.LanguageServers,
@@ -235,6 +240,7 @@ func (c *Core) WatchFile(rel, hash string) error {
 // Close stops watching, stops the language servers and closes the repository.
 func (c *Core) Close() {
 	c.watcher.Stop()
+	c.CancelSearch()
 	if m := c.manager(); m != nil {
 		m.Close()
 	}
@@ -393,6 +399,126 @@ func (c *Core) Symbols(query string) (lsp.SymbolAnswer, error) {
 		}
 	}
 	return out, nil
+}
+
+// UseCounts counts the uses of the declarations at the given places of path
+// (lines 1-based, columns UTF-16). Each count is the length of the uses list
+// at that place; only "final" counts are to be shown.
+func (c *Core) UseCounts(path string, at []lsp.Position) (lsp.CountAnswer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.CountAnswer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.UseCounts(ctx, path, at), nil
+}
+
+// InlayTypes returns the inferred types of variables on lines from..to of path.
+func (c *Core) InlayTypes(path string, from, to int) (lsp.HintAnswer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.HintAnswer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.InlayTypes(ctx, path, from, to), nil
+}
+
+// Semantic returns the semantic marks of path.
+func (c *Core) Semantic(path string) (lsp.MarkAnswer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.MarkAnswer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.Semantic(ctx, path), nil
+}
+
+// Inlays returns which inlays are drawn (app settings).
+func (c *Core) Inlays() settings.Inlays {
+	st, _ := c.store.Load()
+	return st.Inlays
+}
+
+// SetInlays remembers which inlays are drawn.
+func (c *Core) SetInlays(in settings.Inlays) (settings.Inlays, error) {
+	if err := c.store.SetInlays(in); err != nil {
+		return c.Inlays(), err
+	}
+	return in, nil
+}
+
+// Search events: matches as they are found, then the summary. Both carry the
+// id Search returned; the screen drops events of a search it replaced.
+const (
+	EventSearchResults = "search:results"
+	EventSearchDone    = "search:done"
+)
+
+// SearchResults is the payload of EventSearchResults.
+type SearchResults struct {
+	ID      int            `json:"id"`
+	Matches []search.Match `json:"matches"`
+}
+
+// SearchDone is the payload of EventSearchDone.
+type SearchDone struct {
+	ID      int            `json:"id"`
+	Summary search.Summary `json:"summary"`
+	Error   string         `json:"error,omitempty"`
+}
+
+// searchTimeout bounds one text search.
+const searchTimeout = 2 * time.Minute
+
+// Search starts a text search in the open folder and returns its id at once;
+// results come as events. A new search stops the one before it. An invalid
+// regular expression is an error here, before anything starts.
+func (c *Core) Search(o search.Options) (int, error) {
+	r := c.current()
+	if r == nil {
+		return 0, ErrNoRepo
+	}
+	if _, err := search.Compile(o); err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), searchTimeout)
+	c.mu.Lock()
+	if c.searchStop != nil {
+		c.searchStop()
+	}
+	c.searchID++
+	id := c.searchID
+	c.searchStop = cancel
+	c.mu.Unlock()
+	go func() {
+		defer cancel()
+		sum, err := search.Run(ctx, r, o, func(ms []search.Match) {
+			if c.emit != nil && ctx.Err() == nil {
+				c.emit.Emit(EventSearchResults, SearchResults{ID: id, Matches: ms})
+			}
+		})
+		done := SearchDone{ID: id, Summary: sum}
+		if err != nil {
+			done.Error = err.Error()
+		}
+		if c.emit != nil {
+			c.emit.Emit(EventSearchDone, done)
+		}
+	}()
+	return id, nil
+}
+
+// CancelSearch stops the running search, if any.
+func (c *Core) CancelSearch() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.searchStop != nil {
+		c.searchStop()
+		c.searchStop = nil
+	}
 }
 
 // LangManager exposes the language-server manager of the open folder to

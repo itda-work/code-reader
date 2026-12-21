@@ -62,17 +62,39 @@ type LanguageServer struct {
 	Args    []string `json:"args"`    // nil: the built-in arguments for a known server
 }
 
+// Inlays says which hints are drawn at the end of code lines. Both are on by
+// default; a file that does not name one keeps the default.
+type Inlays struct {
+	UseCounts     bool `json:"useCounts"`     // number of uses on declaration lines
+	InferredTypes bool `json:"inferredTypes"` // types of variables declared without one
+}
+
 // Settings is the whole file.
 type Settings struct {
 	Version         int                       `json:"version"`
 	Typography      Typography                `json:"typography"`
 	RecentRepos     []string                  `json:"recentRepos"`
 	LanguageServers map[string]LanguageServer `json:"languageServers,omitempty"` // by language: "rust", "python"
+	Inlays          Inlays                    `json:"inlays"`
 }
 
 // Default returns settings for a first run.
 func Default() Settings {
-	return Settings{Version: 1, Typography: DefaultTypography(), RecentRepos: []string{}}
+	return Settings{Version: 1, Typography: DefaultTypography(), RecentRepos: []string{},
+		Inlays: Inlays{UseCounts: true, InferredTypes: true}}
+}
+
+// SetInlays saves which inlays are drawn. A settings file that does not parse
+// is left alone (the error is returned).
+func (s *Store) SetInlays(in Inlays) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.loadLocked()
+	if err != nil {
+		return err
+	}
+	st.Inlays = in
+	return s.saveLocked(st)
 }
 
 // DataDir returns the data folder, without creating it.

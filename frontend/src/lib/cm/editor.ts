@@ -7,6 +7,8 @@ import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { docComments } from "./docComments";
 import { indentGuides } from "./indentGuides";
 import { editorTheme, highlight } from "./theme";
+import { lineEndField, markField, overlayTheme } from "./overlays";
+import { stickyScopes } from "./sticky";
 
 export const language = new Compartment();
 
@@ -44,7 +46,11 @@ function baseExtensions(): Extension[] {
     docComments,
     indentGuides,
     targetField,
+    lineEndField,
+    markField,
+    stickyScopes,
     editorTheme,
+    overlayTheme,
   ];
 }
 

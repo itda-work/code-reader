@@ -1,0 +1,330 @@
+[
+ {
+  "label": "ready with the repository from the command line",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 20000
+ },
+ {
+  "label": "helpers; open src/lib.rs",
+  "eval": "window.__t = { key: (o, el) => (el || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true }, o))), sleep: (ms) => new Promise(r => setTimeout(r, ms)), ok: (c, m) => { if (!c) throw new Error(m); }, type: async (sel, text) => { const i = document.querySelector(sel); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); for (const c of text) { i.value += c; i.dispatchEvent(new Event('input', { bubbles: true })); await __t.sleep(20); } }, rows: () => [...document.querySelectorAll('[data-testid=location-list] .row')].map(r => r.dataset.path + ':' + r.dataset.line), down: (el) => el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })) }; await __cr.open('src/lib.rs'); return true"
+ },
+ {
+  "label": "untrusted, file shown",
+  "wait": "__cr.lsp().langs.rust === 'untrusted' && __cr.state().docLines > 80",
+  "timeout": 5000
+ },
+ {
+  "label": "grid before any hint: line tops and a column",
+  "eval": "__cr.scrollTo(1); await __t.sleep(300); window.__rel = (p) => p && { top: p.top - document.querySelector('.cm-scroller').getBoundingClientRect().top, left: p.left }; window.__before = { g: __cr.geometry(), t6: __rel(__cr.lineTop('pub fn helper')), t11: __rel(__cr.lineTop('let mut total')), t12: __rel(__cr.lineTop('let v = vec')), x13: __rel(__cr.lineTop('v.len()')), reading: __cr.state().line }; return __before",
+  "save": "gridBefore"
+ },
+ {
+  "label": "sticky scopes without trust: scroll into bump",
+  "eval": "__cr.scrollTo(60); return true"
+ },
+ {
+  "label": "two sticky rows",
+  "wait": "__cr.overlays().sticky.length === 2",
+  "timeout": 3000
+ },
+ {
+  "label": "sticky rows: text and metrics",
+  "eval": "const o = __cr.overlays(); const r0 = __cr.coordsOfSel('.cm-sticky-row', 0), r1 = __cr.coordsOfSel('.cm-sticky-row', 1); const g = __cr.geometry(); const code = document.querySelector('.cm-sticky-code'); const line = document.querySelector('.cm-line'); const cs = (e) => { const s = getComputedStyle(e); return [s.fontFamily, s.fontSize, s.lineHeight].join(' | '); }; __t.ok(o.sticky[0].text === 'impl Counter {' && o.sticky[1].text === '    pub fn bump(&mut self) -> u32 {', 'sticky text ' + JSON.stringify(o.sticky)); __t.ok(Math.abs((r0.bottom - r0.top) - g.lineHeight) < 0.01, 'row height'); __t.ok(cs(code) === cs(line), 'font ' + cs(code) + ' vs ' + cs(line)); const codeLeft = code.getBoundingClientRect().left; return { sticky: o.sticky, rowHeight: r0.bottom - r0.top, lineHeight: g.lineHeight, font: cs(code), codeLeft, textLeft: g.x0, reading: o.readLine, top: __cr.state().line }",
+  "save": "stickyUntrusted"
+ },
+ {
+  "snapshot": "e2e-1c-1-sticky.png"
+ },
+ {
+  "label": "click the bump row",
+  "eval": "__t.down(document.querySelectorAll('.cm-sticky-row')[1]); return true"
+ },
+ {
+  "label": "bump's line is at the top",
+  "wait": "__cr.state().line === 22",
+  "timeout": 3000,
+  "save": "msStickyJump"
+ },
+ {
+  "label": "no counts or path without trust",
+  "eval": "const o = __cr.overlays(); __t.ok(o.uses.length === 0 && o.types.length === 0 && o.crumbs.length === 0, 'untrusted overlays ' + JSON.stringify(o)); return { uses: o.uses.length, types: o.types.length, crumbs: o.crumbs, statusPath: o.statusPath }",
+  "save": "untrustedOverlays"
+ },
+ {
+  "label": "text search without trust (shift+cmd+F)",
+  "eval": "__t.key({ key: 'F', code: 'KeyF', metaKey: true, shiftKey: true }); await __t.sleep(100); __t.ok(document.querySelector('[data-testid=search-panel]'), 'panel'); await __t.type('[data-testid=search-field]', 'helper'); return true"
+ },
+ {
+  "label": "search done",
+  "wait": "__cr.search() && __cr.search().query === 'helper' && !__cr.search().running && __cr.search().summary",
+  "timeout": 5000
+ },
+ {
+  "label": "search results",
+  "eval": "const s = __cr.search(); const rows = __t.rows(); __t.ok(rows.includes('notes.txt:1') && rows.includes('src/shapes.rs:11') && !rows.some(r => r.startsWith('blob.bin')), 'rows ' + rows); return { probe: s, rows, hits: [...document.querySelectorAll('[data-testid=location-list] .hit')].slice(0, 3).map(e => e.textContent), note: document.querySelector('[data-testid=location-note]').textContent }",
+  "save": "search"
+ },
+ {
+  "snapshot": "e2e-1c-2-search.png"
+ },
+ {
+  "label": "whole word and case: HELPER finds nothing with case on",
+  "eval": "document.querySelector('[data-testid=search-case]').click(); await __t.type('[data-testid=search-field]', 'HELPER'); return true"
+ },
+ {
+  "label": "case search done",
+  "wait": "__cr.search().query === 'HELPER' && !__cr.search().running && __cr.search().summary",
+  "timeout": 5000
+ },
+ {
+  "label": "regexp",
+  "eval": "const caseN = __cr.search().n; document.querySelector('[data-testid=search-case]').click(); document.querySelector('[data-testid=search-regexp]').click(); await __t.type('[data-testid=search-field]', 'hel+per\\\\(\\\\) \\\\+'); window.__caseN = caseN; return caseN",
+  "save": "caseSensitiveHELPER"
+ },
+ {
+  "label": "regexp done",
+  "wait": "__cr.search().query.startsWith('hel+per') && !__cr.search().running && __cr.search().summary",
+  "timeout": 5000
+ },
+ {
+  "label": "regexp results; then a bad pattern",
+  "eval": "const rows = __t.rows(); __t.ok(__caseN === 0, 'case'); __t.ok(rows.length === 2 && rows.includes('src/lib.rs:90') && rows.includes('src/shapes.rs:11'), 'regexp rows ' + rows); await __t.type('[data-testid=search-field]', 'hel(per'); await __t.sleep(400); const s = __cr.search(); __t.ok(s.error.includes('정규식'), 'bad pattern ' + JSON.stringify(s)); return { rows, badPattern: s.error }",
+  "save": "regexp"
+ },
+ {
+  "label": "a word only in a file outside, behind a link",
+  "eval": "document.querySelector('[data-testid=search-regexp]').click(); await __t.type('[data-testid=search-field]', 'zebracorn'); return true"
+ },
+ {
+  "label": "outside search done",
+  "wait": "__cr.search().query === 'zebracorn' && !__cr.search().running && __cr.search().summary",
+  "timeout": 5000
+ },
+ {
+  "label": "nothing found through the link",
+  "eval": "const s = __cr.search(); __t.ok(s.n === 0, 'found outside ' + JSON.stringify(s)); return s",
+  "save": "outsideLink"
+ },
+ {
+  "label": "positive control: grep that follows links finds it",
+  "sh": "grep -R -S -l zebracorn \"$E2E_REPO\" > \"$E2E_OUT/naive-grep.txt\""
+ },
+ {
+  "label": "a word in the middle of a 200 KB line",
+  "eval": "await __t.type('[data-testid=search-field]', 'zebrafind'); return true"
+ },
+ {
+  "label": "long-line search done",
+  "wait": "__cr.search().query === 'zebrafind' && !__cr.search().running && __cr.search().summary && __cr.search().n === 1",
+  "timeout": 5000
+ },
+ {
+  "label": "the preview shows the piece around it",
+  "eval": "const pv = document.querySelector('[data-testid=location-list] .row .pv').textContent; const hit = document.querySelector('[data-testid=location-list] .hit')?.textContent; __t.ok(pv.startsWith('…') && pv.endsWith('…') && pv.includes('var 한글🦀=0;zebrafind(1);') && hit === 'zebrafind', 'preview ' + pv.length + ' ' + hit); document.querySelector('[data-testid=location-list] .row').click(); return { previewUnits: pv.length, hit, around: pv.slice(pv.indexOf('zebrafind') - 12, pv.indexOf('zebrafind') + 14) }",
+  "save": "longLinePreview"
+ },
+ {
+  "label": "opened at the right column",
+  "wait": "__cr.state().path === 'web/bundle.min.js' && __cr.lsp().selection === 'zebrafind'",
+  "timeout": 5000
+ },
+ {
+  "label": "caret on the long line",
+  "eval": "const c = __cr.lsp().caret; __t.ok(c.line === 1 && c.col === 104020, 'caret ' + JSON.stringify(c)); return { caret: c, selection: __cr.lsp().selection, stale: !!document.querySelector('[data-testid=row-stale]') }",
+  "save": "longLineOpen"
+ },
+ {
+  "label": "search a line that will change",
+  "eval": "await __t.type('[data-testid=search-field]', 'fn spare'); return true"
+ },
+ {
+  "label": "one result",
+  "wait": "__cr.search().query === 'fn spare' && !__cr.search().running && __cr.search().summary && __cr.search().n === 1",
+  "timeout": 5000
+ },
+ {
+  "label": "the line changes on disk",
+  "sh": "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); open(p,'w').write(s.replace('pub fn spare()', 'pub fn spare_renamed()'))\" \"$E2E_REPO/src/spare.rs\""
+ },
+ {
+  "label": "open the result",
+  "eval": "await __t.sleep(200); document.querySelector('[data-testid=location-list] .row').click(); return true"
+ },
+ {
+  "label": "marked stale",
+  "wait": "__cr.lsp().notice.includes('낡') && document.querySelector('[data-testid=row-stale]')",
+  "timeout": 5000
+ },
+ {
+  "label": "searched again",
+  "wait": "__cr.search().staleNote && !__cr.search().running && __cr.search().summary && !document.querySelector('[data-testid=row-stale]')",
+  "timeout": 5000
+ },
+ {
+  "label": "after searching again",
+  "eval": "return { notice: __cr.lsp().notice, path: __cr.state().path, rows: [...document.querySelectorAll('[data-testid=location-list] .row .pv')].map(e => e.textContent), probe: __cr.search() }",
+  "save": "stale"
+ },
+ {
+  "label": "close the search; back to lib.rs at the top",
+  "eval": "document.querySelector('[data-testid=location-list] header .icon').click(); await __cr.open('src/lib.rs'); __cr.scrollTo(1); await __t.sleep(300); __t.ok(!__cr.search(), 'closed'); return __cr.state().line"
+ },
+ {
+  "label": "watch: no count may be drawn before the server is ready",
+  "eval": "window.__early = []; window.__earlyTimer = setInterval(() => { const st = __cr.lsp().langs.rust; const u = __cr.overlays().uses; if (st !== 'ready' && u.length) __early.push({ st, u }); }, 10); document.querySelector('[data-testid=trust-on]').click(); return true"
+ },
+ {
+  "label": "rust-analyzer ready",
+  "wait": "__cr.lsp().langs.rust === 'ready'",
+  "timeout": 180000,
+  "save": "msToRustReady"
+ },
+ {
+  "label": "counts drawn",
+  "wait": "__cr.overlays().uses.some(u => u.line === 6) && __cr.overlays().types.length > 0 && __cr.overlays().mutable.length > 0",
+  "timeout": 30000,
+  "save": "msCountsAfterReady"
+ },
+ {
+  "label": "what is drawn",
+  "eval": "clearInterval(__earlyTimer); await __t.sleep(300); const o = __cr.overlays(); __t.ok(__early.length === 0, 'drawn before ready ' + JSON.stringify(__early.slice(0, 3))); __t.ok(o.uses.find(u => u.line === 6).text === '사용처 3', 'helper count ' + JSON.stringify(o.uses)); __t.ok(o.types.includes('Vec<u32>') && o.types.includes('u32'), 'types ' + o.types); __t.ok(o.mutable.filter(t => t === 'total').length === 3, 'mutable ' + o.mutable); __t.ok(!o.uses.some(u => u.text === '사용처 0'), 'zero shown'); return { early: __early.length, uses: o.uses, types: o.types.slice(0, 6), mutable: o.mutable, self: o.self, asked: o.asked }",
+  "save": "drawn"
+ },
+ {
+  "label": "grid after the hints arrived: same pixels",
+  "eval": "const b = __before; const g = __cr.geometry(); const now = { t6: __rel(__cr.lineTop('pub fn helper')), t11: __rel(__cr.lineTop('let mut total')), t12: __rel(__cr.lineTop('let v = vec')), x13: __rel(__cr.lineTop('v.len()')) }; const inlay = [...document.querySelectorAll('.cm-inlay')].map(e => e.getBoundingClientRect()); const lines = [...document.querySelectorAll('.cm-line')].slice(0, 20).map(e => e.getBoundingClientRect().height); const under = document.querySelector('.cm-sem-mutable').getBoundingClientRect(); __t.ok(g.lineHeight === b.g.lineHeight && g.charWidth === b.g.charWidth && g.x0 === b.g.x0, 'metrics'); for (const k of ['t6', 't11', 't12']) __t.ok(now[k].top === b[k].top, k + ' moved'); __t.ok(now.x13.left === b.x13.left, 'column moved'); __t.ok(lines.every(h => Math.abs(h - g.lineHeight) < 0.01), 'line heights ' + lines); __t.ok(inlay.every(r => Math.abs(r.height - g.lineHeight) < 0.01), 'inlay height'); return { before: b, after: { g, ...now }, lineHeights: [...new Set(lines)], inlayHeights: [...new Set(inlay.map(r => r.height))], underlineBox: { top: under.top, height: under.height }, reading: __cr.state().line }",
+  "save": "gridAfter"
+ },
+ {
+  "snapshot": "e2e-1c-3-inlays.png"
+ },
+ {
+  "label": "click the count on helper's line",
+  "eval": "const i = __cr.overlays().uses.findIndex(u => u.line === 6); __t.down(document.querySelectorAll('.cm-inlay-uses')[i]); return true"
+ },
+ {
+  "label": "uses list with as many rows as the count",
+  "wait": "__cr.lsp().panel && __cr.lsp().panel.kind === 'references' && __cr.lsp().panel.state === 'final'",
+  "timeout": 10000
+ },
+ {
+  "label": "uses list",
+  "eval": "const p = __cr.lsp().panel; __t.ok(p.n === 3 && p.subject === 'helper', 'panel ' + JSON.stringify(p)); const rows = __t.rows(); __t.ok(!rows.includes('src/shapes.rs:1'), 'import row'); return { panel: p, rows }",
+  "save": "countClick"
+ },
+ {
+  "label": "every drawn count equals its list",
+  "eval": "document.querySelector('[data-testid=location-list] header .icon').click(); const out = []; for (const u of __cr.overlays().uses) { const i = __cr.overlays().uses.findIndex(x => x.line === u.line); __t.down(document.querySelectorAll('.cm-inlay-uses')[i]); for (let k = 0; k < 200; k++) { await __t.sleep(25); const p = __cr.lsp().panel; if (p && p.state === 'final') break; } const p = __cr.lsp().panel; out.push({ line: u.line, drawn: u.text, list: p.n, subject: p.subject }); __t.ok(u.text === '사용처 ' + p.n, 'count vs list ' + JSON.stringify(out)); document.querySelector('[data-testid=location-list] header .icon').click(); await __t.sleep(50); } return out",
+  "save": "countsEqualLists"
+ },
+ {
+  "label": "switch the counts off",
+  "eval": "document.querySelector('[data-testid=toggle-counts]').click(); return true"
+ },
+ {
+  "label": "counts gone, types kept",
+  "wait": "__cr.overlays().uses.length === 0 && __cr.overlays().types.length > 0",
+  "timeout": 3000
+ },
+ {
+  "label": "remembered in the app settings; switch types off too",
+  "eval": "await __t.sleep(200); const r = await (await fetch('/api/Inlays', { method: 'POST', body: '[]' })).json(); __t.ok(r.value.useCounts === false && r.value.inferredTypes === true, 'saved ' + JSON.stringify(r)); document.querySelector('[data-testid=toggle-types]').click(); await __t.sleep(200); const o = __cr.overlays(); __t.ok(o.types.length === 0 && o.mutable.length > 0, 'types off'); window.__off = { t6: __cr.lineTop('pub fn helper'), t12: __cr.lineTop('let v = vec'), t40: __cr.lineTop('let _a2 '), x13: __cr.lineTop('v.len()'), reading: __cr.state().line }; return { saved: r.value, typesOff: o.types.length, marksKept: o.mutable.length, linesWithoutHints: __off }",
+  "save": "switches"
+ },
+ {
+  "label": "both back on",
+  "eval": "document.querySelector('[data-testid=toggle-counts]').click(); document.querySelector('[data-testid=toggle-types]').click(); return true"
+ },
+ {
+  "label": "drawn again",
+  "wait": "__cr.overlays().uses.length > 0 && __cr.overlays().types.length > 0",
+  "timeout": 5000
+ },
+ {
+  "label": "hints arrived on the same screen: no line moved by a pixel",
+  "eval": "const on = { t6: __cr.lineTop('pub fn helper'), t12: __cr.lineTop('let v = vec'), t40: __cr.lineTop('let _a2 '), x13: __cr.lineTop('v.len()'), reading: __cr.state().line }; for (const k of ['t6', 't12', 't40']) __t.ok(on[k].top === __off[k].top, k + ' moved ' + JSON.stringify([__off, on])); __t.ok(on.x13.left === __off.x13.left && on.reading === __off.reading, 'column or reading line'); return { off: __off, on, hintsDrawn: __cr.overlays().types.length + __cr.overlays().uses.length }",
+  "save": "hintArrival"
+ },
+ {
+  "label": "several types on a line: scroll to third()",
+  "eval": "__cr.scrollTo(82); return true"
+ },
+ {
+  "label": "names with the types",
+  "wait": "__cr.overlays().types.includes('a: i32, b: String')",
+  "timeout": 5000
+ },
+ {
+  "label": "type texts at the end of third()'s lines",
+  "eval": "const v = [...document.querySelectorAll('.cm-line')].filter(l => l.querySelector('.cm-inlay-type')).map(l => [l.textContent.replace(/\\s+/g, ' ').trim()]); const t = __cr.overlays().types; __t.ok(t.includes('u8') && t.includes('i: usize, v: &u32'), 'types ' + t); const o = __cr.overlays(); __t.ok(o.mutable.filter(x => x === 'self').length >= 2, '&mut self uses underlined ' + o.mutable); const g = __cr.geometry(); const hs = [...document.querySelectorAll('.cm-line')].map(e => e.getBoundingClientRect().height); __t.ok(hs.every(h => Math.abs(h - g.lineHeight) < 0.01), 'line heights ' + hs); const sl = [...document.querySelectorAll('.cm-sem-mutable')].filter(e => e.textContent === 'self').map(e => e.closest('.cm-line').getBoundingClientRect().height); return { types: t, lines: v.slice(-4), mutable: o.mutable, selfLineHeights: sl, lineHeights: [...new Set(hs)] }",
+  "save": "severalTypes"
+ },
+ {
+  "label": "symbol path: scroll into bump",
+  "eval": "__cr.scrollTo(60); return true"
+ },
+ {
+  "label": "path shows impl and method",
+  "wait": "__cr.overlays().crumbs.join(' › ') === 'impl Counter › bump'",
+  "timeout": 5000
+ },
+ {
+  "label": "status path",
+  "eval": "return { statusPath: __cr.overlays().statusPath, reading: __cr.overlays().readLine, sticky: __cr.overlays().sticky.map(s => s.line) }",
+  "save": "symbolPath"
+ },
+ {
+  "snapshot": "e2e-1c-4-path.png"
+ },
+ {
+  "label": "click 'impl Counter' in the path",
+  "eval": "document.querySelectorAll('.crumb')[0].click(); return true"
+ },
+ {
+  "label": "jumped to the impl",
+  "wait": "__cr.lsp().caret && __cr.lsp().caret.line === 21",
+  "timeout": 3000,
+  "save": "msCrumbJump"
+ },
+ {
+  "label": "back to the top; a call is added to a file never opened",
+  "eval": "__cr.scrollTo(1); await __t.sleep(300); return __cr.overlays().uses.find(u => u.line === 6).text"
+ },
+ {
+  "label": "add a call",
+  "sh": "printf 'pub fn spare2() -> u32 {\\n    crate::helper()\\n}\\n' >> \"$E2E_REPO/src/spare.rs\""
+ },
+ {
+  "label": "the count follows without touching the screen",
+  "wait": "(__cr.overlays().uses.find(u => u.line === 6) || {}).text === '사용처 4'",
+  "timeout": 20000,
+  "save": "msCountFollowsDisk"
+ },
+ {
+  "label": "Python: open pkg/model.py",
+  "eval": "await __cr.open('pkg/model.py'); return true"
+ },
+ {
+  "label": "ty: self, cls and a type drawn",
+  "wait": "__cr.overlays().self.length >= 4 && __cr.overlays().types.includes('int') && __cr.overlays().uses.length > 0",
+  "timeout": 60000,
+  "save": "msPython"
+ },
+ {
+  "label": "Python drawn; the count of Box equals its list",
+  "eval": "const o = __cr.overlays(); const u = o.uses.find(x => x.line === 1); __t.ok(u, 'Box count ' + JSON.stringify(o.uses)); __t.down(document.querySelectorAll('.cm-inlay-uses')[o.uses.indexOf(u)]); for (let k = 0; k < 200; k++) { await __t.sleep(25); const p = __cr.lsp().panel; if (p && p.state === 'final') break; } const p = __cr.lsp().panel; __t.ok(u.text === '사용처 ' + p.n, 'python count vs list'); const rows = __t.rows(); __t.ok(!rows.includes('pkg/use.py:1'), 'python import row'); return { uses: o.uses, types: o.types, self: o.self, mutable: o.mutable, list: p, rows }",
+  "save": "python"
+ },
+ {
+  "snapshot": "e2e-1c-5-python.png"
+ },
+ {
+  "label": "questions sent",
+  "eval": "return { overlays: __cr.overlays().asked, calls: window.__calls }",
+  "save": "questions"
+ },
+ {
+  "label": "language servers running (for the leftover check)",
+  "sh": "ps -axo ppid=,pid=,comm= | awk -v p=$E2E_HPID '$1==p' > \"$E2E_OUT/servers-running.txt\""
+ }
+]

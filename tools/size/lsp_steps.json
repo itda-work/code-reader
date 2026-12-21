@@ -42,6 +42,26 @@
   "save": "uses"
  },
  {
+  "label": "500 declarations: open, counts drawn on the first screen",
+  "eval": "document.querySelector('[data-testid=location-list] header .icon').click(); const s0 = await (await fetch('/api/CountStats', { method: 'POST', body: '[]' })).json(); window.__s0 = s0.value; const t = performance.now(); await __cr.open('src/many.rs'); while (!__cr.overlays().uses.length) await new Promise(r => setTimeout(r, 5)); return { msToFirstCounts: performance.now() - t, drawn: __cr.overlays().uses.length }",
+  "save": "manyFirst"
+ },
+ {
+  "label": "scroll to the end, 5 lines every frame, recording main-thread gaps",
+  "eval": "const raf = () => new Promise(r => requestAnimationFrame(r)); let last = performance.now(), maxGap = 0; const gaps = []; const iv = setInterval(() => { const n = performance.now(); gaps.push(n - last); maxGap = Math.max(maxGap, n - last); last = n; }, 5); const t0 = performance.now(); const lines = __cr.state().docLines; for (let l = 1; l <= lines; l += 5) { __cr.scrollTo(l); await raf(); } const scrollMs = performance.now() - t0; await new Promise(r => setTimeout(r, 1500)); clearInterval(iv); gaps.sort((a, b) => a - b); const o = __cr.overlays(); const s1 = (await (await fetch('/api/CountStats', { method: 'POST', body: '[]' })).json()).value; return { scrollMs, frames: Math.ceil(lines / 5), maxGapMs: maxGap, p99GapMs: gaps[Math.floor(gaps.length * 0.99)], lastScreen: o.uses.map(u => u.text), screenAsked: o.asked, serverCountQuestions: s1.asked - __s0.asked, fromCoreMemory: s1.fromMemory - __s0.fromMemory, line: __cr.state().line }",
+  "save": "manyScroll"
+ },
+ {
+  "label": "page through the whole file, pausing 200 ms a screen (every screen is asked)",
+  "eval": "const sleep = (ms) => new Promise(r => setTimeout(r, ms)); let last = performance.now(), maxGap = 0; const iv = setInterval(() => { const n = performance.now(); maxGap = Math.max(maxGap, n - last); last = n; }, 5); const a0 = { ...__cr.overlays().asked }; const s0 = (await (await fetch('/api/CountStats', { method: 'POST', body: '[]' })).json()).value; const lines = __cr.state().docLines; let pages = 0, drawnEach = []; for (let l = 1; l <= lines; l += 30) { __cr.scrollTo(l); pages++; await sleep(200); drawnEach.push(__cr.overlays().uses.length); } clearInterval(iv); const a1 = __cr.overlays().asked; const s1 = (await (await fetch('/api/CountStats', { method: 'POST', body: '[]' })).json()).value; return { pages, maxGapMs: maxGap, screenQuestions: a1.counts - a0.counts, placesAsked: a1.countPlaces - a0.countPlaces, serverCountQuestions: s1.asked - s0.asked, fromCoreMemory: s1.fromMemory - s0.fromMemory, pagesWithoutCounts: drawnEach.filter(n => n === 0).length }",
+  "save": "manyPages"
+ },
+ {
+  "label": "scroll back to the top: answered from memory",
+  "eval": "const before = { ...__cr.overlays().asked }; const s0 = (await (await fetch('/api/CountStats', { method: 'POST', body: '[]' })).json()).value; __cr.scrollTo(1); await new Promise(r => setTimeout(r, 500)); const s1 = (await (await fetch('/api/CountStats', { method: 'POST', body: '[]' })).json()).value; return { screenAskedMore: __cr.overlays().asked.countPlaces - before.countPlaces, serverAskedMore: s1.asked - s0.asked, drawn: __cr.overlays().uses.length }",
+  "save": "manyBack"
+ },
+ {
   "label": "memory sample",
   "sh": "ps -axo ppid=,pid=,rss=,comm= | awk -v p=$E2E_HPID '$1==p' > $E2E_OUT/servers-ready.txt"
  }

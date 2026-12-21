@@ -16,7 +16,10 @@
   import TrustBand from "./components/TrustBand.svelte";
   import ContextMenu from "./components/ContextMenu.svelte";
   import TitleBar from "./components/TitleBar.svelte";
+  import SearchPanel from "./components/SearchPanel.svelte";
   import { scrollToLine } from "./lib/cm/editor";
+  import { declsIn, OverlayController, stillThere, symbolPath, type Shown } from "./lib/inlays";
+  import type { Inlays, SearchOptions } from "./lib/bridge/types";
 
   const backend = pickBackend();
   const history = new History();
@@ -83,8 +86,90 @@
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let langDetail = $state(false);
 
+  // line-end hints, semantic marks, and the symbol path after the file path
+  let inlays = $state<Inlays>({ useCounts: true, inferredTypes: true });
+  let fileOutline = $state<SymbolAnswer | null>(null);
+  let readLine = $state(1);
+  let lastShown: Shown = { counts: new Map(), hints: [], marks: [] };
+  const overlays = new OverlayController(backend, (s) => {
+    lastShown = s;
+    code?.paint(s, { counts: inlays.useCounts, types: inlays.inferredTypes });
+  });
+
+  // text search (⇧⌘F)
+  let searchOpen = $state(false);
+  let searchInit = $state<SearchOptions>({ query: "", caseSensitive: false, word: false, regexp: false });
+  let searchRef = $state<SearchPanel>();
+
   const fileLang = $derived<Lang>(file?.kind === "text" ? langOf(file.path) : "");
   const curLang = $derived(fileLang ? langs[fileLang] : undefined);
+  const crumbs = $derived(fileOutline?.state === "final" ? symbolPath(fileOutline.symbols, readLine) : []);
+
+  const settledState = (s?: LangStatus) => s?.state === "ready" || s?.state === "unknown";
+
+  /** Lines first..last are on screen: ask what is missing for them. */
+  function onViewport(first: number, last: number) {
+    readLine = code.readingLine();
+    if (!fileLang || !file || trustInfo?.trusted === false || !settledState(curLang)) return;
+    const syms = fileOutline?.state === "final" ? fileOutline.symbols : null;
+    overlays.visible(first, last, syms ? declsIn(syms, first, last) : [], {
+      counts: inlays.useCounts && !!syms, types: inlays.inferredTypes, marks: true,
+    });
+  }
+
+  function refreshOverlays() {
+    const r = code?.visibleLines();
+    if (r) onViewport(r.first, r.last);
+  }
+
+  let outlineSeq = 0;
+  async function loadFileOutline() {
+    if (!file || !fileLang || trustInfo?.trusted === false) return;
+    const path = file.path;
+    const my = ++outlineSeq;
+    const a = await backend.outline(path).catch(() => null);
+    if (my !== outlineSeq || file?.path !== path) return;
+    fileOutline = a;
+    refreshOverlays();
+  }
+
+  async function toggleInlay(k: keyof Inlays) {
+    inlays = { ...inlays, [k]: !inlays[k] };
+    code?.paint(lastShown, { counts: inlays.useCounts, types: inlays.inferredTypes });
+    refreshOverlays();
+    try {
+      inlays = await backend.setInlays(inlays);
+    } catch (e) {
+      say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`);
+    }
+  }
+
+  function openSearch() {
+    if (!repo) return;
+    const v = code?.editor();
+    const sel = v ? v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to) : "";
+    if (sel && !sel.includes("\n")) searchInit = { ...searchInit, query: sel };
+    panel = null;
+    if (searchOpen) searchRef?.focusField();
+    searchOpen = true;
+  }
+
+  function closeSearch(last: SearchOptions) {
+    searchInit = last;
+    searchOpen = false;
+    code.focus();
+  }
+
+  /** Open a search result; a line that no longer reads the same is marked and searched again. */
+  async function openFound(loc: Location) {
+    if (!loc.path) return;
+    const now = await backend.readFile(loc.path).catch(() => null);
+    await jumpTo(loc, false);
+    if (now?.kind !== "text" || !stillThere(loc, now.content)) {
+      searchRef?.markStale(loc);
+      say("이 결과는 낡았습니다. 그 줄이 찾은 뒤에 바뀌어 다시 찾습니다.");
+    }
+  }
   const showTrustBand = $derived(!!repo && !!trustInfo && !trustInfo.trusted && !trustDismissed && !!fileLang);
 
   function say(msg: string) {
@@ -125,6 +210,13 @@
     }
     langs = { ...langs, [st.lang]: st };
     const settled = st.state === "ready" || st.state === "unknown";
+    if (st.lang === fileLang) {
+      // The core forgot its counts with this change; so does the screen. A
+      // server that is not ready any more takes its counts off at once.
+      overlays.forget(settled);
+      if (settled && fileOutline?.state !== "final") loadFileOutline();
+      else refreshOverlays();
+    }
     // the answer on screen is asked again once the server is settled
     if (panel && panel.kind !== "definition" && !panel.stale && panel.lang === st.lang && settled && panel.answer) askPanel(false);
     if (picker === "symbols" && settled) pickerRef?.refresh();
@@ -243,11 +335,17 @@
       }
     }
     if (picker === "outline" && file && paths.has(file.path)) loadOutline();
+    if (fileLang && langsNow.has(fileLang)) {
+      overlays.forget(true);
+      if (file && paths.has(file.path)) loadFileOutline();
+      else refreshOverlays();
+    }
   }
 
   async function showList(kind: "references" | "implementation", at?: Spot) {
     const h = here(at);
     if (!h) return;
+    searchOpen = false;
     panel = {
       kind, title: kind === "references" ? "사용처" : "구현", what: kind === "references" ? "사용처" : "구현",
       subject: wordAt(h.at), path: h.path, at: h.at, lang: langOf(h.path), answer: null, stale: false,
@@ -326,6 +424,9 @@
       prepared = [];
       panel = null;
       picker = null;
+      searchOpen = false;
+      overlays.setFile("");
+      fileOutline = null;
       trustDismissed = false;
       langs = {};
       setTitle();
@@ -383,9 +484,16 @@
     fileError = "";
     if (record) history.visit({ path, line }, fromLine);
     syncNav();
+    const newFile = file?.path !== f.path;
     file = f;
+    if (newFile) {
+      overlays.setFile(f.kind === "text" ? path : "");
+      fileOutline = null;
+      readLine = line;
+    }
     if (f.kind === "text") code.show(f, line);
     else code.clear();
+    if (newFile) loadFileOutline();
     backend.watchFile(path, f.hash).catch(() => {});
     setTitle();
     tree?.reveal(path);
@@ -410,10 +518,14 @@
     const wasText = file.kind === "text";
     file = f;
     reloadedAt = Date.now();
+    // the hints were for the old text; the server hears of the change through
+    // lsp:changed, and the outline is asked again
+    overlays.forget(true);
     if (f.kind === "text") {
       if (wasText) code.reload(f);
       else code.show(f, history.current?.line ?? 1);
     } else code.clear();
+    loadFileOutline();
   }
 
   function onkey(e: KeyboardEvent) {
@@ -428,6 +540,8 @@
       if (!overlay) openSymbols();
     } else if (e.metaKey && !e.altKey && e.key === "F12") {
       if (!overlay) openOutline();
+    } else if (e.metaKey && e.shiftKey && !e.altKey && (e.code === "KeyF" || e.key.toLowerCase() === "f")) {
+      if (!overlay) openSearch();
     } else if (e.metaKey && e.shiftKey && !e.altKey && (e.code === "KeyO" || e.key.toLowerCase() === "o")) {
       if (repo && !overlay) quick = true;
     } else if (e.metaKey && !e.altKey && !e.shiftKey && (e.code === "KeyB" || e.key.toLowerCase() === "b")) {
@@ -499,6 +613,7 @@
       font = await loadCodeFont(typo.font);
       applyVars(root, profileVars(typo.profile, typo.font, font.faceLoaded));
       recent = await backend.recentRepos();
+      inlays = await backend.inlays().catch(() => inlays);
       if (info.initialRepo) await openRepo(info.initialRepo);
       else {
         const cur = await backend.currentRepo();
@@ -560,6 +675,46 @@
             return v.state.sliceDoc(s.from, s.to);
           })(),
         }),
+        overlays: () => {
+          const v = code.editor();
+          const texts = (sel: string) => [...(v?.dom.querySelectorAll(sel) ?? [])].map((e) => e.textContent ?? "");
+          return {
+            inlays: { ...inlays },
+            counts: [...lastShown.counts.entries()],
+            hints: lastShown.hints.length,
+            marks: lastShown.marks.length,
+            asked: { ...overlays.asked },
+            outline: fileOutline?.state ?? null,
+            readLine,
+            crumbs: crumbs.map((c) => c.name),
+            statusPath: document.querySelector("[data-testid=status-path]")?.textContent ?? null,
+            // what is drawn
+            uses: [...(v?.dom.querySelectorAll<HTMLElement>(".cm-inlay-uses") ?? [])].map((e) => ({ line: Number(e.dataset.line), text: e.textContent })),
+            types: texts(".cm-inlay-type"),
+            mutable: texts(".cm-sem-mutable"),
+            self: texts(".cm-sem-self"),
+            sticky: [...(v?.dom.querySelectorAll<HTMLElement>(".cm-sticky-row") ?? [])].map((e) => ({ line: Number(e.dataset.line), text: e.querySelector(".cm-sticky-code")?.textContent ?? "" })),
+          };
+        },
+        search: () => (searchOpen ? searchRef?.probe() ?? null : null),
+        /** Coordinates of a drawn element, for real clicks. */
+        coordsOfSel: (sel: string, n = 0) => {
+          const e = document.querySelectorAll(sel)[n] as HTMLElement | undefined;
+          if (!e) return null;
+          const r = e.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+        },
+        /** Screen top of the line holding the n-th occurrence of text. */
+        lineTop: (text: string, n = 0) => {
+          const v = code.editor();
+          if (!v) return null;
+          const doc = v.state.doc.toString();
+          let at = -1;
+          for (let i = 0; i <= n; i++) at = doc.indexOf(text, at + 1);
+          if (at < 0) return null;
+          const c = v.coordsAtPos(at);
+          return c ? { top: c.top, bottom: c.bottom, left: c.left } : null;
+        },
         /** Put the selection on the n-th occurrence of text in the shown file (as a click would). */
         place: (text: string, n = 0) => {
           const v = code.editor();
@@ -628,7 +783,7 @@
   {/if}
 
   <main class="main">
-    <div class={["code", { hidden: !file || file.kind !== "text", "with-panel": !!panel }]}>
+    <div class={["code", { hidden: !file || file.kind !== "text", "with-panel": !!panel || searchOpen }]}>
       {#if showTrustBand && trustInfo}
         <TrustBand info={trustInfo} ontrust={() => setTrust(true)} ondismiss={() => (trustDismissed = true)} />
       {/if}
@@ -637,6 +792,7 @@
       {/if}
       <div class="editor">
         <CodeView bind:this={code} onlanguage={(n) => (langName = n)}
+          onviewport={onViewport} onuses={(at) => showList("references", at)}
           onnavclick={(at) => goDefinition(at, true)}
           oncontext={(at, x, y) => (menu = { x, y, at })} />
       </div>
@@ -645,6 +801,10 @@
       <div class="bottom">
         <LocationList bind:this={list} title={panel.title} what={panel.what} subject={panel.subject} answer={panel.answer} stale={panel.stale}
           showLimit={panel.kind !== "definition"} onopen={async (l) => { await jumpTo(l, false); list?.focus(); }} onclose={closePanel} />
+      </div>
+    {:else if searchOpen && repo}
+      <div class="bottom">
+        <SearchPanel bind:this={searchRef} {backend} initial={searchInit} onopen={openFound} onclose={closeSearch} />
       </div>
     {/if}
 
@@ -676,7 +836,7 @@
             <span><kbd>⌥⌘O</kbd> 심볼 빠른 열기</span>
             <span><kbd>⌘1</kbd> 파일 트리 (트리에서 다시 누르면 접기)</span>
             <span><kbd>⌘[</kbd> <kbd>⌘]</kbd> 뒤로·앞으로</span>
-            <span><kbd>⌘F</kbd> 파일 안 찾기</span>
+            <span><kbd>⌘F</kbd> 파일 안 찾기 · <kbd>⇧⌘F</kbd> 폴더 본문 검색</span>
             <span><kbd>⌘B</kbd> 또는 <kbd>⌘</kbd>클릭 정의로 · <kbd>⌥⌘B</kbd> 구현 · <kbd>⌥F7</kbd> 사용처 · <kbd>⌘F12</kbd> 개요</span>
           </p>
         {/if}
@@ -698,7 +858,8 @@
       <button class="icon" disabled={!canForward} title="앞으로 (⌘])" onclick={goForward}>→</button>
     </span>
     {#if file}
-      <span class="path">{file.path}</span>
+      <span class="path" data-testid="status-path">{file.path}{#each crumbs as c}<span class="sep">{" › "}</span><button class="crumb" title="{c.name}의 선언으로"
+            onclick={() => jumpTo({ ...c.location, end: c.location.start })}>{c.name}</button>{/each}</span>
       {#if file.kind === "text"}
         <span>{langName || "일반 글"}</span>
         {#if file.lineEnding === "crlf" || file.lineEnding === "mixed"}<span>{file.lineEnding.toUpperCase()}</span>{/if}
@@ -706,6 +867,14 @@
       {/if}
     {/if}
     <span class="grow"></span>
+    {#if fileLang}
+      <span class="switches">
+        <button class={["icon", "switch", { off: !inlays.useCounts }]} aria-pressed={inlays.useCounts} data-testid="toggle-counts"
+          title="선언 줄 끝의 사용처 수 보이기/감추기" onclick={() => toggleInlay("useCounts")}>사용처 수</button>
+        <button class={["icon", "switch", { off: !inlays.inferredTypes }]} aria-pressed={inlays.inferredTypes} data-testid="toggle-types"
+          title="타입을 적지 않은 변수의 추론된 타입 보이기/감추기" onclick={() => toggleInlay("inferredTypes")}>추론 타입</button>
+      </span>
+    {/if}
     {#if repo && (fileLang || trustInfo?.trusted)}
       <button class={["icon", "lang", curLang?.state, { warn: !!curLang?.message }]} data-testid="lang-status"
         title="언어 서버 상태" onclick={() => (langDetail = !langDetail)}>
@@ -971,6 +1140,32 @@
     color: var(--fg);
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .sep {
+    color: var(--dim);
+  }
+  .crumb {
+    padding: 0;
+    font: inherit;
+    color: var(--muted);
+    background: none;
+    border: none;
+  }
+  .crumb:hover {
+    color: var(--fg);
+    text-decoration: underline;
+  }
+  .switches {
+    display: flex;
+    gap: 2px;
+  }
+  .switch {
+    color: var(--fg);
+  }
+  .switch.off {
+    color: var(--dim);
+    text-decoration: line-through;
   }
   .grow {
     flex: 1;

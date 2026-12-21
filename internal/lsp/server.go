@@ -539,6 +539,16 @@ var clientCapabilities = map[string]any{
 		"implementation":  map[string]any{"linkSupport": true},
 		"references":      map[string]any{},
 		"documentSymbol":  map[string]any{"hierarchicalDocumentSymbolSupport": true},
+		"inlayHint":       map[string]any{"dynamicRegistration": false},
+		"semanticTokens": map[string]any{
+			"dynamicRegistration":     false,
+			"requests":                map[string]any{"full": true, "range": false},
+			"tokenTypes":              []string{},
+			"tokenModifiers":          []string{},
+			"formats":                 []string{"relative"},
+			"multilineTokenSupport":   false,
+			"overlappingTokenSupport": false,
+		},
 	},
 	"experimental": map[string]any{"serverStatusNotification": true},
 }

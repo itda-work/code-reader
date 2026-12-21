@@ -36,5 +36,8 @@ print(f"open->tree {s['open']['ms']:.0f} ms (max main-thread gap {s['open']['max
 print(f"confirm step (Go, inside open->tree): {s['open'].get('confirmMs')} ms for {s['open'].get('candidates')} git names")
 print(f"quick open per key: max {max(x['ms'] for x in q):.1f} ms, median {sorted(x['ms'] for x in q)[len(q)//2]:.1f} ms; rank only max {max(x['rankMs'] for x in q):.1f} ms")
 print(f"10k-line file {s['big']['ms']:.0f} ms")
+for r in s["search"]["runs"]:
+    print(f"search {r['q']!r}: first row {r['screenFirstMs']} ms, done {r['screenDoneMs']:.0f} ms on screen; core first {r['coreFirstMs']:.0f} ms, total {r['coreTotalMs']:.0f} ms; {r['matches']} matches{' (more)' if r['more'] else ''}, {r['searched']}/{r['files']} files read")
+print(f"search: max main-thread gap {s['search']['maxGapMs']:.0f} ms")
 PY
 echo "size -> $OUT/result.json"

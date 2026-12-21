@@ -9,6 +9,8 @@
     clearTarget, language, lineCol, makeState, makeView, offsetOf, openFind, replaceDoc, reveal, scrollToLine, topLine,
   } from "../lib/cm/editor";
   import type { Spot } from "../lib/nav";
+  import type { Shown } from "../lib/inlays";
+  import { lineEnds, setLineEnds, setMarks } from "../lib/cm/overlays";
 
   interface Props {
     onlanguage?: (name: string) => void;
@@ -16,8 +18,22 @@
     onnavclick?: (at: Spot) => void;
     /** Right-click on the code. */
     oncontext?: (at: Spot, x: number, y: number) => void;
+    /** Lines first..last are on screen (after scrolling settles, a new file, new text). */
+    onviewport?: (first: number, last: number) => void;
+    /** A use count at the end of a line was clicked: the declaration's name is at `at`. */
+    onuses?: (at: Spot) => void;
   }
-  let { onlanguage, onnavclick, oncontext }: Props = $props();
+  let { onlanguage, onnavclick, oncontext, onviewport, onuses }: Props = $props();
+
+  let viewTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Tell the parent what is on screen, once scrolling pauses. */
+  function viewportLater(ms = 80) {
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(() => {
+      const r = visibleLines();
+      if (r) onviewport?.(r.first, r.last);
+    }, ms);
+  }
 
   let host: HTMLDivElement;
   let view: EditorView | null = null;
@@ -33,7 +49,15 @@
   onMount(() => {
     view = makeView(host);
     const dom = view.contentDOM;
+    view.scrollDOM.addEventListener("scroll", () => viewportLater(), { passive: true });
+    new ResizeObserver(() => viewportLater()).observe(view.scrollDOM);
     dom.addEventListener("mousedown", (e) => {
+      const uses = (e.target as HTMLElement).closest<HTMLElement>(".cm-inlay-uses");
+      if (uses && e.button === 0) {
+        e.preventDefault();
+        onuses?.({ line: Number(uses.dataset.line), col: Number(uses.dataset.col) });
+        return;
+      }
       if (e.button !== 0 || !e.metaKey) return;
       const at = spotAt(e.clientX, e.clientY);
       if (!at) return;
@@ -54,7 +78,10 @@
     window.addEventListener("keyup", hover);
     dom.addEventListener("mousemove", hover);
   });
-  onDestroy(() => view?.destroy());
+  onDestroy(() => {
+    clearTimeout(viewTimer);
+    view?.destroy();
+  });
 
   /** Show a text file and put `line` at the top. */
   export function show(file: FileData, line = 1) {
@@ -72,12 +99,42 @@
         if (pick.support) view.dispatch({ effects: language.reconfigure(pick.support) });
       });
     }
+    viewportLater(0);
   }
 
   /** Same file, new content from disk: keep the reading line. */
   export function reload(file: FileData) {
     if (!view || file.path !== shownPath) return show(file);
     replaceDoc(view, file.content);
+    viewportLater(0);
+  }
+
+  /** First and last line on screen (1-based). */
+  export function visibleLines(): { first: number; last: number } | null {
+    if (!view || !shownPath) return null;
+    const s = view.scrollDOM.getBoundingClientRect();
+    const top = s.top - view.documentTop;
+    const doc = view.state.doc;
+    const first = doc.lineAt(view.lineBlockAtHeight(Math.max(0, top)).from).number;
+    const last = doc.lineAt(view.lineBlockAtHeight(Math.max(0, top + s.height - 1)).from).number;
+    return { first, last };
+  }
+
+  /** The line one is reading: the first one below the sticky scope rows. */
+  export function readingLine(): number {
+    if (!view) return 1;
+    const rows = view.dom.querySelectorAll(".cm-sticky-row").length;
+    const n = topLine(view) + rows;
+    return Math.min(n, view.state.doc.lines);
+  }
+
+  /** Draw counts, inferred types and marks (each list replaces the one before). */
+  export function paint(shown: Shown, on: { counts: boolean; types: boolean }) {
+    if (!view) return;
+    const doc = view.state.doc;
+    const ends = lineEnds(on.counts ? shown.counts : new Map(), on.types ? shown.hints : [],
+      (n) => (n >= 1 && n <= doc.lines ? doc.line(n).text : ""));
+    view.dispatch({ effects: [setLineEnds.of(ends), setMarks.of(shown.marks)] });
   }
 
   export function clear() {

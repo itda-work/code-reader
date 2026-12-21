@@ -50,6 +50,9 @@ type Manager struct {
 	missing map[Lang]Status
 	tree    *watch.Tree
 	closed  bool
+
+	counts counts // remembered use counts (counts.go)
+	marks  marks  // remembered semantic marks (overlay.go)
 }
 
 // NewManager makes a manager. Nothing is started.
@@ -78,6 +81,15 @@ func (m *Manager) SetTrust(on bool) error {
 }
 
 func (m *Manager) emit(st Status) {
+	// What was remembered about a language is forgotten when its server's
+	// state changes (and for every language when trust changes).
+	if st.Lang != "" {
+		m.forget(st.Lang)
+	} else {
+		for _, l := range Langs {
+			m.forget(l)
+		}
+	}
 	if m.o.OnStatus != nil {
 		m.o.OnStatus(st)
 	}
@@ -212,6 +224,9 @@ func (m *Manager) changed(changes []watch.Change) {
 		}
 		if len(mine) > 0 {
 			s.FilesChanged(mine)
+			// after the server was told, before the screen is: a count asked
+			// from now on is asked anew
+			m.forget(l)
 			if m.o.OnChanged != nil {
 				paths := make([]string, len(mine))
 				for i, c := range mine {
@@ -221,6 +236,13 @@ func (m *Manager) changed(changes []watch.Change) {
 			}
 		}
 	}
+}
+
+// forget drops what is remembered about language l (use counts, semantic
+// marks).
+func (m *Manager) forget(l Lang) {
+	m.counts.bump(l)
+	m.marks.bump(l)
 }
 
 // Changed says which files of a language changed on disk and were passed to

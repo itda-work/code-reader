@@ -2,9 +2,10 @@
   // Uses, implementations, or definition choices: a list under the code that
   // keeps the code in view. Grouped by file with the line shown; keyboard only
   // works too (↑↓, Enter, Esc).
-  import { onMount, tick, untrack } from "svelte";
+  import { onMount, tick, untrack, type Snippet } from "svelte";
   import type { Answer, Location } from "../lib/bridge/types";
   import { answerNote, flatOrder, groupByFile, limitNote } from "../lib/nav";
+  import { previewParts } from "../lib/inlays";
 
   interface Props {
     title: string;
@@ -16,8 +17,24 @@
     showLimit: boolean;
     onopen: (loc: Location) => void;
     onclose: () => void;
+    /** a row under the header (the text search puts its field there) */
+    head?: Snippet;
+    /** replaces the answer's own note */
+    note?: string;
+    /** rows ("path:line:col") whose line no longer reads the same */
+    staleKeys?: Set<string>;
+    /** emphasise the found part of each preview */
+    mark?: boolean;
+    focusOnMount?: boolean;
   }
-  let { title, what, subject, answer, stale = false, showLimit, onopen, onclose }: Props = $props();
+  let {
+    title, what, subject, answer, stale = false, showLimit, onopen, onclose, head, note, staleKeys, mark = false, focusOnMount = true,
+  }: Props = $props();
+
+  /** The preview cut at the found range, when the range is on one line. */
+  function parts(loc: Location): [string, string, string] | null {
+    return mark ? previewParts(loc) : null;
+  }
 
   let sel = $state(0);
   let box: HTMLDivElement;
@@ -39,7 +56,9 @@
     selKey = keyOf(order[sel]);
   });
 
-  onMount(() => box.focus());
+  onMount(() => {
+    if (focusOnMount) box.focus();
+  });
 
   export function focus() {
     box?.focus();
@@ -79,11 +98,12 @@
     <b>{title}</b>
     <span class="subject">{subject}</span>
     <span class={["note", answer?.state]} data-testid="location-note">
-      {#if !answer}<span class="spin"></span> 묻는 중…{:else if answer.state === "counting"}<span class="spin"></span> {answerNote(answer, what)}{:else}{answerNote(answer, what)}{/if}
+      {#if !answer}<span class="spin"></span> 묻는 중…{:else if answer.state === "counting"}<span class="spin"></span> {note ?? answerNote(answer, what)}{:else}{note ?? answerNote(answer, what)}{/if}
     </span>
     <span class="grow"></span>
     <button class="icon" title="닫기 (esc)" onclick={onclose}>닫기</button>
   </header>
+  {#if head}{@render head()}{/if}
   {#if stale}
     <div class="stale" data-testid="location-stale">낡음: 물은 자리의 낱말이 바뀌어 다시 묻지 않았습니다. 그 자리에서 다시 물으세요.</div>
   {/if}
@@ -103,7 +123,13 @@
           data-path={loc.path ?? ""} data-line={loc.start.line}
           onmousedown={() => (sel = indexOf(loc))} onclick={() => open(indexOf(loc))}>
           <span class="ln">{loc.start.line}</span>
-          <span class="pv">{loc.preview ?? (loc.path ? "" : loc.outside)}</span>
+          {#if parts(loc)}
+            {@const p = parts(loc)!}
+            <span class="pv">{p[0]}<b class="hit">{p[1]}</b>{p[2]}</span>
+          {:else}
+            <span class="pv">{loc.preview ?? (loc.path ? "" : loc.outside)}</span>
+          {/if}
+          {#if staleKeys?.has(keyOf(loc))}<span class="old" data-testid="row-stale">낡음</span>{/if}
         </div>
       {/each}
     {/each}
@@ -203,6 +229,16 @@
   .pv {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .hit {
+    color: var(--fg);
+    background: #4b4f2a;
+    font-weight: normal;
+    border-radius: 2px;
+  }
+  .old {
+    color: var(--warn);
+    flex: none;
   }
   .icon {
     padding: 0 6px;

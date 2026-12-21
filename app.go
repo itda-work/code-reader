@@ -8,6 +8,8 @@ import (
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/repo"
+	"github.com/itda-work/code-reader/internal/search"
+	"github.com/itda-work/code-reader/internal/settings"
 )
 
 // App is the binding type: the methods the screen can call. Each one hands
@@ -89,6 +91,31 @@ func (a *App) Outline(path string) (lsp.SymbolAnswer, error) { return a.core.Out
 
 // Symbols searches symbols in the open folder.
 func (a *App) Symbols(query string) (lsp.SymbolAnswer, error) { return a.core.Symbols(query) }
+
+// UseCounts counts the uses of the declarations at the given places of path.
+func (a *App) UseCounts(path string, at []lsp.Position) (lsp.CountAnswer, error) {
+	return a.core.UseCounts(path, at)
+}
+
+// InlayTypes returns the inferred types of variables on lines from..to of path.
+func (a *App) InlayTypes(path string, from, to int) (lsp.HintAnswer, error) {
+	return a.core.InlayTypes(path, from, to)
+}
+
+// Semantic returns the semantic marks of path.
+func (a *App) Semantic(path string) (lsp.MarkAnswer, error) { return a.core.Semantic(path) }
+
+// Inlays returns which inlays are drawn.
+func (a *App) Inlays() settings.Inlays { return a.core.Inlays() }
+
+// SetInlays remembers which inlays are drawn.
+func (a *App) SetInlays(in settings.Inlays) (settings.Inlays, error) { return a.core.SetInlays(in) }
+
+// Search starts a text search; results come as search:results and search:done events.
+func (a *App) Search(o search.Options) (int, error) { return a.core.Search(o) }
+
+// CancelSearch stops the running text search.
+func (a *App) CancelSearch() { a.core.CancelSearch() }
 
 // SetTitle sets the window title.
 func (a *App) SetTitle(title string) { runtime.WindowSetTitle(a.ctx, title) }

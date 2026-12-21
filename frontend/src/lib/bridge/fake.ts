@@ -63,6 +63,15 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true): 
     symbols: async () => ({ state: "unavailable", reason: "no language server", server: noServer, symbols: [] }),
     onLangStatus() { return () => {}; },
     onLangChanged() { return () => {}; },
+    useCounts: async (_p, at) => ({ server: noServer, asked: 0, counts: at.map((p) => ({ ...p, state: "unavailable" as const, count: 0 })) }),
+    inlayTypes: async () => ({ state: "unavailable", server: noServer, hints: [] }),
+    semantic: async () => ({ state: "unavailable", server: noServer, marks: [] }),
+    inlays: async () => ({ useCounts: true, inferredTypes: true }),
+    setInlays: async (v) => v,
+    search: async () => 0,
+    cancelSearch: async () => {},
+    onSearchResults() { return () => {}; },
+    onSearchDone() { return () => {}; },
     change(p, content) {
       if (content === null) map.delete(p); else map.set(p, content);
       listeners.forEach((cb) => cb(p));

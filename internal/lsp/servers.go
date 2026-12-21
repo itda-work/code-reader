@@ -91,16 +91,50 @@ func RustAnalyzerConfig(cacheDir string) map[string]any {
 			"extraArgs":         offline, // build scripts and proc macros: the same
 			"autoreload":        true,
 		},
-		"procMacro":     map[string]any{"enable": true, "attributes": map[string]any{"enable": true}},
-		"checkOnSave":   false, // no cargo check on save: a reader needs no diagnostics
-		"check":         map[string]any{"extraArgs": offline},
-		"files":         map[string]any{"watcher": "client"}, // the app tells about changes (watch.Tree)
-		"cachePriming":  map[string]any{"enable": true},
-		"diagnostics":   map[string]any{"enable": false},
-		"lens":          map[string]any{"enable": false},
-		"inlayHints":    map[string]any{"typeHints": map[string]any{"enable": false}},
+		"procMacro":    map[string]any{"enable": true, "attributes": map[string]any{"enable": true}},
+		"checkOnSave":  false, // no cargo check on save: a reader needs no diagnostics
+		"check":        map[string]any{"extraArgs": offline},
+		"files":        map[string]any{"watcher": "client"}, // the app tells about changes (watch.Tree)
+		"cachePriming": map[string]any{"enable": true},
+		"diagnostics":  map[string]any{"enable": false},
+		"lens":         map[string]any{"enable": false},
+		// Uses leave out import lines (use ...), as ty does: the count on a
+		// declaration and its uses list must mean the same in both languages.
+		"references":    map[string]any{"excludeImports": true},
+		"inlayHints":    rustInlayHints(),
 		"workspace":     map[string]any{"symbol": map[string]any{"search": map[string]any{"kind": "all_symbols", "limit": 256}}},
 		"notifications": map[string]any{"cargoTomlNotFound": false},
+	}
+}
+
+// rustInlayHints turns on only the inferred types of variables. Every other
+// hint is off: parameter names, chained calls, closing braces, closure
+// return types and parameters, lifetimes, binding modes, discriminants,
+// adjustments, drops, ranges, reborrows, captures, generic parameters and
+// implied bounds. The core also keeps only hints of kind Type.
+func rustInlayHints() map[string]any {
+	off := map[string]any{"enable": false}
+	never := map[string]any{"enable": "never"}
+	return map[string]any{
+		"typeHints": map[string]any{"enable": true, "hideClosureInitialization": true, "hideClosureParameter": true,
+			"hideNamedConstructor": false},
+		"parameterHints":            map[string]any{"enable": false, "missingArguments": off},
+		"chainingHints":             off,
+		"closingBraceHints":         off,
+		"closureReturnTypeHints":    never,
+		"closureCaptureHints":       off,
+		"lifetimeElisionHints":      never,
+		"bindingModeHints":          off,
+		"discriminantHints":         never,
+		"expressionAdjustmentHints": never,
+		"implicitDrops":             off,
+		"implicitSizedBoundHints":   off,
+		"impliedDynTraitHints":      off,
+		"rangeExclusiveHints":       off,
+		"reborrowHints":             never,
+		"genericParameterHints":     map[string]any{"const": off, "lifetime": off, "type": off},
+		"maxLength":                 40,
+		"renderColons":              true,
 	}
 }
 
@@ -143,7 +177,7 @@ var Builtin = map[Lang][]Spec{
 	}},
 	Python: {
 		{Name: "ty", Lang: Python, Command: "ty", Args: []string{"server"}, Readiness: ReadyOnDemand,
-			Install: "uv tool install ty", Config: noConfig, Env: pythonEnv},
+			Install: "uv tool install ty", Config: TyConfig, Env: pythonEnv},
 		{Name: "basedpyright", Lang: Python, Command: "basedpyright-langserver", Args: []string{"--stdio"}, Readiness: ReadyUnknown,
 			Install: "uv tool install basedpyright", Config: noConfig, Env: pythonEnv},
 		{Name: "pyright", Lang: Python, Command: "pyright-langserver", Args: []string{"--stdio"}, Readiness: ReadyUnknown,
@@ -154,6 +188,13 @@ var Builtin = map[Lang][]Spec{
 }
 
 func noConfig(string) map[string]any { return map[string]any{} }
+
+// TyConfig is everything given to ty: inferred variable types on, argument
+// names off. ty does not count import lines as uses, so nothing is needed
+// for that.
+func TyConfig(string) map[string]any {
+	return map[string]any{"inlayHints": map[string]any{"variableTypes": true, "callArgumentNames": false}}
+}
 
 // specsFor returns the candidate specs for l, given the app's settings. A
 // command set in the settings replaces the candidates; if it names a known

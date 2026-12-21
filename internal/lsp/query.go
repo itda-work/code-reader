@@ -310,10 +310,61 @@ func (m *Manager) Definition(ctx context.Context, rel string, at Position) Answe
 	return m.navigate(ctx, "textDocument/definition", "definitionProvider", rel, at, nil, false)
 }
 
-// References asks where the symbol at rel:at is used (declaration excluded).
+// References asks where the symbol at rel:at is used. The declaration itself
+// and import lines are left out, in every language: rust-analyzer is told so
+// (references.excludeImports), ty does not report imports, and what a server
+// still gives on a line that starts an import is dropped here. The uses list
+// and the count at the end of a declaration line (UseCounts) both come from
+// this function.
 func (m *Manager) References(ctx context.Context, rel string, at Position) Answer {
-	return m.navigate(ctx, "textDocument/references", "referencesProvider", rel, at,
+	a := m.navigate(ctx, "textDocument/references", "referencesProvider", rel, at,
 		map[string]any{"context": map[string]any{"includeDeclaration": false}}, true)
+	kept := a.Items[:0:0]
+	for _, it := range a.Items {
+		if it.Path != "" && isImportLine(LangOf(it.Path), it.Preview) {
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if len(kept) != len(a.Items) {
+		a.Items = kept
+		a.Outside = 0
+		for _, it := range kept {
+			if it.Outside != "" {
+				a.Outside++
+			}
+		}
+	}
+	return a
+}
+
+// isImportLine reports whether line starts an import in language l: Rust
+// `use` (any visibility) and `extern crate`, Python `import` and
+// `from ... import`. Continuation lines of an import that spans lines are
+// not seen here; the servers leave those out themselves.
+func isImportLine(l Lang, line string) bool {
+	s := strings.TrimSpace(line)
+	switch l {
+	case Rust:
+		if strings.HasPrefix(s, "pub") {
+			rest := strings.TrimPrefix(s, "pub")
+			if strings.HasPrefix(rest, "(") {
+				if i := strings.IndexByte(rest, ')'); i >= 0 {
+					rest = rest[i+1:]
+				}
+			}
+			s = strings.TrimSpace(rest)
+		}
+		return strings.HasPrefix(s, "use ") || strings.HasPrefix(s, "extern crate ")
+	case Python:
+		if strings.HasPrefix(s, "import ") {
+			return true
+		}
+		if strings.HasPrefix(s, "from ") {
+			return strings.Contains(s, " import ")
+		}
+	}
+	return false
 }
 
 // Implementation asks where the trait/interface/method at rel:at is implemented.

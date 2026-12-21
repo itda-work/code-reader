@@ -1,7 +1,12 @@
 // Test transport: the real Go core behind tools/harness, over HTTP + SSE.
-import type { Backend, LangChanged, LangStatus } from "./types";
+import type { Backend, LangChanged, LangStatus, SearchDone, SearchResults } from "./types";
+
+// Calls per method, for the size and end-to-end tests (window.__calls).
+const calls: Record<string, number> = {};
+(globalThis as any).__calls = calls;
 
 async function call<T>(method: string, ...args: unknown[]): Promise<T> {
+  calls[method] = (calls[method] ?? 0) + 1;
   const res = await fetch(`/api/${method}`, { method: "POST", body: JSON.stringify(args) });
   const body = await res.json();
   if (body.error) throw new Error(body.error);
@@ -12,6 +17,8 @@ export function httpBackend(): Backend {
   const listeners = new Set<(p: string) => void>();
   const langListeners = new Set<(s: LangStatus) => void>();
   const changeListeners = new Set<(c: LangChanged) => void>();
+  const resultListeners = new Set<(r: SearchResults) => void>();
+  const doneListeners = new Set<(d: SearchDone) => void>();
   let source: EventSource | null = null;
   const ensure = () => {
     if (source) return;
@@ -21,7 +28,14 @@ export function httpBackend(): Backend {
       if (msg.name === "file:changed") listeners.forEach((cb) => cb(msg.data.path));
       if (msg.name === "lsp:status") langListeners.forEach((cb) => cb(msg.data));
       if (msg.name === "lsp:changed") changeListeners.forEach((cb) => cb(msg.data));
+      if (msg.name === "search:results") resultListeners.forEach((cb) => cb({ ...msg.data, matches: msg.data.matches ?? [] }));
+      if (msg.name === "search:done") doneListeners.forEach((cb) => cb(msg.data));
     };
+  };
+  const on = <T>(set: Set<(v: T) => void>) => (cb: (v: T) => void) => {
+    ensure();
+    set.add(cb);
+    return () => set.delete(cb);
   };
   return {
     kind: "harness",
@@ -43,11 +57,7 @@ export function httpBackend(): Backend {
     readFile: (p) => call("ReadFile", p),
     watchFile: (p, h) => call("WatchFile", p, h),
     setTitle: (t) => call("SetTitle", t),
-    onFileChanged(cb) {
-      ensure();
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
+    onFileChanged: on(listeners),
     trust: () => call("Trust"),
     setTrust: (on) => call("SetTrust", on),
     languages: async () => (await call<LangStatus[]>("Languages")) ?? [],
@@ -56,15 +66,25 @@ export function httpBackend(): Backend {
     implementation: (p, l, c) => call("Implementation", p, l, c),
     outline: (p) => call("Outline", p),
     symbols: (q) => call("Symbols", q),
-    onLangStatus(cb) {
-      ensure();
-      langListeners.add(cb);
-      return () => langListeners.delete(cb);
+    onLangStatus: on(langListeners),
+    onLangChanged: on(changeListeners),
+    useCounts: async (p, at) => {
+      const a = await call<any>("UseCounts", p, at);
+      return { ...a, counts: a.counts ?? [] };
     },
-    onLangChanged(cb) {
-      ensure();
-      changeListeners.add(cb);
-      return () => changeListeners.delete(cb);
+    inlayTypes: async (p, from, to) => {
+      const a = await call<any>("InlayTypes", p, from, to);
+      return { ...a, hints: a.hints ?? [] };
     },
+    semantic: async (p) => {
+      const a = await call<any>("Semantic", p);
+      return { ...a, marks: a.marks ?? [] };
+    },
+    inlays: () => call("Inlays"),
+    setInlays: (v) => call("SetInlays", v),
+    search: (o) => call("Search", o),
+    cancelSearch: () => call("CancelSearch"),
+    onSearchResults: on(resultListeners),
+    onSearchDone: on(doneListeners),
   };
 }
