@@ -1,0 +1,60 @@
+[
+ {
+  "label": "ready",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 30000
+ },
+ {
+  "label": "helpers; open src/lib.rs",
+  "eval": "window.__t = {\n  key: (o, el) => (el || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, o))),\n  sleep: (ms) => new Promise(r => setTimeout(r, ms)),\n  ok: (c, m) => { if (!c) throw new Error(m); },\n  rel: () => __cr.relation(),\n  el: (sel, path) => document.querySelector(sel + '[data-path=\"' + CSS.escape(path) + '\"]'),\n  fire: (sel, path, type) => { const e = __t.el(sel, path); __t.ok(e, 'no ' + sel + ' ' + path); e.dispatchEvent(new MouseEvent(type || 'click', { bubbles: true, cancelable: true })); },\n  gaps: () => { window.__gap = 0; window.__last = performance.now(); clearInterval(window.__gt); window.__gt = setInterval(() => { const n = performance.now(); __gap = Math.max(__gap, n - __last); __last = n; }, 16); },\n};\nawait __cr.open('src/lib.rs'); return true"
+ },
+ {
+  "label": "trust",
+  "eval": "await __t.sleep(300); document.querySelector('[data-testid=trust-on]').click(); return true"
+ },
+ {
+  "label": "server ready",
+  "wait": "__cr.lsp().langs.rust === 'ready'",
+  "timeout": 300000,
+  "save": "msToReady"
+ },
+ {
+  "label": "first picture of target (300 callers): time and requests",
+  "eval": "const s0 = await fetch('/api/RelStats', { method: 'POST', body: '[]' }).then(r => r.json()); __cr.place('target'); const c0 = { ...__calls }; const t0 = performance.now(); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }); for (let i = 0; i < 6000; i++) { const r = __t.rel(); if (r?.view && r.nodes?.some(n => n.type === 'more')) break; await __t.sleep(5); } const ms = performance.now() - t0; const s1 = await fetch('/api/RelStats', { method: 'POST', body: '[]' }).then(r => r.json()); const r = __t.rel(); return { ms, requestsToServer: s1.value.asked - s0.value.asked, coreCalls: (__calls.Calls ?? 0) - (c0.Calls ?? 0), nodes: r.nodes.length, more: r.nodes.find(n => n.type === 'more')?.count }",
+  "save": "firstPicture"
+ },
+ {
+  "label": "show all callers, then unfold 210 of them",
+  "eval": "for (let i = 0; i < 30; i++) { const m = __t.rel().nodes.find(n => n.type === 'more'); if (!m) break; __t.fire('.node', m.path); await __t.sleep(30); } const cs = __t.rel().nodes.filter(n => n.side === 'in' && n.type === 'symbol' && n.depth === 1); const t0 = performance.now(); for (const c of cs.slice(0, 210)) __t.fire('.fold', c.path); return { callers: cs.length, ms: performance.now() - t0 }",
+  "save": "unfold"
+ },
+ {
+  "label": "every unfolded caller answered",
+  "wait": "__t.rel().nodes.filter(n => n.side === 'in' && n.depth === 2 && n.type === 'symbol').length >= 210",
+  "timeout": 120000,
+  "save": "msToAnswers"
+ },
+ {
+  "label": "the picture",
+  "eval": "await __t.sleep(300); const r = __t.rel(); document.querySelector('[data-testid=relation-panel] button[title*=맞춤]').click(); await __t.sleep(200); return { nodes: r.nodes.length, svgNodes: document.querySelectorAll('.node').length }",
+  "save": "picture"
+ },
+ {
+  "snapshot": "size-4a-500.png"
+ },
+ {
+  "label": "drag: 120 pointer moves, one per frame; longest gap",
+  "eval": "const c = document.querySelector('.canvas'); const b = c.getBoundingClientRect(); const x0 = b.left + 5, y0 = b.top + 5; __t.gaps(); const per = []; c.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: x0, clientY: y0, pointerId: 1 })); for (let i = 1; i <= 120; i++) { const t = performance.now(); c.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x0 + i * 2, clientY: y0 + i, pointerId: 1 })); await new Promise(requestAnimationFrame); per.push(performance.now() - t); } c.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 })); await __t.sleep(50); clearInterval(__gt); const p = __t.rel(); return { longestGapMs: __gap, longestFrameMs: Math.max(...per), medianFrameMs: per.sort((a, b) => a - b)[60], moved: { tx: p.tx, ty: p.ty } }",
+  "save": "drag"
+ },
+ {
+  "label": "zoom: 60 cmd+wheel steps, one per frame; longest gap",
+  "eval": "const c = document.querySelector('.canvas'); const b = c.getBoundingClientRect(); __t.gaps(); const per = []; const k0 = __t.rel().k; for (let i = 0; i < 60; i++) { const t = performance.now(); c.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, metaKey: true, deltaY: i < 30 ? -8 : 8, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 })); await new Promise(requestAnimationFrame); per.push(performance.now() - t); } await __t.sleep(50); clearInterval(__gt); return { longestGapMs: __gap, longestFrameMs: Math.max(...per), medianFrameMs: per.sort((a, b) => a - b)[30], k0, k: __t.rel().k }",
+  "save": "zoom"
+ },
+ {
+  "label": "unfold one more node with 500 drawn: time to draw",
+  "eval": "const c = __t.rel().nodes.find(n => n.side === 'in' && n.depth === 1 && n.canExpand && !n.expanded); __t.gaps(); const t0 = performance.now(); __t.fire('.fold', c.path); await new Promise(requestAnimationFrame); const ms = performance.now() - t0; await __t.sleep(300); clearInterval(__gt); return { ms, longestGapMs: __gap, nodes: __t.rel().nodes.length }",
+  "save": "oneMore"
+ }
+]

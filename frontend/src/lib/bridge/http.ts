@@ -68,6 +68,14 @@ export function httpBackend(): Backend {
     symbols: (q) => call("Symbols", q),
     onLangStatus: on(langListeners),
     onLangChanged: on(changeListeners),
+    calls: async (p, l, c, n, s) => {
+      const a = await call<any>("Calls", p, l, c, n, s);
+      return { ...a, edges: a.edges ?? [] };
+    },
+    types: async (p, l, c, n, s) => {
+      const a = await call<any>("Types", p, l, c, n, s);
+      return { ...a, edges: a.edges ?? [] };
+    },
     useCounts: async (p, at) => {
       const a = await call<any>("UseCounts", p, at);
       return { ...a, counts: a.counts ?? [] };

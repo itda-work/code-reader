@@ -51,8 +51,9 @@ type Manager struct {
 	tree    *watch.Tree
 	closed  bool
 
-	counts counts // remembered use counts (counts.go)
-	marks  marks  // remembered semantic marks (overlay.go)
+	counts counts  // remembered use counts (counts.go)
+	marks  marks   // remembered semantic marks (overlay.go)
+	rel    relMemo // remembered hierarchy items and outlines (hierarchy.go)
 }
 
 // NewManager makes a manager. Nothing is started.
@@ -239,10 +240,11 @@ func (m *Manager) changed(changes []watch.Change) {
 }
 
 // forget drops what is remembered about language l (use counts, semantic
-// marks).
+// marks, hierarchy items).
 func (m *Manager) forget(l Lang) {
 	m.counts.bump(l)
 	m.marks.bump(l)
+	m.rel.bump(l)
 }
 
 // Changed says which files of a language changed on disk and were passed to

@@ -48,7 +48,9 @@ e2e: frontend
 	zsh tools/e2e/lsp.sh lsp-$(STAMP)
 	zsh tools/e2e/titlebar.sh titlebar-$(STAMP)
 	zsh tools/e2e/overlays.sh overlays-$(STAMP)
+	zsh tools/e2e/relations.sh relations-$(STAMP)
 
 size: frontend
 	zsh tools/size/run.sh size-$(STAMP)
 	zsh tools/size/lsp.sh lsp-$(STAMP)
+	zsh tools/size/relations.sh relations-$(STAMP)

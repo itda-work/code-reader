@@ -49,6 +49,14 @@ export function wailsBackend(): Backend {
     symbols: (q) => app.Symbols(q),
     onLangStatus: (cb) => w.runtime!.EventsOn("lsp:status", cb),
     onLangChanged: (cb) => w.runtime!.EventsOn("lsp:changed", cb),
+    calls: async (p, l, c, n, s) => {
+      const a = await app.Calls(p, l, c, n, s);
+      return { ...a, edges: a.edges ?? [] };
+    },
+    types: async (p, l, c, n, s) => {
+      const a = await app.Types(p, l, c, n, s);
+      return { ...a, edges: a.edges ?? [] };
+    },
     useCounts: async (p, at) => {
       const a = await app.UseCounts(p, at);
       return { ...a, counts: a.counts ?? [] };

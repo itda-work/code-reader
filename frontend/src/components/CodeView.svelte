@@ -83,10 +83,24 @@
     view?.destroy();
   });
 
+  /**
+   * The page's selection can stay inside the code after focus went elsewhere
+   * (the relation picture). When the text is drawn anew, WebKit moves that
+   * stale selection (to the end of the text) and CodeMirror reads it as the
+   * reader's own, so the caret jumps there. Drop it first when the code does
+   * not have focus.
+   */
+  function dropStaleSelection() {
+    if (!view || view.hasFocus) return;
+    const sel = document.getSelection();
+    if (sel && sel.rangeCount && view.contentDOM.contains(sel.anchorNode)) sel.removeAllRanges();
+  }
+
   /** Show a text file and put `line` at the top. */
   export function show(file: FileData, line = 1) {
     if (!view) return;
     const my = ++seq;
+    dropStaleSelection();
     shownPath = file.path;
     const eager = eagerLanguage(file.path);
     view.setState(makeState(file.content, eager?.support ?? null));
@@ -105,6 +119,7 @@
   /** Same file, new content from disk: keep the reading line. */
   export function reload(file: FileData) {
     if (!view || file.path !== shownPath) return show(file);
+    dropStaleSelection();
     replaceDoc(view, file.content);
     viewportLater(0);
   }
@@ -160,6 +175,13 @@
     const from = offsetOf(view, start.line, start.col);
     const to = Math.max(from, offsetOf(view, end.line, end.col));
     reveal(view, from, to);
+  }
+
+  /** Put the caret at a place without scrolling (back/forward to a jump). */
+  export function placeCaret(at: Spot) {
+    if (!view) return;
+    const from = offsetOf(view, at.line, at.col);
+    view.dispatch({ selection: { anchor: from } });
   }
 
   export function clearMark() {

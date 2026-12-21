@@ -72,7 +72,8 @@ func fakeServer(mode, logPath string) {
 			reply(map[string]any{"capabilities": map[string]any{
 				"definitionProvider": true, "referencesProvider": true, "documentSymbolProvider": true,
 				"implementationProvider": false, "workspaceSymbolProvider": true,
-				"inlayHintProvider": map[string]any{},
+				"callHierarchyProvider": true,
+				"inlayHintProvider":     map[string]any{},
 				"semanticTokensProvider": map[string]any{"full": true, "legend": map[string]any{
 					"tokenTypes":     []string{"function", "variable", "parameter", "selfParameter", "operator"},
 					"tokenModifiers": []string{"declaration", "mutable", "reference"},
@@ -155,6 +156,8 @@ func fakeServer(mode, logPath string) {
 				map[string]any{"position": map[string]any{"line": 2, "character": 3}, "kind": 1,
 					"label": []any{map[string]any{"value": ": "}, map[string]any{"value": "Vec", "location": map[string]any{}}, map[string]any{"value": "<u8>"}}},
 			})
+		case "textDocument/prepareCallHierarchy", "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls", "textDocument/documentSymbol":
+			reply(fakeCalls(root, msg.Method, msg.Params))
 		case "shutdown":
 			reply(nil)
 		case "exit":
@@ -530,4 +533,168 @@ func TestTrimLogKeepsTheEnd(t *testing.T) {
 	if len(got) > 1100 || !strings.HasSuffix(s, "line 0999\n") || !strings.HasPrefix(s, "[앞부분을 잘라 냈습니다]\nline ") {
 		t.Errorf("trimmed: %d bytes, %q ... %q", len(got), s[:min(60, len(s))], s[max(0, len(s)-20):])
 	}
+}
+
+// fakeCalls answers call hierarchy and outlines from the files on disk. A
+// line "fn NAME -> A B A" declares NAME (its name at column 3) calling A
+// twice and B once (the call sites are the words after "->"). Targets
+// starting with @ point out of the folder: @out (a sibling folder through
+// ".."), @link (through a link in the folder that leads out), @std (an
+// absolute path elsewhere).
+func fakeCalls(root, method string, params json.RawMessage) any {
+	type fn struct {
+		name  string
+		line  int
+		calls []string
+		cols  []int
+	}
+	read := func(uri string) []fn {
+		p, _ := uriPath(uri)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		var out []fn
+		for i, l := range strings.Split(string(b), "\n") {
+			if !strings.HasPrefix(l, "fn ") {
+				continue
+			}
+			f := fn{line: i}
+			head, rest, _ := strings.Cut(l[3:], "->")
+			f.name = strings.TrimSpace(head)
+			rest = strings.TrimPrefix(rest, " ")
+			col := 3 + len(head) + 3
+			for _, w := range strings.Split(rest, " ") {
+				if w != "" {
+					f.calls = append(f.calls, w)
+					f.cols = append(f.cols, col)
+				}
+				col += len(w) + 1
+			}
+			out = append(out, f)
+		}
+		return out
+	}
+	rng := func(line, col, n int) map[string]any {
+		return map[string]any{"start": map[string]any{"line": line, "character": col}, "end": map[string]any{"line": line, "character": col + n}}
+	}
+	item := func(uri string, f fn) map[string]any {
+		return map[string]any{"name": f.name, "kind": 12, "detail": "fn " + f.name + "()", "uri": uri,
+			"range": rng(f.line, 0, 3+len(f.name)), "selectionRange": rng(f.line, 3, len(f.name)), "data": "fake:" + f.name}
+	}
+	special := map[string]map[string]any{
+		"@out":  item(fileURI(filepath.Join(root, "..", "outside", "d.fk")), fn{name: "secret_fn", line: 0}),
+		"@link": item(fileURI(filepath.Join(root, "escape", "c.fk")), fn{name: "linked", line: 0}),
+		"@std":  item(fileURI("/nonexistent/stdlib/lib.rs"), fn{name: "len", line: 10}),
+	}
+	files := []string{}
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".rs") {
+			files = append(files, fileURI(filepath.Join(root, e.Name())))
+		}
+	}
+	switch method {
+	case "textDocument/documentSymbol":
+		var p struct {
+			TextDocument struct{ URI string } `json:"textDocument"`
+		}
+		json.Unmarshal(params, &p)
+		out := []any{}
+		for _, f := range read(p.TextDocument.URI) {
+			out = append(out, map[string]any{"name": f.name, "kind": 12, "range": rng(f.line, 0, 3+len(f.name)), "selectionRange": rng(f.line, 3, len(f.name))})
+		}
+		return out
+	case "textDocument/prepareCallHierarchy":
+		var p struct {
+			TextDocument struct{ URI string } `json:"textDocument"`
+			Position     lspPos               `json:"position"`
+		}
+		json.Unmarshal(params, &p)
+		fs := read(p.TextDocument.URI)
+		for _, f := range fs {
+			if f.line == p.Position.Line {
+				if p.Position.Character < 3+len(f.name) {
+					return []any{item(p.TextDocument.URI, f)}
+				}
+				// on a call: the called function
+				for i, c := range f.calls {
+					if p.Position.Character >= f.cols[i] && p.Position.Character <= f.cols[i]+len(c) {
+						for _, u := range files {
+							for _, g := range read(u) {
+								if g.name == c {
+									return []any{item(u, g)}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		return nil
+	}
+	var p struct {
+		Item struct {
+			Name string `json:"name"`
+			URI  string `json:"uri"`
+			Data string `json:"data"`
+		} `json:"item"`
+	}
+	json.Unmarshal(params, &p)
+	if p.Item.Data != "fake:"+p.Item.Name {
+		return nil // not an item this server gave
+	}
+	out := []any{}
+	if method == "callHierarchy/outgoingCalls" {
+		for _, f := range read(p.Item.URI) {
+			if f.name != p.Item.Name {
+				continue
+			}
+			type to struct {
+				it     map[string]any
+				ranges []any
+			}
+			order := []string{}
+			by := map[string]*to{}
+			for i, c := range f.calls {
+				if by[c] == nil {
+					var it map[string]any
+					if sp, ok := special[c]; ok {
+						it = sp
+					}
+					for _, u := range files {
+						for _, g := range read(u) {
+							if g.name == c {
+								it = item(u, g)
+							}
+						}
+					}
+					if it == nil {
+						continue
+					}
+					by[c] = &to{it: it}
+					order = append(order, c)
+				}
+				by[c].ranges = append(by[c].ranges, rng(f.line, f.cols[i], len(c)))
+			}
+			for _, c := range order {
+				out = append(out, map[string]any{"to": by[c].it, "fromRanges": by[c].ranges})
+			}
+		}
+		return out
+	}
+	for _, u := range files {
+		for _, f := range read(u) {
+			var ranges []any
+			for i, c := range f.calls {
+				if c == p.Item.Name {
+					ranges = append(ranges, rng(f.line, f.cols[i], len(c)))
+				}
+			}
+			if len(ranges) > 0 {
+				out = append(out, map[string]any{"from": item(u, f), "fromRanges": ranges})
+			}
+		}
+	}
+	return out
 }

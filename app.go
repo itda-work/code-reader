@@ -97,6 +97,16 @@ func (a *App) UseCounts(path string, at []lsp.Position) (lsp.CountAnswer, error)
 	return a.core.UseCounts(path, at)
 }
 
+// Calls answers one step of the call picture (side "in": callers, "out": callees).
+func (a *App) Calls(path string, line, col int, name, side string) (lsp.RelAnswer, error) {
+	return a.core.Calls(path, line, col, name, side)
+}
+
+// Types answers one step of the type picture (side "in": above, "out": below).
+func (a *App) Types(path string, line, col int, name, side string) (lsp.RelAnswer, error) {
+	return a.core.Types(path, line, col, name, side)
+}
+
 // InlayTypes returns the inferred types of variables on lines from..to of path.
 func (a *App) InlayTypes(path string, from, to int) (lsp.HintAnswer, error) {
 	return a.core.InlayTypes(path, from, to)

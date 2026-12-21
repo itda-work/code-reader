@@ -538,6 +538,8 @@ var clientCapabilities = map[string]any{
 		"definition":      map[string]any{"linkSupport": true},
 		"implementation":  map[string]any{"linkSupport": true},
 		"references":      map[string]any{},
+		"callHierarchy":   map[string]any{"dynamicRegistration": false},
+		"typeHierarchy":   map[string]any{"dynamicRegistration": false},
 		"documentSymbol":  map[string]any{"hierarchicalDocumentSymbolSupport": true},
 		"inlayHint":       map[string]any{"dynamicRegistration": false},
 		"semanticTokens": map[string]any{

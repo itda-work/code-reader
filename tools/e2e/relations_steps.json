@@ -1,0 +1,291 @@
+[
+ {
+  "label": "ready with the repository from the command line",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 20000
+ },
+ {
+  "label": "helpers; open src/chain.rs",
+  "eval": "window.__t = {\n  key: (o, el) => (el || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, o))),\n  sleep: (ms) => new Promise(r => setTimeout(r, ms)),\n  ok: (c, m) => { if (!c) throw new Error(m); },\n  rel: () => __cr.relation(),\n  node: (name, side, n) => (__cr.relation()?.nodes ?? []).filter(x => x.name === name && (side === undefined || x.side === side) && (x.type === 'symbol' || x.type === 'root'))[n || 0],\n  el: (sel, path) => document.querySelector(sel + '[data-path=\"' + CSS.escape(path) + '\"]'),\n  fire: (sel, path, type) => { const e = __t.el(sel, path); __t.ok(e, 'no ' + sel + ' ' + path); e.dispatchEvent(new MouseEvent(type || 'click', { bubbles: true, cancelable: true })); },\n  where: () => ({ path: __cr.state().path, line: __cr.state().line, caret: __cr.lsp().caret, selected: __cr.relation()?.selected ?? null, root: __cr.relation()?.view?.root ?? null }),\n  inView: (path) => { const e = __t.el('.node', path); if (!e) return { ok: false, why: 'no element' }; const r = e.getBoundingClientRect(), c = document.querySelector('.canvas').getBoundingClientRect(); return { ok: r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5, box: [r.left, r.top, r.right, r.bottom].map(Math.round), canvas: [c.left, c.top, c.right, c.bottom].map(Math.round) }; },\n  selInView: () => __t.inView(__cr.relation().selected),\n  leftSum: () => (__cr.relation()?.nodes ?? []).filter(x => x.side === 'in' && x.depth === 1).reduce((s, x) => s + (x.sites || 0), 0),\n  names: (side) => (__cr.relation()?.nodes ?? []).filter(x => x.side === side).map(x => x.type === 'symbol' ? x.name + (x.back ? '↩' : '') : x.type + ':' + (x.count ?? x.note)),\n};\nawait __cr.open('src/chain.rs'); return true"
+ },
+ {
+  "label": "untrusted, file shown",
+  "wait": "__cr.lsp().langs.rust === 'untrusted' && __cr.state().docLines > 20",
+  "timeout": 5000
+ },
+ {
+  "label": "test 5: trust, and at once open the call picture of leaf (ctrl+alt+H); nothing drawn before ready",
+  "eval": "window.__early = []; window.__notes = new Set(); window.__earlyTimer = setInterval(() => { const st = __cr.lsp().langs.rust; const r = __cr.relation(); if (r?.pending) __notes.add(st + ': ' + r.pending); if (st !== 'ready' && r?.view) __early.push(st); }, 10); document.querySelector('[data-testid=trust-on]').click(); await __t.sleep(50); __cr.place('leaf() -> u32'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }); await __t.sleep(30); return { relation: __cr.relation(), state: __cr.lsp().langs.rust }",
+  "save": "openedEarly"
+ },
+ {
+  "label": "drawn once the server is ready",
+  "wait": "__cr.relation()?.view && __t.node('low', 'in')",
+  "timeout": 180000,
+  "save": "msToDraw"
+ },
+ {
+  "label": "nothing was drawn before ready; the panel said indexing",
+  "eval": "clearInterval(__earlyTimer); __t.ok(__early.length === 0, 'drawn before ready ' + JSON.stringify(__early)); return { notes: [...__notes], early: __early.length, langState: __cr.lsp().langs.rust }",
+  "save": "beforeReady"
+ },
+ {
+  "label": "the first picture: one step to both sides",
+  "eval": "await __t.sleep(200); const r = __t.rel(); window.__start = __t.where(); __t.ok(r.view.root === 'leaf', 'root ' + r.view.root); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['low', 'pointer', 'area', 'elsewhere:1']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(__t.names('out')[0].includes('부르는 것 없음'), 'right ' + __t.names('out')); __t.ok(r.limit.includes('매크로') && r.limit.includes('함수를 값으로 넘긴 곳도 부르는 쪽에 든다.') && r.limit.includes('있다. 함수를') && !/\\.[^ ]/.test(r.limit.replace(/\\.$/, '')), 'limit ' + r.limit); const dl = document.querySelector('[data-testid=relation-dir-left]').textContent, dr = document.querySelector('[data-testid=relation-dir-right]').textContent; __t.ok(dl.includes('부르는 쪽') && dr.includes('불리는 쪽'), 'direction words ' + dl + ' / ' + dr); __t.ok(document.activeElement.closest('[data-testid=relation-panel]'), 'focus in the panel'); return { dirs: [dl, dr], start: __start, left: __t.names('in'), right: __t.names('out'), status: r.status, limit: r.limit, root: r.nodes[0] }",
+  "save": "first"
+ },
+ {
+  "label": "uses count at the line end vs callers in the picture",
+  "wait": "__cr.overlays().uses.some(u => u.line === 14) && __cr.overlays().uses.some(u => u.line === 10)",
+  "timeout": 20000
+ },
+ {
+  "label": "uses vs callers",
+  "eval": "const u = __cr.overlays().uses; const left = __t.rel().nodes.filter(n => n.side === 'in' && n.depth === 1); const sum = __t.leftSum(); const usesLeaf = u.find(x => x.line === 14)?.text; __t.ok(usesLeaf === '사용처 ' + sum, 'line end ' + usesLeaf + ' but the left side holds ' + sum); return { usesLeaf, usesLow: u.find(x => x.line === 10)?.text, left: left.map(n => (n.name ?? n.type) + ' ' + n.sites), sum }",
+  "save": "usesVsCallers"
+ },
+ {
+  "snapshot": "e2e-4a-1-first.png"
+ },
+ {
+  "label": "control, keeping in view off: step 1: choose low (code goes to it), unfold it",
+  "eval": "__cr.relPanel().setReveal(false); window.__steps = []; __t.fire('.node', __t.node('low', 'in').path); await __t.sleep(300); __t.ok(__cr.lsp().caret.line === 10, 'caret ' + JSON.stringify(__cr.lsp().caret)); __steps.push(__t.where()); window.__views = [__t.selInView()]; __t.fire('.fold', __t.node('low', 'in').path); await __t.sleep(400); __views.push(__t.inView(__t.node('mid', 'in')?.path)); return { step: __steps[0], views: __views }",
+  "save": "control_step1"
+ },
+ {
+  "label": "control, keeping in view off: mid appears",
+  "wait": "__t.node('mid', 'in')",
+  "timeout": 10000
+ },
+ {
+  "label": "control, keeping in view off: step 2: choose mid, unfold it",
+  "eval": "__t.fire('.node', __t.node('mid', 'in').path); await __t.sleep(300); __t.ok(__cr.lsp().caret.line === 6, 'caret ' + JSON.stringify(__cr.lsp().caret)); __steps.push(__t.where()); __views.push(__t.selInView()); __t.fire('.fold', __t.node('mid', 'in').path); await __t.sleep(400); __views.push(__t.inView(__t.node('top', 'in')?.path)); return { step: __steps[1], views: __views }",
+  "save": "control_step2"
+ },
+ {
+  "label": "control, keeping in view off: top appears",
+  "wait": "__t.node('top', 'in')",
+  "timeout": 10000
+ },
+ {
+  "label": "control, keeping in view off: step 3: choose top; footprints on the three",
+  "eval": "__t.fire('.node', __t.node('top', 'in').path); await __t.sleep(300); __t.ok(__cr.lsp().caret.line === 2, 'caret ' + JSON.stringify(__cr.lsp().caret)); __steps.push(__t.where()); __views.push(__t.selInView()); const foot = __t.rel().nodes.filter(n => n.foot).map(n => n.name); __t.ok(['low','mid','top'].every(x => foot.includes(x)), 'footprints ' + foot); return { step: __steps[2], foot, left: __t.names('in'), views: __views }",
+  "save": "control_step3"
+ },
+ {
+  "label": "control: without keeping in view, the chosen top is outside the picture; back to the start",
+  "eval": "const v = __views[__views.length - 1]; __t.ok(!v.ok, 'control: top was in view without keeping it there ' + JSON.stringify(v)); for (let i = 0; i < 3; i++) { __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(350); } const w = __t.where(); __t.ok(w.selected === '' && w.caret.line === __start.caret.line, 'back at the start ' + JSON.stringify(w)); __cr.relPanel().setReveal(true); __cr.relPanel().fit(); await __t.sleep(200); return { topOutside: v, views: __views }",
+  "save": "controlOutside"
+ },
+ {
+  "label": "keeping in view on: step 1: choose low (code goes to it), unfold it",
+  "eval": "window.__steps = []; __t.fire('.node', __t.node('low', 'in').path); await __t.sleep(300); __t.ok(__cr.lsp().caret.line === 10, 'caret ' + JSON.stringify(__cr.lsp().caret)); __steps.push(__t.where()); window.__views = [__t.selInView()]; __t.fire('.fold', __t.node('low', 'in').path); await __t.sleep(400); __views.push(__t.inView(__t.node('mid', 'in')?.path)); __t.ok(__views.every(v => v.ok), 'not in view ' + JSON.stringify(__views)); return { step: __steps[0], views: __views }",
+  "save": "step1"
+ },
+ {
+  "label": "keeping in view on: mid appears",
+  "wait": "__t.node('mid', 'in')",
+  "timeout": 10000
+ },
+ {
+  "label": "keeping in view on: step 2: choose mid, unfold it",
+  "eval": "__t.fire('.node', __t.node('mid', 'in').path); await __t.sleep(300); __t.ok(__cr.lsp().caret.line === 6, 'caret ' + JSON.stringify(__cr.lsp().caret)); __steps.push(__t.where()); __views.push(__t.selInView()); __t.fire('.fold', __t.node('mid', 'in').path); await __t.sleep(400); __views.push(__t.inView(__t.node('top', 'in')?.path)); __t.ok(__views.every(v => v.ok), 'not in view ' + JSON.stringify(__views)); return { step: __steps[1], views: __views }",
+  "save": "step2"
+ },
+ {
+  "label": "keeping in view on: top appears",
+  "wait": "__t.node('top', 'in')",
+  "timeout": 10000
+ },
+ {
+  "label": "keeping in view on: step 3: choose top; footprints on the three",
+  "eval": "__t.fire('.node', __t.node('top', 'in').path); await __t.sleep(300); __t.ok(__cr.lsp().caret.line === 2, 'caret ' + JSON.stringify(__cr.lsp().caret)); __steps.push(__t.where()); __views.push(__t.selInView()); const foot = __t.rel().nodes.filter(n => n.foot).map(n => n.name); __t.ok(['low','mid','top'].every(x => foot.includes(x)), 'footprints ' + foot); __t.ok(__views.every(v => v.ok), 'not in view ' + JSON.stringify(__views)); return { step: __steps[2], foot, left: __t.names('in'), views: __views }",
+  "save": "step3"
+ },
+ {
+  "snapshot": "e2e-4a-2-three-steps.png"
+ },
+ {
+  "label": "acceptance: cmd+[ step by step brings code line and choice back",
+  "eval": "const got = []; const want = [__steps[1], __steps[0], __start]; for (const w of want) { __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(350); const h = __t.where(); h.view = __t.selInView(); got.push(h); __t.ok(h.line === w.line && h.caret.line === w.caret.line && h.path === w.path && h.selected === w.selected, 'back: got ' + JSON.stringify(h) + ' want ' + JSON.stringify(w)); } __t.ok(got.every(g => g.view.ok), 'chosen node out of view after back ' + JSON.stringify(got.map(g => g.view))); __t.ok(got[2].selected === '' && got[2].root === 'leaf', 'start choice'); return got",
+  "save": "back"
+ },
+ {
+  "label": "forward three, then 처음으로 goes to the start at once",
+  "eval": "for (let i = 0; i < 3; i++) { __t.key({ key: ']', code: 'BracketRight', metaKey: true }); await __t.sleep(300); } const fwd = __t.where(); fwd.view = __t.selInView(); __t.ok(fwd.view.ok, 'forward: chosen out of view ' + JSON.stringify(fwd.view)); __t.ok(fwd.selected === __steps[2].selected && fwd.caret.line === __steps[2].caret.line, 'forward ' + JSON.stringify(fwd)); document.querySelector('[data-testid=relation-home]').click(); await __t.sleep(400); const h = __t.where(); h.view = __t.selInView(); __t.ok(h.view.ok, 'home: middle out of view ' + JSON.stringify(h.view)); __t.ok(h.selected === '' && h.root === 'leaf' && h.caret.line === __start.caret.line, 'home ' + JSON.stringify(h) + ' start ' + JSON.stringify(__start)); return { fwd, home: h }",
+  "save": "home"
+ },
+ {
+  "label": "an edge with two call sites takes turns (mid calls low twice)",
+  "eval": "__t.fire('.fold', __t.node('low', 'in').path); await __t.sleep(600); const mid = __t.node('mid', 'in'); __t.ok(mid && mid.sites === 2, 'mid sites ' + JSON.stringify(mid)); __t.fire('.edge-hit', mid.path); await __t.sleep(300); const a = __cr.lsp().caret; __t.fire('.edge-hit', mid.path); await __t.sleep(300); const b = __cr.lsp().caret; __t.ok(a.line === 7 && b.line === 7 && a.col !== b.col, 'sites ' + JSON.stringify([a, b])); return { a, b, count: document.querySelectorAll('.count').length }",
+  "save": "edge"
+ },
+ {
+  "label": "double click re-centres on mid",
+  "eval": "__t.fire('.node', __t.node('mid', 'in').path, 'dblclick'); await __t.sleep(800); const r = __t.rel(); __t.ok(r.view.root === 'mid', 'root ' + r.view.root); return { left: __t.names('in'), right: __t.names('out') }",
+  "save": "recentre"
+ },
+ {
+  "label": "after the re-centre: both sides drawn",
+  "wait": "__t.names('in').includes('top') && __t.names('out')[0]?.startsWith('low')",
+  "timeout": 10000
+ },
+ {
+  "label": "back undoes the re-centre",
+  "eval": "__t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(400); return __t.where()",
+  "save": "backRecentre"
+ },
+ {
+  "label": "the list view: arrows move, Enter goes to the code",
+  "eval": "__t.ok(__t.rel().view.root === 'leaf', 'root after back ' + __t.rel().view.root); document.querySelector('[data-testid=relation-mode]').click(); await __t.sleep(100); const list = document.querySelector('[data-testid=relation-list]'); __t.ok(list && document.activeElement === list, 'list focused'); const rows = [...list.querySelectorAll('.lrow')].map(r => r.textContent.trim().replace(/\\s+/g, ' ')); list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })); await __t.sleep(50); list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })); await __t.sleep(50); const sel = __t.rel().selected; list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await __t.sleep(300); const w = __t.where(); document.querySelector('[data-testid=relation-mode]').click(); return { rows, sel, where: w }",
+  "save": "list"
+ },
+ {
+  "label": "the uses outside any function: one node; a click goes to the static",
+  "eval": "await __cr.open('src/chain.rs'); await __t.sleep(200); __cr.place('leaf() -> u32'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }); for (let i = 0; i < 200 && !(__t.rel()?.view?.root === 'leaf' && __t.rel().nodes.some(n => n.type === 'elsewhere')); i++) await __t.sleep(20); const el = __t.rel().nodes.find(n => n.type === 'elsewhere'); __t.ok(el && el.count === 1 && !el.canExpand && !document.querySelector('.fold[data-path=\"' + CSS.escape(el.path) + '\"]'), 'elsewhere ' + JSON.stringify(el)); __t.fire('.node', el.path); await __t.sleep(400); const w = __t.where(); __t.ok(w.path === 'src/more.rs' && w.caret.line === 9, 'went to ' + JSON.stringify(w)); __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(400); const back = __t.where(); __t.ok(back.path === 'src/chain.rs', 'back ' + JSON.stringify(back)); return { node: el, went: w, back }",
+  "save": "elsewhere"
+ },
+ {
+  "label": "outside the folder: calls out to the standard library fold into one group",
+  "eval": "__cr.place('uses_std'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }); await __t.sleep(100); return true"
+ },
+ {
+  "label": "uses_std drawn",
+  "wait": "__t.rel()?.view?.root === 'uses_std' && __t.names('out').length",
+  "timeout": 20000
+ },
+ {
+  "label": "one folded group; opened it names the place and does not open it",
+  "eval": "const g = __t.rel().nodes.find(n => n.type === 'outside'); __t.ok(g && g.count === 2, 'group ' + JSON.stringify(__t.names('out'))); __t.fire('.node', g.path); await __t.sleep(100); const opened = __t.rel().nodes.filter(n => n.side === 'out' && n.type === 'symbol'); __t.ok(opened.length === 2 && opened.every(n => n.outside && !n.path_ && !n.canExpand), 'members ' + JSON.stringify(opened)); const before = __t.where(); __t.fire('.node', opened[0].path); await __t.sleep(200); const after = __t.where(); __t.ok(after.path === before.path && after.line === before.line, 'opened something outside'); return { names: __t.names('out'), outside: opened.map(n => n.outside.replace(/.*\\/(library\\/)/, '…/$1')), notice: __cr.lsp().notice }",
+  "save": "outside"
+ },
+ {
+  "label": "type picture of trait Shape (ctrl+H)",
+  "eval": "await __cr.open('src/shapes.rs'); await __t.sleep(200); __cr.place('Shape {'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true }); return true"
+ },
+ {
+  "label": "Shape drawn",
+  "wait": "__t.rel()?.view?.root === 'Shape' && __t.names('out').length && __t.names('in').length",
+  "timeout": 20000
+ },
+ {
+  "label": "below Shape: Square and Circle; above: said unsupported",
+  "eval": "const r = __t.rel(); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['Square', 'Circle']), 'below ' + __t.names('out')); __t.ok(__t.names('in')[0].includes('알려 주지 않는다'), 'above ' + __t.names('in')); const fits = [...document.querySelectorAll('.node.note')].map(g => { const tb = g.querySelector('text').getBBox(), rb = g.querySelector('rect').getBBox(); return { text: g.textContent.slice(0, 40), ok: tb.x >= rb.x && tb.x + tb.width <= rb.x + rb.width && tb.y >= rb.y && tb.y + tb.height <= rb.y + rb.height, tb: [tb.x, tb.width].map(Math.round), rb: [rb.x, rb.width].map(Math.round) }; }); __t.ok(fits.length && fits.every(f => f.ok), 'note text outside its box ' + JSON.stringify(fits)); const dl = document.querySelector('[data-testid=relation-dir-left]').textContent, dr = document.querySelector('[data-testid=relation-dir-right]').textContent; __t.ok(dl.includes('위') && dr.includes('아래'), 'direction words ' + dl + dr); return { fits, dirs: [dl, dr], kind: r.kind, above: __t.names('in'), below: __t.names('out') }",
+  "save": "types"
+ },
+ {
+  "snapshot": "e2e-4a-3-types.png"
+ },
+ {
+  "label": "Square: the traits above it",
+  "eval": "__cr.place('Square;'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true }); await __t.sleep(100); return true"
+ },
+ {
+  "label": "Square drawn",
+  "wait": "__t.rel()?.view?.root === 'Square' && __t.names('in')[0] === 'Shape'",
+  "timeout": 20000,
+  "save": "squareMs"
+ },
+ {
+  "label": "ctrl+H while typing in a field does not open a picture",
+  "eval": "__t.key({ key: 'Escape', code: 'Escape' }); await __t.sleep(50); __t.ok(__cr.relation() === null, 'esc closes'); __t.key({ key: 'F', code: 'KeyF', metaKey: true, shiftKey: true }); await __t.sleep(150); const f = document.querySelector('[data-testid=search-field]'); f.focus(); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true }, f); await __t.sleep(150); const opened = __cr.relation(); __t.key({ key: 'Escape', code: 'Escape' }, f); await __t.sleep(50); __t.ok(opened === null, 'ctrl+H in a field opened a picture'); return { escClosed: true, openedWhileTyping: opened !== null }",
+  "save": "typing"
+ },
+ {
+  "label": "test 7: open leaf's call picture again, then add a caller in another file",
+  "eval": "__t.ok(__cr.relation() === null || true, ''); await __cr.open('src/chain.rs'); await __t.sleep(200); __cr.place('leaf() -> u32'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }); return true"
+ },
+ {
+  "label": "leaf drawn",
+  "wait": "__t.rel()?.view?.root === 'leaf' && __t.node('low', 'in')",
+  "timeout": 20000
+ },
+ {
+  "label": "unfold low so the change must keep it",
+  "eval": "__t.fire('.fold', __t.node('low', 'in').path); await __t.sleep(500); __t.ok(__t.node('mid', 'in'), 'mid'); window.__t0 = Date.now(); return __t.names('in')",
+  "save": "beforeChange"
+ },
+ {
+  "label": "add a call",
+  "sh": "printf 'pub fn spare2() -> u32 {\\n    crate::chain::leaf()\\n}\\n' >> \"$E2E_REPO/src/more.rs\""
+ },
+ {
+  "label": "the new caller appears without touching anything; unfolded branch kept",
+  "wait": "__t.node('spare2', 'in') && __t.node('mid', 'in') && !__t.rel().stale",
+  "timeout": 20000,
+  "save": "msToNewCaller"
+ },
+ {
+  "label": "after the change",
+  "eval": "return { left: __t.names('in'), ms: Date.now() - __t0 }",
+  "save": "afterChange"
+ },
+ {
+  "label": "remove leaf",
+  "sh": "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); open(p,'w').write(s.replace('pub fn leaf() -> u32 {\\n    1\\n}\\n', ''))\" \"$E2E_REPO/src/chain.rs\""
+ },
+ {
+  "label": "the picture says the start symbol is gone",
+  "wait": "(__t.rel()?.rootNote ?? '').includes('사라졌')",
+  "timeout": 20000,
+  "save": "msToGone"
+ },
+ {
+  "label": "gone note",
+  "eval": "return __t.rel().rootNote",
+  "save": "goneNote"
+ },
+ {
+  "snapshot": "e2e-4a-4-gone.png"
+ },
+ {
+  "label": "Python (ty): the call picture of leaf",
+  "eval": "__t.key({ key: 'Escape', code: 'Escape' }); await __cr.open('pkg/chain.py'); await __t.sleep(300); __cr.place('leaf() -> int'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }); return true"
+ },
+ {
+  "label": "Python leaf drawn",
+  "wait": "__t.rel()?.view?.root === 'leaf' && __t.rel().view.root && __t.node('low', 'in') && __cr.lsp().langs.python === 'ready'",
+  "timeout": 60000,
+  "save": "pyMsToDraw"
+ },
+ {
+  "label": "Python: the left side; the module-level call; uses add up",
+  "wait": "__cr.overlays().uses.some(u => u.line === 16)",
+  "timeout": 20000
+ },
+ {
+  "label": "Python: left side and uses",
+  "eval": "await __t.sleep(200); window.__pyStart = __t.where(); const left = __t.names('in'); const u = __cr.overlays().uses.find(x => x.line === 16)?.text; __t.ok(left.includes('low'), 'left ' + left); __t.ok(u === '사용처 ' + __t.leftSum(), 'uses ' + u + ' vs ' + __t.leftSum()); return { left, right: __t.names('out'), uses: u, start: __pyStart, nodes: __t.rel().nodes.filter(n => n.side === 'in').map(n => ({ name: n.name, type: n.type, container: n.container, kind: n.name && __t.rel().nodes.find(x => x.path === n.path)?.type, line: n.line })) }",
+  "save": "pyLeft"
+ },
+ {
+  "label": "Python: follow a caller one step and come back",
+  "eval": "__t.fire('.node', __t.node('low', 'in').path); await __t.sleep(400); const a = __t.where(); __t.ok(a.caret.line === 12 && a.selected === __t.node('low', 'in').path, 'low ' + JSON.stringify(a)); const va = __t.selInView(); __t.fire('.fold', __t.node('low', 'in').path); for (let i = 0; i < 200 && !__t.node('mid', 'in'); i++) await __t.sleep(20); __t.ok(__t.node('mid', 'in')?.sites === 2, 'mid ' + JSON.stringify(__t.node('mid', 'in'))); const vm = __t.inView(__t.node('mid', 'in').path); __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(400); const b = __t.where();  __t.ok(b.caret.line === __pyStart.caret.line && b.selected === '' && b.root === 'leaf', 'back ' + JSON.stringify(b) + ' ' + JSON.stringify(__cr.history().entries.slice(-3))); __t.ok(va.ok && vm.ok, 'in view ' + JSON.stringify([va, vm])); return { a, b, inView: [va.ok, vm.ok] }",
+  "save": "pyFollow"
+ },
+ {
+  "snapshot": "e2e-4a-5-python-calls.png"
+ },
+ {
+  "label": "Python (ty): the type picture of Mid",
+  "eval": "await __cr.open('pkg/shapes.py'); await __t.sleep(300); __cr.place('Mid(Base)'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true }); return true"
+ },
+ {
+  "label": "Python Mid drawn: above and below",
+  "wait": "__t.rel()?.view?.root === 'Mid' && __t.names('in')[0] === 'Base' && __t.names('out')[0] === 'Square'",
+  "timeout": 20000,
+  "save": "pyTypesMs"
+ },
+ {
+  "label": "Python types",
+  "eval": "const r = __t.rel(); __t.ok(!r.limit.includes('Rust'), 'limit ' + r.limit); return { above: __t.names('in'), below: __t.names('out'), status: r.status, limit: r.limit }",
+  "save": "pyTypes"
+ },
+ {
+  "snapshot": "e2e-4a-6-python-types.png"
+ },
+ {
+  "label": "language servers running (for the leftover check)",
+  "sh": "ps -axo ppid=,pid=,comm= | awk -v p=$E2E_HPID '$1==p' > \"$E2E_OUT/servers-running.txt\""
+ }
+]

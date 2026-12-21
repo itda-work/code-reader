@@ -155,6 +155,22 @@ func main() {
 				return c.References(str(0), line, col)
 			}
 			return c.Implementation(str(0), line, col)
+		case "Calls", "Types":
+			var line, col int
+			if len(args) > 2 {
+				json.Unmarshal(args[1], &line)
+				json.Unmarshal(args[2], &col)
+			}
+			if method == "Calls" {
+				return c.Calls(str(0), line, col, str(3), str(4))
+			}
+			return c.Types(str(0), line, col, str(3), str(4))
+		case "RelStats":
+			// for the size test: requests the pictures sent to servers
+			if m := c.LangManager(); m != nil {
+				return map[string]int64{"asked": m.RelStats()}, nil
+			}
+			return map[string]int64{}, nil
 		case "Outline":
 			return c.Outline(str(0))
 		case "Symbols":

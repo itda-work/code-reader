@@ -414,6 +414,32 @@ func (c *Core) UseCounts(path string, at []lsp.Position) (lsp.CountAnswer, error
 	return m.UseCounts(ctx, path, at), nil
 }
 
+// Calls answers one step of the call picture from the symbol at
+// path:line:col: side "in" gives its callers, "out" what it calls. name is
+// the symbol's name when the place is a node already drawn, "" for a place
+// in the code.
+func (c *Core) Calls(path string, line, col int, name, side string) (lsp.RelAnswer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.RelAnswer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.Calls(ctx, path, lsp.Position{Line: line, Col: col}, name, lsp.Side(side)), nil
+}
+
+// Types answers one step of the type picture: side "in" gives the types
+// above (parents, traits implemented), "out" the types below.
+func (c *Core) Types(path string, line, col int, name, side string) (lsp.RelAnswer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.RelAnswer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.Types(ctx, path, lsp.Position{Line: line, Col: col}, name, lsp.Side(side)), nil
+}
+
 // InlayTypes returns the inferred types of variables on lines from..to of path.
 func (c *Core) InlayTypes(path string, from, to int) (lsp.HintAnswer, error) {
 	m := c.manager()

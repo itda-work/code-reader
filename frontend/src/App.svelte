@@ -17,9 +17,13 @@
   import ContextMenu from "./components/ContextMenu.svelte";
   import TitleBar from "./components/TitleBar.svelte";
   import SearchPanel from "./components/SearchPanel.svelte";
+  import RelationPanel from "./components/RelationPanel.svelte";
+  import {
+    answerKey, centre, needed, ROOT, select as selectNode, showMore, toggle as toggleNode, type GraphView, type RelKind, type VNode,
+  } from "./lib/graph";
   import { scrollToLine } from "./lib/cm/editor";
   import { declsIn, OverlayController, stillThere, symbolPath, type Shown } from "./lib/inlays";
-  import type { Inlays, SearchOptions } from "./lib/bridge/types";
+  import type { Inlays, RelAnswer, RelNode, RelSide, SearchOptions } from "./lib/bridge/types";
 
   const backend = pickBackend();
   const history = new History();
@@ -96,6 +100,32 @@
     code?.paint(s, { counts: inlays.useCounts, types: inlays.inferredTypes });
   });
 
+  // relation pictures (⌃⌥H calls, ⌃H types)
+  interface RelStart {
+    view: GraphView;
+    loc: Location; // the code place where the picture was opened
+  }
+  interface Rel {
+    kind: RelKind;
+    lang: Lang;
+    /** null while the server indexes (or the first answer is on its way) */
+    view: GraphView | null;
+    pending?: { path: string; at: Spot; note: string };
+    start: RelStart | null;
+    stale: boolean;
+    rootNote: string;
+  }
+  let rel = $state<Rel | null>(null);
+  let relStart: RelStart | null = null; // kept after closing, for back/forward
+  const relAnswers = new Map<string, RelAnswer>();
+  let relVersion = $state(0);
+  let relFoot = $state(new Set<string>());
+  let relHeight = $state(0); // px; 0 = the list's height
+  let relMax = $state(false);
+  let relPanel = $state<RelationPanel>();
+  let relGen = 0; // answers asked before a new picture or a disk change are dropped
+  const relSite = new Map<string, number>(); // which call site an edge goes to next
+
   // text search (⇧⌘F)
   let searchOpen = $state(false);
   let searchInit = $state<SearchOptions>({ query: "", caseSensitive: false, word: false, regexp: false });
@@ -150,6 +180,7 @@
     const sel = v ? v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to) : "";
     if (sel && !sel.includes("\n")) searchInit = { ...searchInit, query: sel };
     panel = null;
+    rel = null;
     if (searchOpen) searchRef?.focusField();
     searchOpen = true;
   }
@@ -219,6 +250,12 @@
     }
     // the answer on screen is asked again once the server is settled
     if (panel && panel.kind !== "definition" && !panel.stale && panel.lang === st.lang && settled && panel.answer) askPanel(false);
+    if (rel && rel.lang === st.lang && settled) {
+      if (!rel.view && rel.pending) {
+        const p = rel.pending;
+        startRelation(rel.kind, p.path, p.at, rel.start?.loc ?? { path: p.path, start: p.at, end: p.at });
+      } else if ([...relAnswers.values()].some((a) => a.state === "counting") || rel.stale) relRefresh();
+    }
     if (picker === "symbols" && settled) pickerRef?.refresh();
     if (picker === "outline" && settled && outlineAnswer?.state !== "final" && file) loadOutline();
   }
@@ -253,20 +290,21 @@
     } else say(a.reason ?? "답이 없습니다.");
   }
 
-  /** Jump to a location inside the folder, recording it in back/forward. */
-  async function jumpTo(loc: Location, focusCode = true) {
+  /** Jump to a location inside the folder, recording it in back/forward
+   * (with the relation picture as it is now, when one is open; leaving is
+   * what the step being left showed). */
+  async function jumpTo(loc: Location, focusCode = true, leaving?: GraphView) {
     if (!loc.path) {
       say(`저장소 밖이라 열지 않습니다: ${loc.outside}`);
       return;
     }
     const top = Math.max(1, loc.start.line - 6);
-    if (file && file.path === loc.path && file.kind === "text") {
-      history.jump({ path: loc.path, line: top, target: loc.start.line }, code.currentLine());
-      syncNav();
-    } else {
-      await openFile(loc.path, top);
-    }
+    const fromLine = file ? code.currentLine() : undefined;
+    const place = { path: loc.path, line: top, target: loc.start.line, col: loc.start.col, graph: rel?.view ?? undefined };
+    if (!(file && file.path === loc.path && file.kind === "text")) await openFile(loc.path, top, false);
     if (file?.path === loc.path) {
+      history.jump(place, fromLine, leaving);
+      syncNav();
       code.revealRange(loc.start, loc.end);
       if (focusCode) code.focus();
     }
@@ -334,6 +372,7 @@
         else p.stale = true;
       }
     }
+    if (rel?.view && langsNow.has(rel.lang)) relRefresh();
     if (picker === "outline" && file && paths.has(file.path)) loadOutline();
     if (fileLang && langsNow.has(fileLang)) {
       overlays.forget(true);
@@ -346,6 +385,7 @@
     const h = here(at);
     if (!h) return;
     searchOpen = false;
+    rel = null;
     panel = {
       kind, title: kind === "references" ? "사용처" : "구현", what: kind === "references" ? "사용처" : "구현",
       subject: wordAt(h.at), path: h.path, at: h.at, lang: langOf(h.path), answer: null, stale: false,
@@ -357,6 +397,193 @@
   function closePanel() {
     panel = null;
     code.focus();
+  }
+
+
+  // ---- relation pictures ----
+
+  const relAsk = (kind: RelKind) => (kind === "calls" ? backend.calls : backend.types);
+  const relNodeAsk = (kind: RelKind, side: RelSide, n: RelNode) =>
+    relAsk(kind)(n.location.path!, n.location.start.line, n.location.start.col, n.name, side);
+
+  /** Open a picture from a place in the code (the caret by default). */
+  async function openRelation(kind: RelKind, at?: Spot) {
+    const h = here(at);
+    if (!h) return;
+    panel = null;
+    searchOpen = false;
+    const startLoc: Location = { path: h.path, start: h.at, end: h.at };
+    await startRelation(kind, h.path, h.at, startLoc);
+  }
+
+  async function startRelation(kind: RelKind, path: string, at: Spot, startLoc: Location) {
+    const my = ++relGen;
+    const lang = langOf(path);
+    rel = { kind, lang, view: null, pending: { path, at, note: "묻는 중…" }, start: null, stale: false, rootNote: "" };
+    const [ain, aout] = await Promise.all([relAsk(kind)(path, at.line, at.col, "", "in"), relAsk(kind)(path, at.line, at.col, "", "out")]);
+    if (my !== relGen || !rel) return;
+    if (ain.state === "counting" || aout.state === "counting") {
+      // nothing is drawn before the server is ready; asked again then
+      rel.pending = { path, at, note: "색인 중 — 언어 서버가 준비되면 그립니다" };
+      return;
+    }
+    const root = ain.root ?? aout.root;
+    if (!root) {
+      rel = null;
+      if (ain.state === "unavailable") return explainUnavailable({ ...ain, items: [] } as unknown as Answer);
+      say(ain.reason || aout.reason || (kind === "calls" ? "여기에는 언어 서버가 아는 함수가 없습니다." : "여기에는 언어 서버가 아는 타입이 없습니다."));
+      return;
+    }
+    relAnswers.clear();
+    relSite.clear();
+    relAnswers.set(answerKey("in", root), ain);
+    relAnswers.set(answerKey("out", root), aout);
+    const view = centre(kind, root);
+    relStart = { view, loc: startLoc };
+    rel = { kind, lang, view, start: relStart, stale: false, rootNote: "" };
+    relFoot = new Set();
+    relVersion++;
+    // the place where the picture was opened is the first step
+    history.setGraph(view, startLoc.start);
+    tick().then(() => relPanel?.focus());
+  }
+
+  /** Ask what the drawn picture still needs. */
+  async function relFill() {
+    const my = relGen;
+    for (let round = 0; round < 50 && rel?.view && my === relGen; round++) {
+      const want = needed(rel.view, relAnswers);
+      if (!want.length) return;
+      const kind = rel.view.kind;
+      await Promise.all(want.map(async ([side, n]) => {
+        const a = await relNodeAsk(kind, side, n).catch((e) => ({ state: "unavailable", reason: String(e), edges: [], outside: 0, asked: 0 } as unknown as RelAnswer));
+        if (my !== relGen) return;
+        relAnswers.set(answerKey(side, n), a);
+      }));
+      relVersion++;
+    }
+  }
+
+  /** A step: the picture changes and the code goes to loc; back/forward keeps both. */
+  async function relStep(next: GraphView, loc: Location | null) {
+    if (!rel?.view) return;
+    const before = rel.view;
+    rel.view = next;
+    relFill();
+    if (loc?.path) await jumpTo(loc, false, before);
+    else if (loc) say(`저장소 밖이라 열지 않습니다: ${loc.outside}`);
+    relPanel?.focus();
+  }
+
+  function relSelect(v: VNode) {
+    if (!rel?.view || !v.node) return;
+    if (v.key) relFoot = new Set([...relFoot, v.key]);
+    const next = selectNode(rel.view, v.path);
+    if (!v.node.location.path) {
+      rel.view = next;
+      say(`저장소 밖이라 열지 않습니다: ${v.node.location.outside}`);
+      return;
+    }
+    relStep(next, v.node.location);
+  }
+
+  function relRecentre(v: VNode) {
+    if (!rel?.view || !v.node?.location.path) return;
+    if (v.key) relFoot = new Set([...relFoot, v.key]);
+    relStep(centre(rel.view.kind, v.node), v.node.location);
+  }
+
+  /** An edge of the call picture: the calling line; several call sites take turns. */
+  function relEdge(v: VNode) {
+    if (!rel?.view || !v.sites?.length) return;
+    const i = relSite.get(v.path) ?? 0;
+    relSite.set(v.path, i + 1);
+    const site = v.sites[i % v.sites.length];
+    relStep(selectNode(rel.view, v.path), site);
+    const what = v.type === "elsewhere" ? "함수 밖 자리" : "부르는 자리";
+    if (v.sites.length > 1) say(`${what} ${(i % v.sites.length) + 1}/${v.sites.length}`);
+  }
+
+  function relToggle(v: VNode) {
+    if (!rel?.view) return;
+    rel.view = toggleNode(rel.view, v.path);
+    relVersion++;
+    relFill();
+  }
+
+  function relMore(v: VNode) {
+    if (!rel?.view || v.parent === null) return;
+    rel.view = showMore(rel.view, v.parent);
+    relVersion++;
+  }
+
+  function relHome() {
+    const st = rel?.start ?? relStart;
+    if (!st || !rel) return;
+    relStep(st.view, st.loc);
+  }
+
+  function closeRelation() {
+    rel = null;
+    relMax = false;
+    relGen++;
+    code.focus();
+  }
+
+  /** Back/forward came to a step that had a picture: show it as it was. */
+  function relRestore(g: GraphView) {
+    if (!rel || !rel.view) {
+      rel = { kind: g.kind, lang: langOf(g.root.location.path ?? ""), view: g, start: relStart, stale: false, rootNote: "" };
+    } else rel.view = g;
+    relVersion++;
+    relFill();
+  }
+
+  /** Disk changed: ask everything again keeping what is unfolded; the old picture stays, marked stale. */
+  async function relRefresh() {
+    if (!rel?.view) return;
+    const my = ++relGen;
+    rel.stale = true;
+    const kind = rel.view.kind;
+    const fresh = new Map<string, RelAnswer>();
+    let view = rel.view;
+    const [ain, aout] = await Promise.all((["in", "out"] as RelSide[]).map((side) => relNodeAsk(kind, side, view.root)));
+    if (my !== relGen || !rel?.view) return;
+    if (ain.state === "counting" || aout.state === "counting") return; // asked again when the server is ready
+    const root = ain.root ?? aout.root;
+    if (!root) {
+      rel.stale = false;
+      rel.rootNote = ain.gone || aout.gone ? `시작한 심볼 「${view.root.name}」이(가) 사라졌습니다` : ain.reason || "시작한 심볼을 찾지 못했습니다";
+      relVersion++;
+      return;
+    }
+    rel.rootNote = "";
+    view = { ...rel.view, root };
+    fresh.set(answerKey("in", root), ain);
+    fresh.set(answerKey("out", root), aout);
+    for (let round = 0; round < 50; round++) {
+      const want = needed(view, fresh);
+      if (!want.length) break;
+      await Promise.all(want.map(async ([side, n]) => fresh.set(answerKey(side, n), await relNodeAsk(kind, side, n))));
+      if (my !== relGen || !rel?.view) return;
+    }
+    relAnswers.clear();
+    for (const [k, v] of fresh) relAnswers.set(k, v);
+    rel.view = { ...rel.view, root };
+    rel.stale = false;
+    relVersion++;
+  }
+
+  function relKeyOpen(e: KeyboardEvent): boolean {
+    // ⌃⌥H calls, ⌃H types (as in PyCharm). ⌃H while typing in a field is the
+    // field's own (delete the character before).
+    if (!e.ctrlKey || e.metaKey || e.shiftKey || e.code !== "KeyH") return false;
+    const a = document.activeElement as HTMLElement | null;
+    const typing = !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable);
+    if (typing && !e.altKey) return false;
+    if (quick || picker !== null || menu !== null) return false;
+    openRelation(e.altKey ? "calls" : "types");
+    return true;
   }
 
   async function loadOutline() {
@@ -391,6 +618,8 @@
       { label: "정의로 가기", keys: "⌘B", action: () => goDefinition(at), disabled: !ok },
       { label: "구현으로 가기", keys: "⌥⌘B", action: () => showList("implementation", at), disabled: !ok },
       { label: "사용처 찾기", keys: "⌥F7", action: () => showList("references", at), disabled: !ok },
+      { label: "호출 관계 그림", keys: "⌃⌥H", action: () => openRelation("calls", at), disabled: !ok },
+      { label: "타입 관계 그림", keys: "⌃H", action: () => openRelation("types", at), disabled: !ok },
       { label: "개요", keys: "⌘F12", action: openOutline, disabled: !ok },
       { label: "심볼 찾기", keys: "⌥⌘O", action: openSymbols },
     ];
@@ -425,6 +654,9 @@
       panel = null;
       picker = null;
       searchOpen = false;
+      rel = null;
+      relStart = null;
+      relAnswers.clear();
       overlays.setFile("");
       fileOutline = null;
       trustDismissed = false;
@@ -502,12 +734,16 @@
   async function goBack() {
     const p = history.back(file ? code.currentLine() : undefined);
     if (p) await openFile(p.path, p.line, false);
+    if (p?.target !== undefined && file?.path === p.path) code.placeCaret({ line: p.target, col: p.col ?? 0 });
+    if (p?.graph) relRestore(p.graph);
     syncNav();
   }
 
   async function goForward() {
     const p = history.forward(file ? code.currentLine() : undefined);
     if (p) await openFile(p.path, p.line, false);
+    if (p?.target !== undefined && file?.path === p.path) code.placeCaret({ line: p.target, col: p.col ?? 0 });
+    if (p?.graph) relRestore(p.graph);
     syncNav();
   }
 
@@ -529,8 +765,19 @@
   }
 
   function onkey(e: KeyboardEvent) {
+    if (relKeyOpen(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.ctrlKey) return;
     const overlay = quick || picker !== null || menu !== null;
+    if (e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && rel && !overlay) {
+      closeRelation();
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // PyCharm macOS keymap. With ⌥ held, e.key is a symbol, so use e.code.
     if (e.altKey && !e.metaKey && !e.shiftKey && e.key === "F7") {
       if (!overlay) showList("references");
@@ -697,6 +944,15 @@
           };
         },
         search: () => (searchOpen ? searchRef?.probe() ?? null : null),
+        relation: () => (rel ? {
+          kind: rel.kind, pending: rel.pending?.note ?? null, stale: rel.stale, rootNote: rel.rootNote, maximised: relMax, height: relHeight,
+          view: rel.view ? { root: rel.view.root.name, selected: rel.view.selected, expanded: rel.view.expanded.length } : null,
+          ...(rel.view ? relPanel?.probe() ?? {} : {}),
+        } : null),
+        relPanel: () => relPanel,
+        /** back/forward entries (tests): index and places, without the pictures */
+        history: () => ({ index: (history as any).index, entries: (history as any).entries.map((e: any) => ({ path: e.path, line: e.line, target: e.target, col: e.col, graph: e.graph?.root?.name ?? null })) }),
+        relSelectPath: (path: string) => { const v = relPanel?.probe().nodes.find((n: any) => n.path === path); return v; },
         /** Coordinates of a drawn element, for real clicks. */
         coordsOfSel: (sel: string, n = 0) => {
           const e = document.querySelectorAll(sel)[n] as HTMLElement | undefined;
@@ -783,7 +1039,8 @@
   {/if}
 
   <main class="main">
-    <div class={["code", { hidden: !file || file.kind !== "text", "with-panel": !!panel || searchOpen }]}>
+    <div class={["code", { hidden: !file || file.kind !== "text", "with-panel": !!panel || searchOpen || !!rel }]}
+      style={rel && relHeight && !relMax ? `bottom: ${relHeight}px` : ""}>
       {#if showTrustBand && trustInfo}
         <TrustBand info={trustInfo} ontrust={() => setTrust(true)} ondismiss={() => (trustDismissed = true)} />
       {/if}
@@ -797,7 +1054,28 @@
           oncontext={(at, x, y) => (menu = { x, y, at })} />
       </div>
     </div>
-    {#if panel}
+    {#if rel}
+      <div class={["bottom", { max: relMax }]} style={relHeight && !relMax ? `height: ${relHeight}px` : ""}>
+        {#if rel.view}
+          <RelationPanel bind:this={relPanel} view={rel.view} answers={relAnswers} version={relVersion} stale={rel.stale} rootNote={rel.rootNote}
+            footprints={relFoot} maximised={relMax} onselect={relSelect} onfocusnode={(v) => { if (rel?.view) rel.view = selectNode(rel.view, v.path); }}
+            onrecentre={relRecentre} onedge={relEdge} ontoggle={relToggle} onmore={relMore} onhome={relHome} onclose={closeRelation}
+            onmaximise={() => { relMax = !relMax; tick().then(() => relPanel?.fit()); }}
+            onresize={(dy) => {
+              const h = (document.querySelector(".main") as HTMLElement).clientHeight;
+              relHeight = Math.min(h - 60, Math.max(120, (relHeight || h * 0.36) + dy));
+            }} />
+        {:else}
+          <div class="rel-pending" data-testid="relation-pending">
+            <b>{rel.kind === "calls" ? "호출 관계" : "타입 관계"}</b>
+            <span class="dim">{rel.pending?.note}</span>
+            {#if rel.pending?.note.startsWith("색인")}<span class="spin"></span>{/if}
+            <span class="grow"></span>
+            <button class="icon" onclick={closeRelation}>닫기</button>
+          </div>
+        {/if}
+      </div>
+    {:else if panel}
       <div class="bottom">
         <LocationList bind:this={list} title={panel.title} what={panel.what} subject={panel.subject} answer={panel.answer} stale={panel.stale}
           showLimit={panel.kind !== "definition"} onopen={async (l) => { await jumpTo(l, false); list?.focus(); }} onclose={closePanel} />
@@ -1023,6 +1301,21 @@
     bottom: 0;
     height: 36%;
     z-index: 2;
+  }
+  .bottom.max {
+    top: 0;
+    height: auto;
+  }
+  .rel-pending {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 100%;
+    padding: 6px 12px;
+    background: var(--panel);
+    border-top: 1px solid #44475a;
+    align-content: flex-start;
+    flex-wrap: wrap;
   }
   .lang.ready {
     color: var(--muted);

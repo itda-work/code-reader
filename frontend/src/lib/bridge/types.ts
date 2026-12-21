@@ -206,6 +206,47 @@ export interface SearchDone {
   error?: string;
 }
 
+// Relation pictures (internal/lsp/hierarchy.go). "in" is the left side
+// (callers, types above), "out" the right side (callees, types below).
+export type RelSide = "in" | "out";
+
+export interface RelNode {
+  name: string;
+  kind: string;
+  detail?: string;
+  /** the type, impl or class around it, else the file; empty outside the folder */
+  container?: string;
+  /** the symbol's name; path inside the folder, outside otherwise (never opened) */
+  location: Location;
+  /** which of the symbols of this name in this container (a name defined twice, overloads); absent = 0 */
+  nth?: number;
+}
+
+export interface RelEdge {
+  node: RelNode;
+  /** call sites, in the caller's file */
+  sites?: Location[];
+}
+
+export interface RelAnswer {
+  state: AnswerState;
+  reason?: string;
+  server: LangStatus;
+  root?: RelNode;
+  /** the symbol asked for by name is not in its file any more */
+  gone?: boolean;
+  edges: RelEdge[];
+  outside: number;
+  /** the server does not tell this side: not "none" */
+  unsupported?: string;
+  via?: string;
+  asked: number;
+  /** callers only: the number of uses (the count at the end of the line) */
+  uses?: number;
+  /** callers only: the uses that are no caller's call site (outside any function) */
+  elsewhere?: Location[];
+}
+
 export interface TrustInfo {
   path: string;
   trusted: boolean;
@@ -250,6 +291,11 @@ export interface Backend {
   /** Subscribe to language-server state changes. */
   onLangStatus(cb: (st: LangStatus) => void): () => void;
   onLangChanged(cb: (ch: LangChanged) => void): () => void;
+
+  /** One step of the call picture from the symbol at path:line:col. name: the node's name ("" from the code). */
+  calls(path: string, line: number, col: number, name: string, side: RelSide): Promise<RelAnswer>;
+  /** One step of the type picture. */
+  types(path: string, line: number, col: number, name: string, side: RelSide): Promise<RelAnswer>;
 
   useCounts(path: string, at: Position[]): Promise<CountAnswer>;
   inlayTypes(path: string, from: number, to: number): Promise<HintAnswer>;
