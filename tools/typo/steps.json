@@ -1,0 +1,41 @@
+[
+ {
+  "label": "app ready",
+  "wait": "document.body.dataset.ready === '1' && window.__cr && __cr.state().listing !== null",
+  "timeout": 20000
+ },
+ {
+  "label": "open sample",
+  "eval": "__cr.setSidebar(false); await __cr.open('sample.rs'); return true"
+ },
+ {
+  "label": "font loaded",
+  "wait": "__cr.state().path === 'sample.rs' && document.fonts.status === 'loaded' && __cr.state().font && !__cr.state().font.fallback",
+  "timeout": 10000
+ },
+ {
+  "sleep": 400
+ },
+ {
+  "label": "state",
+  "eval": "return __cr.state()",
+  "save": "state"
+ },
+ {
+  "label": "geometry",
+  "eval": "return __cr.geometry()",
+  "save": "geometry"
+ },
+ {
+  "label": "with indent guides (reference)",
+  "snapshot": "surface-guides.png"
+ },
+ {
+  "label": "hide indent guides",
+  "eval": "document.querySelector('.cm-editor').style.setProperty('--indent-guide', 'transparent'); await new Promise(r => setTimeout(r, 200)); return true"
+ },
+ {
+  "label": "glyphs only (gated)",
+  "snapshot": "surface.png"
+ }
+]

@@ -2,3 +2,11 @@
 .scratch/
 node_modules/
 __pycache__/
+# Wails build output and generated files
+build/bin/
+frontend/dist/*
+!frontend/dist/.gitkeep
+frontend/wailsjs/
+frontend/package.json.md5
+# Wails writes its default icon here on first build; ours comes with the name (#11)
+build/appicon.png

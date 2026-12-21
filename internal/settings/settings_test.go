@@ -1,0 +1,67 @@
+package settings
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDataDirEnv(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv(EnvDataDir, d)
+	got, err := DataDir()
+	if err != nil || got != d {
+		t.Fatalf("%q %v", got, err)
+	}
+	t.Setenv(EnvDataDir, "")
+	got, _ = DataDir()
+	if filepath.Base(got) != BundleID {
+		t.Fatalf("default data dir %q", got)
+	}
+}
+
+func TestLoadSaveRecent(t *testing.T) {
+	s := NewStore(filepath.Join(t.TempDir(), "nested"))
+	st, err := s.Load()
+	if err != nil || st.Typography != DefaultTypography() || len(st.RecentRepos) != 0 {
+		t.Fatalf("defaults: %+v %v", st, err)
+	}
+	for i := 0; i < MaxRecent+3; i++ {
+		if _, err := s.AddRecent(filepath.Join("/repos", string(rune('a'+i)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, _ := s.AddRecent("/repos/c") // move to front
+	if len(list) != MaxRecent || list[0] != "/repos/c" || list[1] != "/repos/m" {
+		t.Fatalf("recent: %v", list)
+	}
+	st, err = s.Load()
+	if err != nil || st.RecentRepos[0] != "/repos/c" || st.Typography.LineHeight != 23 {
+		t.Fatalf("reload: %+v %v", st, err)
+	}
+}
+
+func TestPartialAndBrokenFile(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	if err := os.WriteFile(s.Path(), []byte(`{"typography":{"fontPath":"/fonts/x.ttf"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Load()
+	if err != nil || st.Typography.FontPath != "/fonts/x.ttf" || st.Typography.FontSize != 16 || st.Typography.FontFamily == "" {
+		t.Fatalf("partial: %+v %v", st, err)
+	}
+	if err := os.WriteFile(s.Path(), []byte(`{not json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err = s.Load()
+	if err == nil || st.Typography != DefaultTypography() {
+		t.Fatalf("broken: %+v %v", st, err)
+	}
+	if _, err := s.AddRecent("/r"); err == nil {
+		t.Fatal("AddRecent overwrote a broken settings file")
+	}
+	if b, _ := os.ReadFile(s.Path()); string(b) != `{not json` {
+		t.Fatalf("broken file was rewritten: %q", b)
+	}
+}

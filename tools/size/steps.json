@@ -1,0 +1,14 @@
+[
+ {"label": "ready, empty state", "wait": "document.body.dataset.ready === '1' && window.__cr && __cr.state().repo === null", "timeout": 20000},
+ {"label": "open repository -> first tree screen (with main-thread stall probe)",
+  "eval": "let last = performance.now(), maxGap = 0; const iv = setInterval(() => { const n = performance.now(); maxGap = Math.max(maxGap, n - last); last = n; }, 5); const t0 = performance.now(); const p = __cr.openRepo(SIZE_REPO); while (!document.querySelector('.tree .row')) await new Promise(r => setTimeout(r, 1)); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); const ms = performance.now() - t0; await p; clearInterval(iv); return { ms, maxGapMs: maxGap, files: __cr.state().listing, source: __cr.state().listSource, candidates: __cr.state().listCandidates, confirmMs: __cr.state().listConfirmMs }",
+  "save": "open"},
+ {"label": "quick open: per keystroke",
+  "eval": "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', metaKey: true, bubbles: true })); while (!document.querySelector('[data-testid=quick-open-input]')) await new Promise(r => setTimeout(r, 1)); const i = document.querySelector('[data-testid=quick-open-input]'); const out = []; for (const c of 'pkg07mod12item3') { const t0 = performance.now(); i.value += c; i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise(r => requestAnimationFrame(() => r())); out.push({ c, ms: +(performance.now() - t0).toFixed(2), rankMs: +document.querySelector('.foot').dataset.ms, first: document.querySelector('.box .item')?.textContent }); } i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return out",
+  "save": "quick"},
+ {"label": "open the 10 000-line file",
+  "eval": "const t0 = performance.now(); await __cr.open('big.rs'); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return { ms: performance.now() - t0, lines: __cr.state().docLines, first: __cr.state().firstLine }",
+  "save": "big"},
+ {"label": "scroll to the end of the big file", "eval": "const t0 = performance.now(); __cr.scrollTo(9990); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return { ms: performance.now() - t0, line: __cr.state().line }", "save": "bigScroll"},
+ {"snapshot": "size-final.png"}
+]

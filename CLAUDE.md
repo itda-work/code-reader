@@ -6,12 +6,22 @@
 - 열린 일(할 일, 결함, 미룬 것, 결정이 필요한 것): GitHub 이슈 `itda-work/code-reader`. 로컬 파일로 관리하지 않는다.
 - 맡은 일: `docs/briefs/`의 지시서. 결과는 `docs/reports/`에 쓴다.
 - 스파이크 코드: `spikes/<이름>/`
+- 앱 코드: `main.go`와 `app.go`(Wails를 아는 Go 코드 전부), `internal/`(코어), `frontend/`(화면), `tools/`(시험 도구)
+- 명령: `make dev`, `make build`, `make test`, `make typo`. 그 밖에 `make e2e`, `make size`
 - 임시 파일: `.scratch/`. 커밋하지 않는다.
 
 ## 일하는 방식
 
 - 오케스트레이터가 지시서를 쓰고, 구현은 새 herdr pane의 구현자(`cc`, opus, medium)에게 맡긴다.
 - 구현자는 커밋, 푸시, 이슈 쓰기를 하지 않는다. 오케스트레이터가 결과를 확인한 뒤 커밋하고 이슈에 요약을 남긴다.
+
+## 코드에서 지킬 것
+
+- 연 저장소는 신뢰하지 않는다. git은 `internal/gitlist`에서만 부르고, 방어 옵션과 환경을 붙이는 `gitlist.Command`로만 만든다.
+- 화면에 닿는 파일 내용은 `repo.Read`에서만 나온다. 목록에는 연 폴더 안에 실제로 있다고 확인한 이름만 넣는다.
+- `internal/`은 Wails를 import하지 않는다. 화면에서 Wails를 아는 곳은 `frontend/src/lib/bridge/wails.ts`뿐이다.
+- 저장소가 지정한 명령을 실행하거나 저장소 밖을 읽을 수 있는 길을 막았다고 말하려면, 막지 않았을 때 실제로 일어나는 것을 먼저 보이는 시험(양성 대조)을 둔다.
+- 코드 면의 글꼴, 줄 높이, 여백을 건드리면 `make typo`를 돌린다.
 
 ## 금지선
 

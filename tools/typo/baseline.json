@@ -1,0 +1,15 @@
+{
+  "source": "docs/reports/0a-typography.md, closest variant snap=off smooth=auto lh=23px ko=sdneo (measurements of .scratch/0a/run2)",
+  "tolerance": {
+    "line_pitch": 0.05,
+    "char_pitch": 0.02,
+    "stem_width": 0.1,
+    "ink_density": 0.03,
+    "hangul_advance": 0.5
+  },
+  "scales": {
+    "1": {"line_pitch": 23.005, "char_pitch": 9.603, "stem_width": 2.13, "ink_density": 0.646, "hangul_advance": 14.0, "hangul_density": 0.605},
+    "2": {"line_pitch": 23.005, "char_pitch": 9.603, "stem_width": 1.903, "ink_density": 0.753, "hangul_advance": 13.75, "hangul_density": 0.716}
+  },
+  "pycharm_reference_1x": {"line_pitch": 23.008, "char_pitch": 9.605, "stem_width": 2.12, "ink_density": 0.642, "hangul_advance": 14.0, "hangul_density": 0.625}
+}

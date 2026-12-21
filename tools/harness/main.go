@@ -1,0 +1,180 @@
+// Command harness serves the built screen (frontend/dist) and the real Go core
+// over plain HTTP, for tests that drive the screen in an off-screen web view
+// without starting the Wails app (which would take focus).
+//
+// The screen picks this transport when the page URL has ?harness=1. The core
+// calls are the same ones the Wails binding exposes; the folder dialog and the
+// window title are not available here.
+//
+//	harness -dist frontend/dist -data .scratch/data-x [-addr 127.0.0.1:0] [repo]
+//
+// It prints "listening http://..." on stdout once ready.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/itda-work/code-reader/internal/core"
+	"github.com/itda-work/code-reader/internal/fonts"
+)
+
+type hub struct {
+	mu   sync.Mutex
+	subs map[chan []byte]struct{}
+}
+
+var verboseLog bool
+
+func (h *hub) Emit(name string, data any) {
+	b, _ := json.Marshal(map[string]any{"name": name, "data": data})
+	if verboseLog {
+		log.Printf("event %s", b)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch := range h.subs {
+		select {
+		case ch <- b:
+		default:
+		}
+	}
+}
+
+func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "no streaming", 500)
+		return
+	}
+	ch := make(chan []byte, 16)
+	h.mu.Lock()
+	h.subs[ch] = struct{}{}
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.subs, ch)
+		h.mu.Unlock()
+	}()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprint(w, ": ok\n\n")
+	fl.Flush()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case b := <-ch:
+			fmt.Fprintf(w, "data: %s\n\n", b)
+			fl.Flush()
+		}
+	}
+}
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:0", "listen address")
+	dist := flag.String("dist", "frontend/dist", "built screen")
+	data := flag.String("data", "", "settings folder (required; keep it under .scratch/)")
+	name := flag.String("name", "code-reader", "app name")
+	verbose := flag.Bool("v", false, "log calls and events to stderr")
+	noPyCharm := flag.Bool("no-pycharm-font", false, "do not look for the font in PyCharm (to see the fallback state)")
+	flag.Parse()
+	verboseLog = *verbose
+	if *data == "" {
+		log.Fatal("-data is required")
+	}
+	var cands []string // nil: the usual PyCharm locations
+	if *noPyCharm {
+		cands = []string{}
+	}
+	c := core.New(core.Options{Name: *name, DataDir: *data, Args: flag.Args(), FontCandidates: cands})
+	h := &hub{subs: map[chan []byte]struct{}{}}
+	c.SetEmitter(h)
+
+	var title struct {
+		sync.Mutex
+		v string
+	}
+	call := func(method string, args []json.RawMessage) (any, error) {
+		str := func(i int) string {
+			var s string
+			if i < len(args) {
+				json.Unmarshal(args[i], &s)
+			}
+			return s
+		}
+		switch method {
+		case "Info":
+			return c.Info(), nil
+		case "Typography":
+			return c.Typography(), nil
+		case "OpenRepo":
+			return c.OpenRepo(str(0))
+		case "PickRepo":
+			return "", nil
+		case "CurrentRepo":
+			return c.CurrentRepo(), nil
+		case "RecentRepos":
+			return c.RecentRepos(), nil
+		case "ListFiles":
+			return c.ListFiles()
+		case "ReadFile":
+			return c.ReadFile(str(0))
+		case "WatchFile":
+			return nil, c.WatchFile(str(0), str(1))
+		case "SetTitle":
+			title.Lock()
+			title.v = str(0)
+			title.Unlock()
+			return nil, nil
+		}
+		return nil, fmt.Errorf("unknown method %q", method)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/events", h.serve)
+	mux.HandleFunc("GET /api/title", func(w http.ResponseWriter, r *http.Request) {
+		title.Lock()
+		defer title.Unlock()
+		json.NewEncoder(w).Encode(title.v)
+	})
+	mux.HandleFunc("POST /api/{method}", func(w http.ResponseWriter, r *http.Request) {
+		var args []json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&args); err != nil && err.Error() != "EOF" {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		v, err := call(r.PathValue("method"), args)
+		if *verbose && r.PathValue("method") != "ListFiles" {
+			log.Printf("call %s %s err=%v", r.PathValue("method"), args, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"value": v})
+	})
+	static := http.FileServer(http.Dir(*dist))
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".html") || r.URL.Path == "/" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		static.ServeHTTP(w, r)
+	}))
+
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("listening http://%s/\n", ln.Addr())
+	os.Stdout.Sync()
+	log.Fatal(http.Serve(ln, fonts.Middleware(c.FontChoice)(mux)))
+}

@@ -1,0 +1,42 @@
+:root {
+  --bg: #292a35;
+  --panel: #21222c;
+  --panel-border: #191a21;
+  --fg: #f8f8f3;
+  --muted: #a3a4b7;
+  --dim: #6b6d82;
+  --accent: #8be9fd;
+  --warn: #ffb86c;
+  --error: #ff6e6e;
+  --row-active: #3a3c4e;
+  --row-focus: #44475a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body, #app { margin: 0; height: 100%; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+button {
+  font: inherit;
+  color: var(--fg);
+  background: #343746;
+  border: 1px solid #44475a;
+  border-radius: 4px;
+  padding: 4px 10px;
+}
+button:hover { background: #3d4052; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+kbd {
+  font: 11px ui-monospace, Menlo, monospace;
+  border: 1px solid #44475a;
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  padding: 0 4px;
+  color: var(--muted);
+}

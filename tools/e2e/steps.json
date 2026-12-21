@@ -1,0 +1,168 @@
+[
+ {
+  "label": "ready, no repository, recent list shown",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === null && document.querySelector('.recent button')",
+  "timeout": 20000
+ },
+ {
+  "label": "open from recent list",
+  "eval": "document.querySelector('.recent button').click(); return true"
+ },
+ {
+  "label": "tree first screen",
+  "wait": "__cr.state().listing !== null && document.querySelectorAll('.tree .row').length > 0",
+  "timeout": 5000,
+  "save": "openMs"
+ },
+ {
+  "label": "listing",
+  "eval": "return { n: __cr.state().listing, source: __cr.state().listSource, rows: [...document.querySelectorAll('.tree .row')].map(r => r.dataset.path) }",
+  "save": "listing"
+ },
+ {
+  "label": "expand src",
+  "eval": "document.querySelector('.tree .row[data-path=\"src\"]').click(); return true"
+ },
+ {
+  "label": "src expanded",
+  "wait": "document.querySelector('.tree .row[data-path=\"src/lib.rs\"]')"
+ },
+ {
+  "label": "open src/lib.rs from tree",
+  "eval": "document.querySelector('.tree .row[data-path=\"src/lib.rs\"]').click(); return true"
+ },
+ {
+  "label": "lib.rs shown",
+  "wait": "__cr.state().path === 'src/lib.rs' && __cr.state().docLines > 300"
+ },
+ {
+  "label": "title and tree mark",
+  "eval": "return { title: __cr.state().title, current: document.querySelector('.tree .row.current')?.dataset.path }",
+  "save": "afterTreeOpen"
+ },
+ {
+  "label": "scroll to line 120",
+  "eval": "__cr.scrollTo(120); await new Promise(r => setTimeout(r, 300)); return __cr.state().line",
+  "save": "lineBeforeLeave"
+ },
+ {
+  "label": "tree keyboard: down + Enter opens next file",
+  "eval": "const t = document.querySelector('.tree'); t.focus(); const k = (key) => t.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); k('ArrowDown'); k('Enter'); return true"
+ },
+ {
+  "label": "main.rs shown",
+  "wait": "__cr.state().path === 'src/main.rs'"
+ },
+ {
+  "label": "quick open (cmd+P)",
+  "eval": "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', metaKey: true, bubbles: true })); return true"
+ },
+ {
+  "label": "quick open visible",
+  "wait": "document.querySelector('[data-testid=quick-open-input]')"
+ },
+ {
+  "label": "type 'pyap'",
+  "eval": "const i = document.querySelector('[data-testid=quick-open-input]'); for (const c of 'pyap') { i.value += c; i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise(r => setTimeout(r, 30)); } return [...document.querySelectorAll('.box .item')].map(e => e.textContent)",
+  "save": "quickResults"
+ },
+ {
+  "label": "Enter",
+  "eval": "document.querySelector('[data-testid=quick-open-input]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true"
+ },
+ {
+  "label": "app.py shown",
+  "wait": "__cr.state().path === 'py/app.py' && !__cr.state().quick"
+ },
+ {
+  "label": "back (cmd+[)",
+  "eval": "window.dispatchEvent(new KeyboardEvent('keydown', { key: '[', code: 'BracketLeft', metaKey: true, bubbles: true })); return true"
+ },
+ {
+  "label": "back to main.rs",
+  "wait": "__cr.state().path === 'src/main.rs'"
+ },
+ {
+  "label": "back again",
+  "eval": "window.dispatchEvent(new KeyboardEvent('keydown', { key: '[', code: 'BracketLeft', metaKey: true, bubbles: true })); return true"
+ },
+ {
+  "label": "back to lib.rs at the reading line",
+  "wait": "__cr.state().path === 'src/lib.rs' && __cr.state().line === 120",
+  "save": "backMs"
+ },
+ {
+  "label": "forward (cmd+])",
+  "eval": "window.dispatchEvent(new KeyboardEvent('keydown', { key: ']', code: 'BracketRight', metaKey: true, bubbles: true })); await new Promise(r => setTimeout(r, 300)); return __cr.state().path",
+  "save": "forwardPath"
+ },
+ {
+  "label": "back to lib.rs",
+  "eval": "window.dispatchEvent(new KeyboardEvent('keydown', { key: '[', code: 'BracketLeft', metaKey: true, bubbles: true })); await new Promise(r => setTimeout(r, 300)); return __cr.state()",
+  "save": "beforeDiskChange"
+ },
+ {
+  "label": "mark time before change",
+  "eval": "window.__t0 = Date.now(); return 1"
+ },
+ {
+  "label": "change lib.rs on disk (the shell step may hand Hangul over decomposed; compare NFC)",
+  "sh": "python3 -c \"import sys,pathlib; p=pathlib.Path(sys.argv[1]); t=p.read_text(); p.write_text('//! 디스크에서 바뀐 첫 줄\\n' + t.split('\\n',1)[1])\" \"$E2E_REPO/src/lib.rs\""
+ },
+ {
+  "label": "screen follows within 2 s",
+  "wait": "(__cr.state().firstLine || '').normalize('NFC') === '//! 디스크에서 바뀐 첫 줄'",
+  "timeout": 2000,
+  "save": "followMs"
+ },
+ {
+  "label": "time from change to screen",
+  "eval": "return __cr.state().reloadedAt - __t0",
+  "save": "changeToScreenMs"
+ },
+ {
+  "label": "reading line kept",
+  "eval": "return __cr.state().line",
+  "save": "lineAfterChange"
+ },
+ {
+  "label": "binary file panel",
+  "eval": "await __cr.open('assets/blob.bin'); return { kind: __cr.state().kind, panel: document.querySelector('.panel h2')?.textContent }",
+  "save": "binary"
+ },
+ {
+  "label": "non-UTF-8 file banner",
+  "eval": "await __cr.open('latin1.txt'); return { kind: __cr.state().kind, banner: document.querySelector('.banner')?.textContent, first: __cr.state().firstLine }",
+  "save": "latin1"
+ },
+ {
+  "label": "new file on disk, window focus refreshes list",
+  "sh": "printf 'new\\n' > \"$E2E_REPO/added.txt\""
+ },
+ {
+  "label": "focus event",
+  "eval": "window.dispatchEvent(new Event('focus')); return true"
+ },
+ {
+  "label": "list refreshed",
+  "wait": "document.querySelector('.tree .row[data-path=\"added.txt\"]')",
+  "timeout": 3000
+ },
+ {
+  "label": "find panel (cmd+F): Korean labels, no replace",
+  "eval": "await __cr.open('src/lib.rs'); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', metaKey: true, bubbles: true })); await new Promise(r => setTimeout(r, 200)); const p = document.querySelector('.cm-search'); return { open: !!p, replace: !!p?.querySelector('[name=replace]'), placeholder: p?.querySelector('[name=search]')?.placeholder, buttons: [...p.querySelectorAll('button')].map(b => b.textContent.trim() || b.getAttribute('aria-label')), labels: [...p.querySelectorAll('label')].map(l => l.textContent.trim()) }",
+  "save": "find"
+ },
+ {
+  "label": "find panel snapshot",
+  "snapshot": "e2e-find.png"
+ },
+ {
+  "label": "no caret, not editable",
+  "eval": "const c = document.querySelector('.cm-content'); return { editable: c.contentEditable, caret: getComputedStyle(c).caretColor }",
+  "save": "readonly"
+ },
+ {
+  "snapshot": "e2e-final.png"
+ }
+]
