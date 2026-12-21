@@ -42,10 +42,18 @@
   let svgBox = $state<HTMLDivElement>();
   let listBox = $state<HTMLDivElement>();
 
+  /** marks for the size test's breakdown of the first picture (window.__relProf = []) */
+  const prof = (name: string) => {
+    const a = (globalThis as any).__relProf;
+    if (Array.isArray(a)) a.push([name, performance.now()]);
+  };
   const nodes = $derived.by(() => {
     void version;
+    prof("build");
     const vs = build(view, answers);
+    prof("layout");
     const bounds = layout(vs);
+    prof("laid out");
     return { vs, bounds, byPath: new Map(vs.map((v) => [v.path, v])) };
   });
   const rows = $derived(listOrder(nodes.vs));
@@ -68,8 +76,9 @@
     const r = svgBox?.getBoundingClientRect();
     if (!r || !r.width) return;
     const b = nodes.bounds;
-    // room for the fold buttons and the direction words at the top corners
-    const w = b.maxX - b.minX + 80, h = b.maxY - b.minY + 70;
+    // room for the fold buttons beside the outer nodes (the direction words
+    // are above the drawing area now)
+    const w = b.maxX - b.minX + 80, h = b.maxY - b.minY + 24;
     k = Math.min(1.25, Math.max(0.15, Math.min(r.width / w, r.height / h)));
     tx = r.width / 2 - ((b.minX + b.maxX) / 2) * k;
     ty = r.height / 2 - ((b.minY + b.maxY) / 2) * k;
@@ -80,7 +89,12 @@
     void nodes;
     if (key !== fitted && svgBox) {
       fitted = key;
-      tick().then(fit);
+      prof("drawn");
+      tick().then(() => {
+        prof("fit");
+        fit();
+        requestAnimationFrame(() => prof("frame"));
+      });
     }
   });
   // Keep the chosen node and the nodes that just came in view: after an
@@ -281,6 +295,13 @@
   </header>
   <div class="limit" data-testid="relation-limit">{limit}</div>
   {#if mode === "graph"}
+    <!-- outside the drawing area, so no node can go under them; fit and
+         keeping in view measure the area below -->
+    <div class="dirbar">
+      <span class="dir-word" data-testid="relation-dir-left">← {dirs[0]}</span>
+      <span class="hint" data-testid="relation-hint">끌어서 옮기기 · ⌘휠이나 두 손가락 벌리기로 확대 · 두 번 누르면 가운데로</span>
+      <span class="dir-word" data-testid="relation-dir-right">{dirs[1]} →</span>
+    </div>
     <div class="canvas" bind:this={svgBox} onpointerdown={down} onpointermove={move} onpointerup={up} onwheel={wheel} role="presentation">
       <svg width="100%" height="100%">
         <g transform="translate({tx},{ty}) scale({k})">
@@ -331,9 +352,6 @@
           {/each}
         </g>
       </svg>
-      <span class="dir-word left" data-testid="relation-dir-left">← {dirs[0]}</span>
-      <span class="dir-word right" data-testid="relation-dir-right">{dirs[1]} →</span>
-      <span class="hint">끌어서 옮기기 · ⌘휠이나 두 손가락 벌리기로 확대 · 두 번 누르면 가운데로</span>
     </div>
   {:else}
     <div class="list" bind:this={listBox} tabindex="0" onkeydown={listKey} role="tree" aria-label="관계 목록" data-testid="relation-list">
@@ -428,21 +446,25 @@
   svg {
     display: block;
   }
-  .dir-word {
-    position: absolute;
-    top: 6px;
-    padding: 1px 6px;
-    border-radius: 3px;
-    background: color-mix(in srgb, var(--panel) 85%, transparent);
-    color: var(--muted);
+  .dirbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 2px 10px;
     font-size: 11px;
-    pointer-events: none;
+    white-space: nowrap;
   }
-  .dir-word.left {
-    left: 10px;
+  .dir-word {
+    flex: none;
+    color: var(--muted);
   }
-  .dir-word.right {
-    right: 10px;
+  .hint {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+    color: var(--dim);
   }
   .edge.dashed {
     stroke-dasharray: 4 3;
@@ -450,14 +472,6 @@
   .node.elsewhere rect {
     fill: #262731;
     stroke-dasharray: 4 3;
-  }
-  .hint {
-    position: absolute;
-    right: 10px;
-    bottom: 6px;
-    color: var(--dim);
-    font-size: 11px;
-    pointer-events: none;
   }
   .edge {
     fill: none;

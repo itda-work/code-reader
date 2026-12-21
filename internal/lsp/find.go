@@ -67,15 +67,27 @@ func (f Finder) Dirs() []string {
 	return out
 }
 
+// inside reports whether p is the opened folder or inside it. Both sides are
+// compared with links resolved: a caller that passes Exclude through a link
+// (/var -> /private/var on macOS) must not let the folder's own programs
+// through. A side that cannot be resolved (a path that does not exist) is
+// compared as written.
 func (f Finder) inside(p string) bool {
 	if f.Exclude == "" {
 		return false
 	}
-	ex := filepath.Clean(f.Exclude)
+	return under(resolve(p), resolve(f.Exclude))
+}
+
+func resolve(p string) string {
 	if real, err := filepath.EvalSymlinks(p); err == nil {
-		p = real
+		return real
 	}
-	return p == ex || strings.HasPrefix(p, ex+string(filepath.Separator))
+	return filepath.Clean(p)
+}
+
+func under(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator))
 }
 
 // Look returns the absolute path of the first executable named name.

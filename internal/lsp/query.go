@@ -145,6 +145,12 @@ func stateFor(st Status) AnswerState {
 }
 
 func (m *Manager) navigate(ctx context.Context, method, capName, rel string, at Position, extra map[string]any, needReady bool) Answer {
+	return m.navigateWith(ctx, method, capName, rel, at, extra, needReady, nil)
+}
+
+// navigateWith is navigate reading previews only for the places want keeps
+// (nil: all).
+func (m *Manager) navigateWith(ctx context.Context, method, capName, rel string, at Position, extra map[string]any, needReady bool, want func(Location) bool) Answer {
 	s, st, ok := m.prepare(ctx, rel)
 	if !ok {
 		if st.State == StateStarting || st.State == StateIndexing {
@@ -183,7 +189,7 @@ func (m *Manager) navigate(ctx context.Context, method, capName, rel string, at 
 		return Answer{State: AnswerCounting, Server: st, Items: []Location{}}
 	}
 	locs := decodeLocations(raw)
-	ans := Answer{State: state, Server: st, Items: m.locations(locs)}
+	ans := Answer{State: state, Server: st, Items: m.locationsWith(locs, want)}
 	for _, it := range ans.Items {
 		if it.Outside != "" {
 			ans.Outside++
@@ -221,6 +227,13 @@ func (m *Manager) toLSP(_ string, p Position) lspPos {
 // locations filters and converts server locations, reading previews through
 // repo.Read. Duplicates are dropped and the result is sorted by path and line.
 func (m *Manager) locations(in []lspLocation) []Location {
+	return m.locationsWith(in, nil)
+}
+
+// locationsWith is locations reading previews (and so files) only for the
+// places want keeps; nil reads them all. A place inside the folder that want
+// leaves out has its path and no preview.
+func (m *Manager) locationsWith(in []lspLocation, want func(Location) bool) []Location {
 	files := map[string][]string{}
 	seen := map[string]bool{}
 	out := []Location{}
@@ -234,15 +247,17 @@ func (m *Manager) locations(in []lspLocation) []Location {
 		p, ok := uriPath(u)
 		if rel, inside := m.o.Repo.Locate(p); ok && inside {
 			loc.Path = rel
-			lines, ok := files[rel]
-			if !ok {
-				if f, err := m.o.Repo.Read(rel); err == nil && f.Kind == repo.KindText {
-					lines = strings.Split(f.Content, "\n")
+			if want == nil || want(loc) {
+				lines, ok := files[rel]
+				if !ok {
+					if f, err := m.o.Repo.Read(rel); err == nil && f.Kind == repo.KindText {
+						lines = strings.Split(f.Content, "\n")
+					}
+					files[rel] = lines
 				}
-				files[rel] = lines
-			}
-			if loc.Start.Line-1 < len(lines) && loc.Start.Line >= 1 {
-				loc.Preview = preview(lines[loc.Start.Line-1])
+				if loc.Start.Line-1 < len(lines) && loc.Start.Line >= 1 {
+					loc.Preview = preview(lines[loc.Start.Line-1])
+				}
 			}
 		} else {
 			if !ok {
@@ -317,8 +332,21 @@ func (m *Manager) Definition(ctx context.Context, rel string, at Position) Answe
 // and the count at the end of a declaration line (UseCounts) both come from
 // this function.
 func (m *Manager) References(ctx context.Context, rel string, at Position) Answer {
-	a := m.navigate(ctx, "textDocument/references", "referencesProvider", rel, at,
-		map[string]any{"context": map[string]any{"includeDeclaration": false}}, true)
+	return m.referencesWith(ctx, rel, at, nil)
+}
+
+// referencesWith is References reading previews only for the places want
+// keeps (nil: all). Only those can be found to be imports and left out, so
+// want must keep every place that may be an import line.
+func (m *Manager) referencesWith(ctx context.Context, rel string, at Position, want func(Location) bool) Answer {
+	a := m.navigateWith(ctx, "textDocument/references", "referencesProvider", rel, at,
+		map[string]any{"context": map[string]any{"includeDeclaration": false}}, true, want)
+	dropImports(&a)
+	return a
+}
+
+// dropImports leaves out the uses on import lines (by their previews).
+func dropImports(a *Answer) {
 	kept := a.Items[:0:0]
 	for _, it := range a.Items {
 		if it.Path != "" && isImportLine(LangOf(it.Path), it.Preview) {
@@ -335,7 +363,28 @@ func (m *Manager) References(ctx context.Context, rel string, at Position) Answe
 			}
 		}
 	}
-	return a
+}
+
+// fillPreviews reads, through repo.Read, the previews of the places inside
+// the folder that have none and that want keeps.
+func (m *Manager) fillPreviews(items []Location, want func(Location) bool) {
+	files := map[string][]string{}
+	for i := range items {
+		l := &items[i]
+		if l.Path == "" || l.Preview != "" || !want(*l) {
+			continue
+		}
+		lines, ok := files[l.Path]
+		if !ok {
+			if f, err := m.o.Repo.Read(l.Path); err == nil && f.Kind == repo.KindText {
+				lines = strings.Split(f.Content, "\n")
+			}
+			files[l.Path] = lines
+		}
+		if l.Start.Line-1 < len(lines) && l.Start.Line >= 1 {
+			l.Preview = preview(lines[l.Start.Line-1])
+		}
+	}
 }
 
 // isImportLine reports whether line starts an import in language l: Rust

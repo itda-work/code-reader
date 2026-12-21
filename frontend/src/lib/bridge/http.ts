@@ -5,10 +5,20 @@ import type { Backend, LangChanged, LangStatus, SearchDone, SearchResults } from
 const calls: Record<string, number> = {};
 (globalThis as any).__calls = calls;
 
+// Per-call times when a test asks for them (window.__timing = []): the core's
+// own time (Server-Timing from the harness), until the reply's headers, and
+// until its body is read and parsed.
 async function call<T>(method: string, ...args: unknown[]): Promise<T> {
   calls[method] = (calls[method] ?? 0) + 1;
+  const t0 = performance.now();
   const res = await fetch(`/api/${method}`, { method: "POST", body: JSON.stringify(args) });
+  const t1 = performance.now();
   const body = await res.json();
+  const timing = (globalThis as any).__timing;
+  if (Array.isArray(timing)) {
+    const core = Number(/dur=([\d.]+)/.exec(res.headers.get("Server-Timing") ?? "")?.[1] ?? NaN);
+    timing.push({ method, start: t0, core, headers: t1 - t0, parsed: performance.now() - t0 });
+  }
   if (body.error) throw new Error(body.error);
   return body.value as T;
 }

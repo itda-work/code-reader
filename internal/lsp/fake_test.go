@@ -463,6 +463,54 @@ func TestFinderSkipsRepoAndRelative(t *testing.T) {
 	}
 }
 
+// Review 2, item 4: Exclude given through a link to the opened folder still
+// keeps the folder's programs out. The test makes its own link and resolves
+// the temporary folder first, so it does not depend on where TMPDIR points.
+// Positive control: the comparison before the fix (candidate resolved,
+// Exclude as written) calls the folder's program outside, and Look picks it.
+func TestFinderExcludeThroughLink(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(base, "repo")
+	repoBin := filepath.Join(repo, "bin")
+	other := filepath.Join(base, "other")
+	for _, p := range []string{filepath.Join(repoBin, "ty"), filepath.Join(other, "ty")} {
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755)
+	}
+	link := filepath.Join(base, "link-to-repo")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	f := Finder{PathEnv: repoBin + ":" + other, Exclude: link, Only: true}
+	if p, ok := f.Look("ty"); !ok || p != filepath.Join(other, "ty") {
+		t.Errorf("Look = %q %v, want the copy outside the folder", p, ok)
+	}
+	if p, ok := f.Look(filepath.Join(repoBin, "ty")); ok {
+		t.Errorf("absolute path inside the folder picked: %q", p)
+	}
+	if p, ok := f.Look(filepath.Join(link, "bin", "ty")); ok {
+		t.Errorf("absolute path through the link picked: %q", p)
+	}
+	// positive control: the old comparison
+	old := func(p string) bool { return under(resolve(p), filepath.Clean(f.Exclude)) }
+	if old(filepath.Join(repoBin, "ty")) {
+		t.Fatal("control: the old comparison already excluded the folder")
+	}
+	picked := ""
+	for _, d := range filepath.SplitList(f.PathEnv) { // Dirs already uses the fixed comparison
+		if p := filepath.Join(d, "ty"); isExec(p) && !old(p) {
+			picked = p
+			break
+		}
+	}
+	if picked != filepath.Join(repoBin, "ty") {
+		t.Errorf("control: old comparison picked %q, want the folder's copy", picked)
+	}
+}
+
 // A rustup proxy earlier on PATH loses to a real program later on it, and is
 // used when nothing else is found.
 func TestFinderPrefersRealOverRustupProxy(t *testing.T) {

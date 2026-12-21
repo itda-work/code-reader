@@ -6,7 +6,7 @@
  },
  {
   "label": "helpers; open src/chain.rs",
-  "eval": "window.__t = {\n  key: (o, el) => (el || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, o))),\n  sleep: (ms) => new Promise(r => setTimeout(r, ms)),\n  ok: (c, m) => { if (!c) throw new Error(m); },\n  rel: () => __cr.relation(),\n  node: (name, side, n) => (__cr.relation()?.nodes ?? []).filter(x => x.name === name && (side === undefined || x.side === side) && (x.type === 'symbol' || x.type === 'root'))[n || 0],\n  el: (sel, path) => document.querySelector(sel + '[data-path=\"' + CSS.escape(path) + '\"]'),\n  fire: (sel, path, type) => { const e = __t.el(sel, path); __t.ok(e, 'no ' + sel + ' ' + path); e.dispatchEvent(new MouseEvent(type || 'click', { bubbles: true, cancelable: true })); },\n  where: () => ({ path: __cr.state().path, line: __cr.state().line, caret: __cr.lsp().caret, selected: __cr.relation()?.selected ?? null, root: __cr.relation()?.view?.root ?? null }),\n  inView: (path) => { const e = __t.el('.node', path); if (!e) return { ok: false, why: 'no element' }; const r = e.getBoundingClientRect(), c = document.querySelector('.canvas').getBoundingClientRect(); return { ok: r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5, box: [r.left, r.top, r.right, r.bottom].map(Math.round), canvas: [c.left, c.top, c.right, c.bottom].map(Math.round) }; },\n  selInView: () => __t.inView(__cr.relation().selected),\n  leftSum: () => (__cr.relation()?.nodes ?? []).filter(x => x.side === 'in' && x.depth === 1).reduce((s, x) => s + (x.sites || 0), 0),\n  names: (side) => (__cr.relation()?.nodes ?? []).filter(x => x.side === side).map(x => x.type === 'symbol' ? x.name + (x.back ? '↩' : '') : x.type + ':' + (x.count ?? x.note)),\n};\nawait __cr.open('src/chain.rs'); return true"
+  "eval": "window.__t = {\n  key: (o, el) => (el || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, o))),\n  sleep: (ms) => new Promise(r => setTimeout(r, ms)),\n  ok: (c, m) => { if (!c) throw new Error(m); },\n  rel: () => __cr.relation(),\n  node: (name, side, n) => (__cr.relation()?.nodes ?? []).filter(x => x.name === name && (side === undefined || x.side === side) && (x.type === 'symbol' || x.type === 'root'))[n || 0],\n  el: (sel, path) => document.querySelector(sel + '[data-path=\"' + CSS.escape(path) + '\"]'),\n  fire: (sel, path, type) => { const e = __t.el(sel, path); __t.ok(e, 'no ' + sel + ' ' + path); e.dispatchEvent(new MouseEvent(type || 'click', { bubbles: true, cancelable: true })); },\n  cover: () => { const c = document.querySelector('[data-testid=relation-panel] .canvas'); if (!c) return []; const cr = c.getBoundingClientRect(); const labels = [...document.querySelectorAll('[data-testid=relation-dir-left], [data-testid=relation-dir-right], [data-testid=relation-hint], [data-testid=relation-panel] .hint')].map(e => ({ id: e.dataset.testid || 'hint', r: e.getBoundingClientRect() })); const hits = []; for (const g of c.querySelectorAll('.node')) { const r = g.getBoundingClientRect(); const x0 = Math.max(r.left, cr.left), x1 = Math.min(r.right, cr.right), y0 = Math.max(r.top, cr.top), y1 = Math.min(r.bottom, cr.bottom); if (x1 <= x0 || y1 <= y0) continue; for (const l of labels) if (x0 < l.r.right && l.r.left < x1 && y0 < l.r.bottom && l.r.top < y1) hits.push((g.querySelector('.name')?.textContent ?? g.textContent).slice(0, 24) + ' / ' + l.id); } window.__coverChecks = (window.__coverChecks || 0) + 1; if (hits.length) { (window.__covers = window.__covers || []).push(hits); if (__t.coverThrow !== false) throw new Error('a node under the direction words or the help line: ' + hits.join(', ')); } return hits; },\n  where: () => (__t.cover(), { path: __cr.state().path, line: __cr.state().line, caret: __cr.lsp().caret, selected: __cr.relation()?.selected ?? null, root: __cr.relation()?.view?.root ?? null }),\n  inView: (path) => { const e = __t.el('.node', path); if (!e) return { ok: false, why: 'no element' }; const r = e.getBoundingClientRect(), c = document.querySelector('.canvas').getBoundingClientRect(); return { ok: r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5, box: [r.left, r.top, r.right, r.bottom].map(Math.round), canvas: [c.left, c.top, c.right, c.bottom].map(Math.round) }; },\n  selInView: () => __t.inView(__cr.relation().selected),\n  leftSum: () => (__cr.relation()?.nodes ?? []).filter(x => x.side === 'in' && x.depth === 1).reduce((s, x) => s + (x.sites || 0), 0),\n  names: (side) => (__cr.relation()?.nodes ?? []).filter(x => x.side === side).map(x => x.type === 'symbol' ? x.name + (x.back ? '↩' : '') : x.type + ':' + (x.count ?? x.note)),\n};\nawait __cr.open('src/chain.rs'); return true"
  },
  {
   "label": "untrusted, file shown",
@@ -31,7 +31,7 @@
  },
  {
   "label": "the first picture: one step to both sides",
-  "eval": "await __t.sleep(200); const r = __t.rel(); window.__start = __t.where(); __t.ok(r.view.root === 'leaf', 'root ' + r.view.root); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['low', 'pointer', 'area', 'elsewhere:1']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(__t.names('out')[0].includes('부르는 것 없음'), 'right ' + __t.names('out')); __t.ok(r.limit.includes('매크로') && r.limit.includes('함수를 값으로 넘긴 곳도 부르는 쪽에 든다.') && r.limit.includes('있다. 함수를') && !/\\.[^ ]/.test(r.limit.replace(/\\.$/, '')), 'limit ' + r.limit); const dl = document.querySelector('[data-testid=relation-dir-left]').textContent, dr = document.querySelector('[data-testid=relation-dir-right]').textContent; __t.ok(dl.includes('부르는 쪽') && dr.includes('불리는 쪽'), 'direction words ' + dl + ' / ' + dr); __t.ok(document.activeElement.closest('[data-testid=relation-panel]'), 'focus in the panel'); return { dirs: [dl, dr], start: __start, left: __t.names('in'), right: __t.names('out'), status: r.status, limit: r.limit, root: r.nodes[0] }",
+  "eval": "__t.cover(); await __t.sleep(200); const r = __t.rel(); window.__start = __t.where(); __t.ok(r.view.root === 'leaf', 'root ' + r.view.root); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['low', 'pointer', 'area', 'elsewhere:1']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(__t.names('out')[0].includes('부르는 것 없음'), 'right ' + __t.names('out')); __t.ok(r.limit.includes('매크로') && r.limit.includes('함수를 값으로 넘긴 곳도 부르는 쪽에 든다.') && r.limit.includes('있다. 함수를') && !/\\.[^ ]/.test(r.limit.replace(/\\.$/, '')), 'limit ' + r.limit); const dl = document.querySelector('[data-testid=relation-dir-left]').textContent, dr = document.querySelector('[data-testid=relation-dir-right]').textContent; __t.ok(dl.includes('부르는 쪽') && dr.includes('불리는 쪽'), 'direction words ' + dl + ' / ' + dr); __t.ok(document.activeElement.closest('[data-testid=relation-panel]'), 'focus in the panel'); return { dirs: [dl, dr], start: __start, left: __t.names('in'), right: __t.names('out'), status: r.status, limit: r.limit, root: r.nodes[0] }",
   "save": "first"
  },
  {
@@ -117,12 +117,12 @@
  },
  {
   "label": "an edge with two call sites takes turns (mid calls low twice)",
-  "eval": "__t.fire('.fold', __t.node('low', 'in').path); await __t.sleep(600); const mid = __t.node('mid', 'in'); __t.ok(mid && mid.sites === 2, 'mid sites ' + JSON.stringify(mid)); __t.fire('.edge-hit', mid.path); await __t.sleep(300); const a = __cr.lsp().caret; __t.fire('.edge-hit', mid.path); await __t.sleep(300); const b = __cr.lsp().caret; __t.ok(a.line === 7 && b.line === 7 && a.col !== b.col, 'sites ' + JSON.stringify([a, b])); return { a, b, count: document.querySelectorAll('.count').length }",
+  "eval": "__t.cover(); __t.fire('.fold', __t.node('low', 'in').path); await __t.sleep(600); const mid = __t.node('mid', 'in'); __t.ok(mid && mid.sites === 2, 'mid sites ' + JSON.stringify(mid)); __t.fire('.edge-hit', mid.path); await __t.sleep(300); const a = __cr.lsp().caret; __t.fire('.edge-hit', mid.path); await __t.sleep(300); const b = __cr.lsp().caret; __t.ok(a.line === 7 && b.line === 7 && a.col !== b.col, 'sites ' + JSON.stringify([a, b])); return { a, b, count: document.querySelectorAll('.count').length }",
   "save": "edge"
  },
  {
   "label": "double click re-centres on mid",
-  "eval": "__t.fire('.node', __t.node('mid', 'in').path, 'dblclick'); await __t.sleep(800); const r = __t.rel(); __t.ok(r.view.root === 'mid', 'root ' + r.view.root); return { left: __t.names('in'), right: __t.names('out') }",
+  "eval": "__t.fire('.node', __t.node('mid', 'in').path, 'dblclick'); await __t.sleep(800); __t.cover(); const r = __t.rel(); __t.ok(r.view.root === 'mid', 'root ' + r.view.root); return { left: __t.names('in'), right: __t.names('out') }",
   "save": "recentre"
  },
  {
@@ -132,7 +132,7 @@
  },
  {
   "label": "back undoes the re-centre",
-  "eval": "__t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(400); return __t.where()",
+  "eval": "__t.cover(); __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(400); return __t.where()",
   "save": "backRecentre"
  },
  {
@@ -170,7 +170,7 @@
  },
  {
   "label": "below Shape: Square and Circle; above: said unsupported",
-  "eval": "const r = __t.rel(); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['Square', 'Circle']), 'below ' + __t.names('out')); __t.ok(__t.names('in')[0].includes('알려 주지 않는다'), 'above ' + __t.names('in')); const fits = [...document.querySelectorAll('.node.note')].map(g => { const tb = g.querySelector('text').getBBox(), rb = g.querySelector('rect').getBBox(); return { text: g.textContent.slice(0, 40), ok: tb.x >= rb.x && tb.x + tb.width <= rb.x + rb.width && tb.y >= rb.y && tb.y + tb.height <= rb.y + rb.height, tb: [tb.x, tb.width].map(Math.round), rb: [rb.x, rb.width].map(Math.round) }; }); __t.ok(fits.length && fits.every(f => f.ok), 'note text outside its box ' + JSON.stringify(fits)); const dl = document.querySelector('[data-testid=relation-dir-left]').textContent, dr = document.querySelector('[data-testid=relation-dir-right]').textContent; __t.ok(dl.includes('위') && dr.includes('아래'), 'direction words ' + dl + dr); return { fits, dirs: [dl, dr], kind: r.kind, above: __t.names('in'), below: __t.names('out') }",
+  "eval": "__t.cover(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['Square', 'Circle']), 'below ' + __t.names('out')); __t.ok(__t.names('in')[0].includes('알려 주지 않는다'), 'above ' + __t.names('in')); const fits = [...document.querySelectorAll('.node.note')].map(g => { const tb = g.querySelector('text').getBBox(), rb = g.querySelector('rect').getBBox(); return { text: g.textContent.slice(0, 40), ok: tb.x >= rb.x && tb.x + tb.width <= rb.x + rb.width && tb.y >= rb.y && tb.y + tb.height <= rb.y + rb.height, tb: [tb.x, tb.width].map(Math.round), rb: [rb.x, rb.width].map(Math.round) }; }); __t.ok(fits.length && fits.every(f => f.ok), 'note text outside its box ' + JSON.stringify(fits)); const dl = document.querySelector('[data-testid=relation-dir-left]').textContent, dr = document.querySelector('[data-testid=relation-dir-right]').textContent; __t.ok(dl.includes('위') && dr.includes('아래'), 'direction words ' + dl + dr); return { fits, dirs: [dl, dr], kind: r.kind, above: __t.names('in'), below: __t.names('out') }",
   "save": "types"
  },
  {
@@ -217,7 +217,7 @@
  },
  {
   "label": "after the change",
-  "eval": "return { left: __t.names('in'), ms: Date.now() - __t0 }",
+  "eval": "__t.cover(); return { left: __t.names('in'), ms: Date.now() - __t0 }",
   "save": "afterChange"
  },
  {
@@ -232,11 +232,47 @@
  },
  {
   "label": "gone note",
-  "eval": "return __t.rel().rootNote",
+  "eval": "__t.cover(); return __t.rel().rootNote",
   "save": "goneNote"
  },
  {
   "snapshot": "e2e-4a-4-gone.png"
+ },
+ {
+  "label": "review 2, Rust: open src/back.rs; counts, types and marks drawn",
+  "eval": "window.__t.look = () => { const o = __cr.overlays(); return JSON.stringify({ uses: o.uses.map(u => u.line + ' ' + u.text).sort(), types: [...o.types].sort(), mutable: [...o.mutable].sort(), self: [...o.self].sort(), folded: __cr.folded() }); }; window.__t.asked = () => JSON.stringify(__cr.overlays().asked); window.__t.same = (what) => { const now = __t.look(); __t.ok(now === __back.look, what + ': ' + now + ' was ' + __back.look + ' (.cm-inlay-uses ' + document.querySelectorAll('.cm-inlay-uses').length + ')'); return now; }; __t.key({ key: 'Escape', code: 'Escape' }); await __t.sleep(50); await __cr.open('src/back.rs'); return true"
+ },
+ {
+  "label": "review 2, Rust: drawn",
+  "wait": "__cr.state().path === 'src/back.rs' && __cr.overlays().uses.some(u => u.line === 15) && __cr.overlays().uses.some(u => u.line === 7) && __cr.overlays().types.length >= 2 && __cr.overlays().mutable.length > 0",
+  "timeout": 30000
+ },
+ {
+  "label": "review 2, Rust: fold a body; what is shown at the start",
+  "eval": "await __t.sleep(800); __t.ok(__cr.fold(19), 'fold'); await __t.sleep(300); window.__back = { look: __t.look(), asked: __t.asked() }; __t.ok(document.querySelectorAll('.cm-inlay-uses').length > 0 && JSON.parse(__back.look).folded.includes(19), 'start ' + __back.look); return { look: JSON.parse(__back.look), asked: JSON.parse(__back.asked) }",
+  "save": "backRustStart"
+ },
+ {
+  "label": "review 2, Rust: cmd+B to a definition in the same file, cmd+[ and cmd+]: the same is shown",
+  "eval": "__cr.place('helper();'); __t.ok(__cr.lsp().caret.line === 9, 'caret ' + JSON.stringify(__cr.lsp().caret)); __t.key({ key: 'b', code: 'KeyB', metaKey: true }); await __t.sleep(500); const d = __t.where(); __t.ok(d.path === 'src/back.rs' && d.caret.line === 15, 'definition ' + JSON.stringify(d)); __t.same('after cmd+B'); __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(500); const b = __t.where(); const usesAfterBack = document.querySelectorAll('.cm-inlay-uses').length; __t.ok(b.path === 'src/back.rs', 'back ' + JSON.stringify(b)); __t.same('after cmd+['); __t.key({ key: ']', code: 'BracketRight', metaKey: true }); await __t.sleep(500); const f = __t.where(); __t.ok(f.caret.line === 15, 'forward ' + JSON.stringify(f)); __t.same('after cmd+]'); __t.ok(__t.asked() === __back.asked, 'asked ' + __t.asked() + ' was ' + __back.asked); return { definition: d, back: b, forward: f, usesAfterBack, asked: JSON.parse(__t.asked()) }",
+  "save": "backRustJump"
+ },
+ {
+  "label": "review 2, Rust: the call picture of helper",
+  "eval": "__cr.place('helper() -> u32'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }); return true"
+ },
+ {
+  "label": "review 2, Rust: picture drawn",
+  "wait": "__t.rel()?.view?.root === 'helper' && __t.node('bump', 'in')",
+  "timeout": 20000
+ },
+ {
+  "label": "review 2, Rust: with focus in the picture, choose bump, cmd+[ and cmd+]: the same is shown, the caret on the line left",
+  "eval": "await __t.sleep(300); const s = __t.where(); __t.same('picture open'); __t.fire('.node', __t.node('bump', 'in').path); await __t.sleep(500); const a = __t.where(); __t.ok(a.caret.line === 7, 'chose ' + JSON.stringify(a)); __t.ok(document.activeElement.closest('[data-testid=relation-panel]'), 'focus left the picture'); __t.same('after choosing'); __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(500); const b = __t.where(); __t.ok(document.activeElement.closest('[data-testid=relation-panel]'), 'focus left the picture on back'); __t.ok(b.caret.line === s.caret.line && b.selected === '', 'back ' + JSON.stringify(b) + ' start ' + JSON.stringify(s)); __t.same('after cmd+[ in the picture'); __t.key({ key: ']', code: 'BracketRight', metaKey: true }); await __t.sleep(500); const f = __t.where(); __t.ok(f.caret.line === 7, 'forward ' + JSON.stringify(f)); __t.same('after cmd+] in the picture'); __t.ok(__t.asked() === __back.asked, 'asked ' + __t.asked() + ' was ' + __back.asked); __t.key({ key: 'Escape', code: 'Escape' }); return { start: s, chose: a, back: b, forward: f, asked: JSON.parse(__t.asked()) }",
+  "save": "backRustPicture"
+ },
+ {
+  "snapshot": "e2e-4a-r2-back-rust.png"
  },
  {
   "label": "Python (ty): the call picture of leaf",
@@ -278,11 +314,47 @@
  },
  {
   "label": "Python types",
-  "eval": "const r = __t.rel(); __t.ok(!r.limit.includes('Rust'), 'limit ' + r.limit); return { above: __t.names('in'), below: __t.names('out'), status: r.status, limit: r.limit }",
+  "eval": "__t.cover(); const r = __t.rel(); __t.ok(!r.limit.includes('Rust'), 'limit ' + r.limit); return { above: __t.names('in'), below: __t.names('out'), status: r.status, limit: r.limit }",
   "save": "pyTypes"
  },
  {
   "snapshot": "e2e-4a-6-python-types.png"
+ },
+ {
+  "label": "review 2, Python: open pkg/back.py; counts, types and marks drawn",
+  "eval": "window.__t.look = () => { const o = __cr.overlays(); return JSON.stringify({ uses: o.uses.map(u => u.line + ' ' + u.text).sort(), types: [...o.types].sort(), mutable: [...o.mutable].sort(), self: [...o.self].sort(), folded: __cr.folded() }); }; window.__t.asked = () => JSON.stringify(__cr.overlays().asked); window.__t.same = (what) => { const now = __t.look(); __t.ok(now === __back.look, what + ': ' + now + ' was ' + __back.look + ' (.cm-inlay-uses ' + document.querySelectorAll('.cm-inlay-uses').length + ')'); return now; }; __t.key({ key: 'Escape', code: 'Escape' }); await __t.sleep(50); await __cr.open('pkg/back.py'); return true"
+ },
+ {
+  "label": "review 2, Python: drawn",
+  "wait": "__cr.state().path === 'pkg/back.py' && __cr.overlays().uses.some(u => u.line === 10) && __cr.overlays().uses.some(u => u.line === 5) && __cr.overlays().types.length >= 1 && __cr.overlays().self.length > 0",
+  "timeout": 30000
+ },
+ {
+  "label": "review 2, Python: fold a body; what is shown at the start",
+  "eval": "await __t.sleep(800); __t.ok(__cr.fold(14), 'fold'); await __t.sleep(300); window.__back = { look: __t.look(), asked: __t.asked() }; __t.ok(document.querySelectorAll('.cm-inlay-uses').length > 0 && JSON.parse(__back.look).folded.includes(14), 'start ' + __back.look); return { look: JSON.parse(__back.look), asked: JSON.parse(__back.asked) }",
+  "save": "backPythonStart"
+ },
+ {
+  "label": "review 2, Python: cmd+B to a definition in the same file, cmd+[ and cmd+]: the same is shown",
+  "eval": "__cr.place('helper()'); __t.ok(__cr.lsp().caret.line === 6, 'caret ' + JSON.stringify(__cr.lsp().caret)); __t.key({ key: 'b', code: 'KeyB', metaKey: true }); await __t.sleep(500); const d = __t.where(); __t.ok(d.path === 'pkg/back.py' && d.caret.line === 10, 'definition ' + JSON.stringify(d)); __t.same('after cmd+B'); __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(500); const b = __t.where(); const usesAfterBack = document.querySelectorAll('.cm-inlay-uses').length; __t.ok(b.path === 'pkg/back.py', 'back ' + JSON.stringify(b)); __t.same('after cmd+['); __t.key({ key: ']', code: 'BracketRight', metaKey: true }); await __t.sleep(500); const f = __t.where(); __t.ok(f.caret.line === 10, 'forward ' + JSON.stringify(f)); __t.same('after cmd+]'); __t.ok(__t.asked() === __back.asked, 'asked ' + __t.asked() + ' was ' + __back.asked); return { definition: d, back: b, forward: f, usesAfterBack, asked: JSON.parse(__t.asked()) }",
+  "save": "backPythonJump"
+ },
+ {
+  "label": "review 2, Python: the call picture of helper",
+  "eval": "__cr.place('helper() -> int'); __t.key({ key: 'h', code: 'KeyH', ctrlKey: true, altKey: true }); return true"
+ },
+ {
+  "label": "review 2, Python: picture drawn",
+  "wait": "__t.rel()?.view?.root === 'helper' && __t.node('bump', 'in')",
+  "timeout": 20000
+ },
+ {
+  "label": "review 2, Python: with focus in the picture, choose bump, cmd+[ and cmd+]: the same is shown, the caret on the line left",
+  "eval": "await __t.sleep(300); const s = __t.where(); __t.same('picture open'); __t.fire('.node', __t.node('bump', 'in').path); await __t.sleep(500); const a = __t.where(); __t.ok(a.caret.line === 5, 'chose ' + JSON.stringify(a)); __t.ok(document.activeElement.closest('[data-testid=relation-panel]'), 'focus left the picture'); __t.same('after choosing'); __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(500); const b = __t.where(); __t.ok(document.activeElement.closest('[data-testid=relation-panel]'), 'focus left the picture on back'); __t.ok(b.caret.line === s.caret.line && b.selected === '', 'back ' + JSON.stringify(b) + ' start ' + JSON.stringify(s)); __t.same('after cmd+[ in the picture'); __t.key({ key: ']', code: 'BracketRight', metaKey: true }); await __t.sleep(500); const f = __t.where(); __t.ok(f.caret.line === 5, 'forward ' + JSON.stringify(f)); __t.same('after cmd+] in the picture'); __t.ok(__t.asked() === __back.asked, 'asked ' + __t.asked() + ' was ' + __back.asked); __t.key({ key: 'Escape', code: 'Escape' }); return { start: s, chose: a, back: b, forward: f, asked: JSON.parse(__t.asked()) }",
+  "save": "backPythonPicture"
+ },
+ {
+  "snapshot": "e2e-4a-r2-back-python.png"
  },
  {
   "label": "language servers running (for the leftover check)",

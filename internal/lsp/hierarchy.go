@@ -495,6 +495,17 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 	}
 	root := q.node(ctx, it)
 	a.Root = &root
+	// The uses (for the left side's "함수 밖") are asked at the same time as
+	// the callers, without previews; elsewhere reads only the lines it needs.
+	var uses chan Answer
+	if side == SideIn && root.Location.Path != "" {
+		q.asked++
+		q.m.rel.asked.Add(1)
+		uses = make(chan Answer, 1)
+		go func() {
+			uses <- q.m.referencesWith(ctx, root.Location.Path, root.Location.Start, func(Location) bool { return false })
+		}()
+	}
 	method := "callHierarchy/incomingCalls"
 	if side == SideOut {
 		method = "callHierarchy/outgoingCalls"
@@ -540,43 +551,40 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 		a.Edges = append(a.Edges, RelEdge{Node: n, Sites: sites})
 	}
 	sortEdges(a.Edges)
-	if side == SideIn {
-		q.elsewhere(ctx, a, root)
+	if uses != nil {
+		q.elsewhere(a, <-uses)
 	}
 	return q.finish(a, nil)
 }
 
-// elsewhere asks the uses of root (References, the function the uses list
-// and the count at the end of a line come from) and keeps in a.Elsewhere
-// those that are no edge's call site: uses outside any function (a static,
-// a const) and uses the server does not give as calls. So the left side of a
-// picture accounts for every use the list shows.
-func (q *relAsk) elsewhere(ctx context.Context, a *RelAnswer, root RelNode) {
-	if root.Location.Path == "" {
-		return
-	}
-	q.asked++
-	q.m.rel.asked.Add(1)
-	refs := q.m.References(ctx, root.Location.Path, root.Location.Start)
+// elsewhere takes the uses of the root (References, the function the uses
+// list and the count at the end of a line come from, asked without previews)
+// and keeps in a.Elsewhere those that are no edge's call site: uses outside
+// any function (a static, a const) and uses the server does not give as
+// calls. So the left side of a picture accounts for every use the list shows.
+// A call site is never an import line, so only the other uses have their
+// line read, for the import filter: with 300 callers this does not read 300
+// files.
+func (q *relAsk) elsewhere(a *RelAnswer, refs Answer) {
 	if refs.State != AnswerFinal {
 		return
 	}
-	n := len(refs.Items)
-	a.Uses = &n
-	for _, r := range refs.Items {
-		found := false
+	isSite := func(r Location) bool {
 		for _, e := range a.Edges {
 			for _, s := range e.Sites {
 				if sameSpot(s, r) {
-					found = true
-					break
+					return true
 				}
 			}
-			if found {
-				break
-			}
 		}
-		if !found {
+		return false
+	}
+	q.m.fillPreviews(refs.Items, func(r Location) bool { return !isSite(r) })
+	dropImports(&refs)
+	n := len(refs.Items)
+	a.Uses = &n
+	for _, r := range refs.Items {
+		if !isSite(r) {
 			r.Preview = ""
 			a.Elsewhere = append(a.Elsewhere, r)
 		}

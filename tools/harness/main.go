@@ -21,6 +21,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/fonts"
@@ -236,7 +237,10 @@ func main() {
 			http.Error(w, err.Error(), 400)
 			return
 		}
+		t0 := time.Now()
 		v, err := call(r.PathValue("method"), args)
+		// how long the core took, for the size test's breakdown
+		w.Header().Set("Server-Timing", fmt.Sprintf("core;dur=%.1f", float64(time.Since(t0).Microseconds())/1000))
 		if *verbose && r.PathValue("method") != "ListFiles" {
 			log.Printf("call %s %s err=%v", r.PathValue("method"), args, err)
 		}

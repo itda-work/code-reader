@@ -14,7 +14,7 @@ root = Path(sys.argv[1])
 files = {
     "Cargo.toml": '[package]\nname = "rel"\nversion = "0.1.0"\nedition = "2021"\n',
     "Cargo.lock": 'version = 4\n\n[[package]]\nname = "rel"\nversion = "0.1.0"\n',
-    "src/lib.rs": "//! 관계 그림 시험용 크레이트 🦀.\npub mod chain;\npub mod more;\npub mod shapes;\n",
+    "src/lib.rs": "//! 관계 그림 시험용 크레이트 🦀.\npub mod back;\npub mod chain;\npub mod more;\npub mod shapes;\n",
     "src/chain.rs": (
         "// 네 단계로 이어 부르는 함수\n"
         "pub fn top() -> u32 {\n"
@@ -63,6 +63,32 @@ files = {
         "    fn area(&self) -> u32 { 2 }\n"
         "}\n"
     ),
+    # review 2: coming back to the same file keeps counts, types, marks and
+    # folds. Nothing here touches chain.rs, so the pictures above do not change.
+    "src/back.rs": (
+        "// 되돌아오기 시험용\n"
+        "pub struct Counter {\n"
+        "    pub n: u32,\n"
+        "}\n"
+        "\n"
+        "impl Counter {\n"
+        "    pub fn bump(&mut self) -> u32 {\n"
+        "        let mut k = self.n;\n"
+        "        k += helper();\n"
+        "        let v = vec![k];\n"
+        "        v.len() as u32\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "pub fn helper() -> u32 {\n"
+        "    1\n"
+        "}\n"
+        "\n"
+        "pub fn caller() -> u32 {\n"
+        "    let mut c = Counter { n: 0 };\n"
+        "    c.bump() + helper()\n"
+        "}\n"
+    ),
     "pyproject.toml": '[project]\nname = "rel"\nversion = "0.1.0"\n',
     "pkg/__init__.py": "",
     "pkg/chain.py": (
@@ -81,6 +107,25 @@ files = {
         "    return 1\n"
         "\n\n"
         "app = leaf()\n"
+    ),
+    "pkg/back.py": (
+        "class Counter:\n"
+        "    def __init__(self) -> None:\n"
+        "        self.n = 0\n"
+        "\n"
+        "    def bump(self) -> int:\n"
+        "        k = self.n + helper()\n"
+        "        return k\n"
+        "\n"
+        "\n"
+        "def helper() -> int:\n"
+        "    return 1\n"
+        "\n"
+        "\n"
+        "def caller() -> int:\n"
+        "    c = Counter()\n"
+        "    total = c.bump() + helper()\n"
+        "    return total\n"
     ),
     "pkg/shapes.py": (
         "class Base:\n    pass\n\n\n"

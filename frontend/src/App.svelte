@@ -22,6 +22,7 @@
     answerKey, centre, needed, ROOT, select as selectNode, showMore, toggle as toggleNode, type GraphView, type RelKind, type VNode,
   } from "./lib/graph";
   import { scrollToLine } from "./lib/cm/editor";
+  import { foldable, foldEffect, foldedRanges } from "@codemirror/language";
   import { declsIn, OverlayController, stillThere, symbolPath, type Shown } from "./lib/inlays";
   import type { Inlays, RelAnswer, RelNode, RelSide, SearchOptions } from "./lib/bridge/types";
 
@@ -416,11 +417,19 @@
     await startRelation(kind, h.path, h.at, startLoc);
   }
 
+  /** Marks for the size test's breakdown of the first picture (window.__relProf = []). */
+  const relProf = (name: string) => {
+    const a = (globalThis as any).__relProf;
+    if (Array.isArray(a)) a.push([name, performance.now()]);
+  };
+
   async function startRelation(kind: RelKind, path: string, at: Spot, startLoc: Location) {
     const my = ++relGen;
     const lang = langOf(path);
     rel = { kind, lang, view: null, pending: { path, at, note: "묻는 중…" }, start: null, stale: false, rootNote: "" };
+    relProf("ask");
     const [ain, aout] = await Promise.all([relAsk(kind)(path, at.line, at.col, "", "in"), relAsk(kind)(path, at.line, at.col, "", "out")]);
+    relProf("answers");
     if (my !== relGen || !rel) return;
     if (ain.state === "counting" || aout.state === "counting") {
       // nothing is drawn before the server is ready; asked again then
@@ -716,16 +725,30 @@
     fileError = "";
     if (record) history.visit({ path, line }, fromLine);
     syncNav();
-    const newFile = file?.path !== f.path;
+    const prev = file;
+    const newFile = prev?.path !== f.path;
     file = f;
     if (newFile) {
       overlays.setFile(f.kind === "text" ? path : "");
       fileOutline = null;
       readLine = line;
     }
-    if (f.kind === "text") code.show(f, line);
-    else code.clear();
-    if (newFile) loadFileOutline();
+    if (!newFile && prev?.kind === "text" && f.kind === "text") {
+      // The file on screen (back/forward, a jump inside it): only the line
+      // moves, so counts, types, marks and folds stay as they are. Text that
+      // changed takes the disk-change way: forget and reload, then move.
+      if (f.content !== prev.content) {
+        reloadedAt = Date.now();
+        overlays.forget(true);
+        code.reload(f);
+        loadFileOutline();
+      }
+      code.moveTo(line);
+    } else {
+      if (f.kind === "text") code.show(f, line);
+      else code.clear();
+      if (newFile) loadFileOutline();
+    }
     backend.watchFile(path, f.hash).catch(() => {});
     setTitle();
     tree?.reveal(path);
@@ -902,6 +925,22 @@
         scrollTo: (n: number) => {
           const v = code.editor();
           if (v) scrollToLine(v, n);
+        },
+        /** Fold the block that starts on 1-based line n (as the fold gutter does). */
+        fold: (n: number) => {
+          const v = code.editor();
+          if (!v) return false;
+          const l = v.state.doc.line(n);
+          const r = foldable(v.state, l.from, l.to);
+          if (r) v.dispatch({ effects: foldEffect.of(r) });
+          return !!r;
+        },
+        /** The lines where folded blocks start. */
+        folded: () => {
+          const v = code.editor();
+          const out: number[] = [];
+          v && foldedRanges(v.state).between(0, v.state.doc.length, (from) => { out.push(v.state.doc.lineAt(from).number); });
+          return out;
         },
         setSidebar: (b: boolean) => (sidebar = b),
         openRepo: (p: string) => openRepo(p),

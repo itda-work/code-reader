@@ -232,6 +232,11 @@ func TestRelationsManyCallersReal(t *testing.T) {
 			start = time.Now()
 			again := f.m.Calls(ctx, c.file, in.Root.Location.Start, in.Root.Name, SideIn)
 			t.Logf("%s: asked again in %v with %d requests", c.lang, time.Since(start).Round(time.Millisecond), again.Asked)
+			// review 2, item 3: what the remaining time is. The uses question
+			// alone (one references request over 300 files) and its share.
+			start = time.Now()
+			refs := f.m.References(ctx, c.file, in.Root.Location.Start)
+			t.Logf("%s: references alone in %v (%d uses)", c.lang, time.Since(start).Round(time.Millisecond), len(refs.Items))
 		})
 	}
 }

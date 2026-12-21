@@ -64,6 +64,7 @@
       e.preventDefault();
       onnavclick?.(at);
     });
+    dom.addEventListener("blur", () => setTimeout(dropStaleSelection, 0));
     dom.addEventListener("contextmenu", (e) => {
       const at = spotAt(e.clientX, e.clientY);
       if (!at || !view) return;
@@ -85,13 +86,20 @@
 
   /**
    * The page's selection can stay inside the code after focus went elsewhere
-   * (the relation picture). When the text is drawn anew, WebKit moves that
-   * stale selection (to the end of the text) and CodeMirror reads it as the
-   * reader's own, so the caret jumps there. Drop it first when the code does
-   * not have focus.
+   * (the relation picture takes focus with focus()). The code is read-only,
+   * and for such an editor CodeMirror reads any page selection inside it as
+   * the reader's own, focused or not. So when the code is redrawn later (a
+   * jump's mark, line-end hints, new text), WebKit moves that stale selection
+   * (to the end of a line or of the text) and the caret jumps there. Review 1
+   * dropped it before drawing a file anew; review 2 found the same with a
+   * jump inside the shown file, so it is dropped once focus has left the
+   * code, whatever is drawn next. Not when the window itself lost focus: the
+   * code keeps focus then.
    */
   function dropStaleSelection() {
-    if (!view || view.hasFocus) return;
+    // activeElement, not view.hasFocus: hasFocus is also false while the
+    // window is in the background
+    if (!view || document.activeElement === view.contentDOM) return;
     const sel = document.getSelection();
     if (sel && sel.rangeCount && view.contentDOM.contains(sel.anchorNode)) sel.removeAllRanges();
   }
@@ -100,7 +108,6 @@
   export function show(file: FileData, line = 1) {
     if (!view) return;
     const my = ++seq;
-    dropStaleSelection();
     shownPath = file.path;
     const eager = eagerLanguage(file.path);
     view.setState(makeState(file.content, eager?.support ?? null));
@@ -116,10 +123,16 @@
     viewportLater(0);
   }
 
+  /** Same file, same text: put `line` at the top, keeping everything drawn. */
+  export function moveTo(line: number) {
+    if (!view || !shownPath) return;
+    scrollToLine(view, line);
+    viewportLater(0);
+  }
+
   /** Same file, new content from disk: keep the reading line. */
   export function reload(file: FileData) {
     if (!view || file.path !== shownPath) return show(file);
-    dropStaleSelection();
     replaceDoc(view, file.content);
     viewportLater(0);
   }
