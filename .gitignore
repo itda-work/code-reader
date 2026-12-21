@@ -10,3 +10,5 @@ frontend/wailsjs/
 frontend/package.json.md5
 # Wails writes its default icon here on first build; ours comes with the name (#11)
 build/appicon.png
+# `go build ./tools/harness` at the top leaves this here; build with -o into .scratch/
+/harness

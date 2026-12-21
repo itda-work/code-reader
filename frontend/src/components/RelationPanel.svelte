@@ -7,8 +7,9 @@
   import { tick } from "svelte";
   import type { RelAnswer } from "../lib/bridge/types";
   import {
-    boxOf, build, layout, listOrder, NODE_H, NODE_W, reveal, ROOT, stateLine, type Box, type GraphView, type VNode,
+    boxOf, build, layout, listOrder, NODE_H, NODE_W, reveal, ROOT, stateLine, type Box, type GraphView, type RelKind, type VNode,
   } from "../lib/graph";
+  import { MODULE_LIMIT } from "../lib/modgraph";
 
   interface Props {
     view: GraphView;
@@ -31,10 +32,16 @@
     onclose: () => void;
     onmaximise: () => void;
     onresize: (dy: number) => void;
+    /** switch to another relation (calls and types: the caret's symbol; modules: the file) */
+    onkind: (k: RelKind) => void;
+    /** which relations can be opened from here */
+    kinds: Record<RelKind, boolean>;
+    /** modules: group by folder or not */
+    ongroup: () => void;
   }
   let {
     view, answers, version, stale, rootNote, footprints, maximised, onselect, onfocusnode, onrecentre, onedge, ontoggle, onmore, onhome, onclose,
-    onmaximise, onresize,
+    onmaximise, onresize, onkind, kinds, ongroup,
   }: Props = $props();
 
   let mode = $state<"graph" | "list">("graph");
@@ -62,12 +69,13 @@
     void version;
     return stateLine([...answers.values()], stale);
   });
-  const limit = $derived(view.kind === "calls"
+  const limit = $derived(view.kind === "modules" ? MODULE_LIMIT : view.kind === "calls"
     ? "언어 서버가 찾은 호출만. 매크로, 동적 호출, trait 객체를 거친 호출은 빠질 수 있다. 함수를 값으로 넘긴 곳도 부르는 쪽에 든다. 그림에 없다고 아무도 부르지 않는 것은 아니다."
     : (view.root.location.path ?? "").endsWith(".rs")
       ? "언어 서버가 찾은 타입 관계만. Rust는 구현 찾기와 정의 찾기로 이었다(상위 trait은 알려 주지 않는다)."
       : "언어 서버가 찾은 타입 관계만.");
-  const dirs = $derived(view.kind === "calls" ? ["부르는 쪽", "불리는 쪽"] : ["위", "아래"]);
+  const dirs = $derived(view.kind === "calls" ? ["부르는 쪽", "불리는 쪽"] : view.kind === "modules" ? ["가져오는 쪽", "가져와지는 쪽"] : ["위", "아래"]);
+  const titles: Record<RelKind, string> = { calls: "호출", types: "타입", modules: "모듈" };
 
   // pan and zoom
   let tx = $state(0), ty = $state(0), k = $state(1);
@@ -194,6 +202,7 @@
   const where = (v: VNode) => v.node?.location.path ? (v.node.container ?? "") : "밖: " + (v.node?.location.outside ?? "");
   const kindWord: Record<string, string> = {
     function: "fn", method: "method", class: "class", struct: "struct", interface: "trait", enum: "enum", impl: "impl", constructor: "new",
+    file: "", folder: "폴더", module: "모듈",
   };
 
   // clicks: one selects and goes to the code, two re-centre
@@ -259,6 +268,9 @@
       })),
       selected: view.selected,
       limit,
+      kind: view.kind,
+      group: !!view.group,
+      dirs,
     };
   }
 
@@ -281,8 +293,17 @@
       onpointerup={() => (resizing = null)}></div>
   {/if}
   <header>
-    <b>{view.kind === "calls" ? "호출 관계" : "타입 관계"}</b>
+    <span class="kinds" role="group" aria-label="관계 종류">
+      {#each ["calls", "types", "modules"] as RelKind[] as k}
+        <button class={["kindb", { on: view.kind === k }]} aria-pressed={view.kind === k} disabled={view.kind !== k && !kinds[k]}
+          title={k === "modules" ? "지금 파일이 가운데 (⌃⌥M)" : `지금 커서의 심볼이 가운데 (${k === "calls" ? "⌃⌥H" : "⌃H"})`}
+          onclick={() => view.kind !== k && onkind(k)} data-testid="relation-kind-{k}">{titles[k]}</button>
+      {/each}
+    </span>
     <span class="subject">{view.root.name}</span>
+    {#if view.kind === "modules"}
+      <button class="icon" aria-pressed={!!view.group} title="노드를 파일이 든 폴더로 묶기" onclick={ongroup} data-testid="relation-group">폴더로 묶기{view.group ? " ✓" : ""}</button>
+    {/if}
     {#if status}<span class={["state", { warn: status.startsWith("확정") || status.startsWith("낡음") }]} data-testid="relation-state">{status}</span>{/if}
     {#if rootNote}<span class="state warn" data-testid="relation-root-note">{rootNote}</span>{/if}
     <span class="grow"></span>
@@ -309,8 +330,8 @@
             {#if v.parent !== null}
               {@const d = edgePath(v)}
               <path class={["edge", { dashed: v.type === "elsewhere" }]} d={d} />
-              {#if (v.type === "symbol" || v.type === "elsewhere") && v.sites?.length && view.kind === "calls"}
-                <path class="edge-hit" d={d} role="button" tabindex="-1" aria-label="부르는 줄로"
+              {#if (v.type === "symbol" || v.type === "elsewhere") && v.sites?.length && view.kind !== "types"}
+                <path class="edge-hit" d={d} role="button" tabindex="-1" aria-label={view.kind === "modules" ? "가져오는 줄로" : "부르는 줄로"}
                   onclick={(e) => { e.stopPropagation(); onedge(v); }} onkeydown={() => {}} data-path={v.path} />
                 {#if v.sites.length > 1}
                   {@const m = edgeMid(v)}
@@ -423,6 +444,24 @@
   }
   .grow {
     flex: 1;
+  }
+  .kinds {
+    display: inline-flex;
+    gap: 2px;
+  }
+  .kindb {
+    padding: 0 7px;
+    font-size: 12px;
+    line-height: 18px;
+    background: none;
+    border-color: transparent;
+    color: var(--muted);
+  }
+  .kindb.on {
+    color: var(--fg);
+    font-weight: 600;
+    border-color: #44475a;
+    background: #343746;
   }
   .icon {
     padding: 0 6px;

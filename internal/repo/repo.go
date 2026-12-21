@@ -70,7 +70,7 @@ type Stamp struct {
 	Size    int64
 	ModTime time.Time
 	Inode   uint64
-	Dir     bool // set by DirStamps
+	Dir     bool // a folder (DirStamps, Stat)
 }
 
 // Listing is the result of Files.
@@ -294,7 +294,7 @@ func (r *Repo) Stat(rel string) (Stamp, error) {
 		}
 		return Stamp{}, err
 	}
-	st := Stamp{Exists: true, Size: fi.Size(), ModTime: fi.ModTime()}
+	st := Stamp{Exists: true, Size: fi.Size(), ModTime: fi.ModTime(), Dir: fi.IsDir()}
 	if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
 		st.Inode = sys.Ino
 	}

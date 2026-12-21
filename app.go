@@ -107,6 +107,11 @@ func (a *App) Types(path string, line, col int, name, side string) (lsp.RelAnswe
 	return a.core.Types(path, line, col, name, side)
 }
 
+// Modules answers one step of the module picture (side "in": importers, "out": imports).
+func (a *App) Modules(lang, path, side string) (lsp.ModAnswer, error) {
+	return a.core.Modules(lang, path, side)
+}
+
 // InlayTypes returns the inferred types of variables on lines from..to of path.
 func (a *App) InlayTypes(path string, from, to int) (lsp.HintAnswer, error) {
 	return a.core.InlayTypes(path, from, to)

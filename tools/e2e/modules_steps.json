@@ -1,0 +1,248 @@
+[
+ {
+  "label": "ready with the repository from the command line",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 20000
+ },
+ {
+  "label": "helpers; open src/core/util.rs",
+  "eval": "window.__t = {\n  key: (o, el) => (el || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, o))),\n  sleep: (ms) => new Promise(r => setTimeout(r, ms)),\n  ok: (c, m) => { if (!c) throw new Error(m); },\n  rel: () => __cr.relation(),\n  node: (name, side, n) => (__cr.relation()?.nodes ?? []).filter(x => x.name === name && (side === undefined || x.side === side) && (x.type === 'symbol' || x.type === 'root'))[n || 0],\n  el: (sel, path) => document.querySelector(sel + '[data-path=\"' + CSS.escape(path) + '\"]'),\n  fire: (sel, path, type) => { const e = __t.el(sel, path); __t.ok(e, 'no ' + sel + ' ' + path); e.dispatchEvent(new MouseEvent(type || 'click', { bubbles: true, cancelable: true })); },\n  cover: () => { const c = document.querySelector('[data-testid=relation-panel] .canvas'); if (!c) return []; const cr = c.getBoundingClientRect(); const labels = [...document.querySelectorAll('[data-testid=relation-dir-left], [data-testid=relation-dir-right], [data-testid=relation-hint], [data-testid=relation-panel] .hint')].map(e => ({ id: e.dataset.testid || 'hint', r: e.getBoundingClientRect() })); const hits = []; for (const g of c.querySelectorAll('.node')) { const r = g.getBoundingClientRect(); const x0 = Math.max(r.left, cr.left), x1 = Math.min(r.right, cr.right), y0 = Math.max(r.top, cr.top), y1 = Math.min(r.bottom, cr.bottom); if (x1 <= x0 || y1 <= y0) continue; for (const l of labels) if (x0 < l.r.right && l.r.left < x1 && y0 < l.r.bottom && l.r.top < y1) hits.push((g.querySelector('.name')?.textContent ?? g.textContent).slice(0, 24) + ' / ' + l.id); } window.__coverChecks = (window.__coverChecks || 0) + 1; if (hits.length) { (window.__covers = window.__covers || []).push(hits); if (__t.coverThrow !== false) throw new Error('a node under the direction words or the help line: ' + hits.join(', ')); } return hits; },\n  where: () => (__t.cover(), { path: __cr.state().path, line: __cr.state().line, caret: __cr.lsp().caret, selected: __cr.relation()?.selected ?? null, root: __cr.relation()?.view?.root ?? null }),\n  inView: (path) => { const e = __t.el('.node', path); if (!e) return { ok: false, why: 'no element' }; const r = e.getBoundingClientRect(), c = document.querySelector('.canvas').getBoundingClientRect(); return { ok: r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5, box: [r.left, r.top, r.right, r.bottom].map(Math.round), canvas: [c.left, c.top, c.right, c.bottom].map(Math.round) }; },\n  selInView: () => __t.inView(__cr.relation().selected),\n  leftSum: () => (__cr.relation()?.nodes ?? []).filter(x => x.side === 'in' && x.depth === 1).reduce((s, x) => s + (x.sites || 0), 0),\n  names: (side) => (__cr.relation()?.nodes ?? []).filter(x => x.side === side).map(x => x.type === 'symbol' ? x.name + (x.back ? '↩' : '') : x.type + ':' + (x.count ?? x.note)),\n};\n\nObject.assign(__t, {\n  mkey: () => __t.key({ key: 'µ', code: 'KeyM', ctrlKey: true, altKey: true }),\n  look: () => { const o = __cr.overlays(); return JSON.stringify({ uses: o.uses.map(u => u.line + ' ' + u.text).sort(), types: [...o.types].sort() }); },\n  stats: async () => (await (await fetch('/api/ModStats', { method: 'POST', body: '[]' })).json()).value,\n  root: () => __cr.relation()?.view?.rootPath ?? null,\n  group: () => document.querySelector('[data-testid=relation-group]').click(),\n  treeMenu: async (path) => { const row = document.querySelector('.side [data-path=\"' + CSS.escape(path) + '\"]'); __t.ok(row, 'no tree row ' + path); const r = row.getBoundingClientRect(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 5 })); await __t.sleep(100); const items = [...document.querySelectorAll('[data-testid=context-menu] [role=menuitem]')]; return items.map(i => i.textContent); },\n  menuPick: (label) => { const it = [...document.querySelectorAll('[data-testid=context-menu] [role=menuitem]')].find(i => i.textContent.includes(label)); __t.ok(it, 'no menu item ' + label); it.click(); },\n  step: () => { const w = __t.where(); w.view = __cr.relation()?.selected ? __t.selInView() : { ok: true }; w.rootPath = __t.root(); w.group = __cr.relation()?.view?.group; return w; },\n});\nawait __cr.open('src/core/util.rs'); return true"
+ },
+ {
+  "label": "untrusted, file shown",
+  "wait": "__cr.lsp().langs.rust === 'untrusted' && __cr.state().docLines > 3",
+  "timeout": 5000
+ },
+ {
+  "label": "trust; wait for the server, then ctrl+alt+M; watch for 모으는 중",
+  "eval": "window.__notes = new Set(); window.__noteTimer = setInterval(() => { const r = __cr.relation(); if (r?.pending) __notes.add('pending: ' + r.pending); if (r?.status) __notes.add('status: ' + r.status); for (const n of (r?.nodes ?? [])) if (n.type === 'note') __notes.add('note: ' + n.note); }, 5); document.querySelector('[data-testid=trust-on]').click(); return true"
+ },
+ {
+  "label": "server ready",
+  "wait": "__cr.lsp().langs.rust === 'ready'",
+  "timeout": 180000,
+  "save": "msReady"
+ },
+ {
+  "label": "ctrl+alt+M on util.rs",
+  "eval": "__cr.place('pub fn u'); window.__t0 = Date.now(); __t.mkey(); await __t.sleep(20); return __cr.relation()"
+ },
+ {
+  "label": "drawn: three files import util.rs",
+  "wait": "__t.root() === 'src/core/util.rs' && __t.names('in').length === 3",
+  "timeout": 60000,
+  "save": "msToLeft"
+ },
+ {
+  "label": "the first picture: importers left, nothing right; the picture said 모으는 중 before",
+  "eval": "clearInterval(__noteTimer); __t.cover(); await __t.sleep(200); window.__start = __t.step(); window.__look0 = __t.look(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['app.rs', 'types.rs', 'client.rs']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(__t.names('out').length === 1 && __t.names('out')[0].startsWith('note:'), 'right ' + JSON.stringify(__t.names('out'))); __t.ok(__t.node('client.rs', 'in').sites === 2, 'client sites ' + JSON.stringify(__t.node('client.rs', 'in'))); __t.ok(r.dirs[0] === '가져오는 쪽' && r.limit.includes('이름으로 가리킨 모듈만'), 'words ' + JSON.stringify([r.dirs, r.limit])); const containers = r.nodes.filter(n => n.side === 'in').map(n => n.container); return { left: __t.names('in'), right: __t.names('out'), containers, notes: [...__notes], ms: Date.now() - __t0, dirs: r.dirs, limit: r.limit, status: r.status, look: JSON.parse(__look0) }",
+  "save": "first"
+ },
+ {
+  "snapshot": "e2e-4a2-1-first.png"
+ },
+ {
+  "label": "step 1: choose client.rs (code opens it), unfold it",
+  "eval": "window.__steps = []; __t.fire('.node', __t.node('client.rs', 'in').path); await __t.sleep(400); const a = __t.step(); __t.ok(a.path === 'src/net/client.rs', 'opened ' + JSON.stringify(a)); __t.ok(a.view.ok, 'chosen out of view ' + JSON.stringify(a.view)); __steps.push(a); __t.fire('.fold', __t.node('client.rs', 'in').path); return a",
+  "save": "step1"
+ },
+ {
+  "label": "app.rs appears behind client.rs",
+  "wait": "__t.node('app.rs', 'in', 1)",
+  "timeout": 10000
+ },
+ {
+  "label": "step 2: choose app.rs behind client.rs (code opens it)",
+  "eval": "__t.cover(); const n = __t.node('app.rs', 'in', 1); __t.ok(n.depth === 2, 'depth ' + JSON.stringify(n)); __t.fire('.node', n.path); await __t.sleep(400); const b = __t.step(); __t.ok(b.path === 'src/app.rs' && b.selected === n.path, 'opened ' + JSON.stringify(b)); __t.ok(b.view.ok, 'chosen out of view ' + JSON.stringify(b.view)); __steps.push(b); return b",
+  "save": "step2"
+ },
+ {
+  "snapshot": "e2e-4a2-2-two-steps.png"
+ },
+ {
+  "label": "an edge with two places takes turns (client.rs imports util on lines 2 and 7)",
+  "eval": "__t.fire('.edge-hit', __t.node('client.rs', 'in').path); await __t.sleep(400); const a = __t.step(); __t.fire('.edge-hit', __t.node('client.rs', 'in').path); await __t.sleep(400); const b = __t.step(); __t.ok(a.path === 'src/net/client.rs' && a.caret.line === 2, 'first place ' + JSON.stringify(a)); __t.ok(b.path === 'src/net/client.rs' && b.caret.line === 7, 'second place ' + JSON.stringify(b)); __t.ok(__cr.lsp().selection === 'util', 'selection ' + __cr.lsp().selection); __steps.push(a, b); return { a, b }",
+  "save": "edge"
+ },
+ {
+  "label": "cmd+[ step by step: each place, then the two steps, then the start, line end info kept",
+  "eval": "const got = []; const want = [__steps[2], __steps[1], __steps[0], __start]; for (const w of want) { __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(400); const h = __t.step(); got.push(h); __t.ok(h.path === w.path && h.caret.line === w.caret.line && h.selected === w.selected && h.view.ok, 'back: got ' + JSON.stringify(h) + ' want ' + JSON.stringify(w)); } for (let i = 0; i < 50 && __t.look() !== __look0; i++) await __t.sleep(20); __t.ok(__t.look() === __look0, 'line end info ' + __t.look() + ' vs ' + __look0); return { got, look: JSON.parse(__t.look()) }",
+  "save": "back"
+ },
+ {
+  "label": "double click: client.rs in the middle; its right side",
+  "eval": "__t.fire('.node', __t.node('client.rs', 'in').path, 'dblclick'); await __t.sleep(200); return true"
+ },
+ {
+  "label": "client.rs drawn",
+  "wait": "__t.root() === 'src/net/client.rs' && __t.names('in').length && __t.names('out').length >= 3",
+  "timeout": 20000
+ },
+ {
+  "label": "client.rs: app.rs left; types.rs, util.rs and outside right",
+  "eval": "__t.cover(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['app.rs']), 'left ' + __t.names('in')); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['types.rs', 'util.rs', 'outside:1']), 'right ' + JSON.stringify(__t.names('out'))); __t.ok(__t.node('util.rs', 'out').sites === 2, 'util sites'); __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(400); const w = __t.step(); __t.ok(w.rootPath === 'src/core/util.rs', 'back to util ' + JSON.stringify(w)); return { left: __t.names('in'), right: __t.names('out') }",
+  "save": "recentre"
+ },
+ {
+  "label": "folders grouped: the button",
+  "eval": "__t.group(); return true"
+ },
+ {
+  "label": "core/ drawn",
+  "wait": "__t.root() === 'src/core' && __t.node('net/', 'in') && __t.node('src/', 'in') && !__t.names('out').includes('note:묻는 중…')",
+  "timeout": 20000
+ },
+ {
+  "label": "core/: net/ (three places) and src/ (one) on the left; types.rs -> util.rs inside core/ is left out; the code stays",
+  "eval": "__t.cover(); await __t.sleep(200); const r = __t.rel(); const w = __t.step(); __t.ok(w.path === 'src/core/util.rs', 'code moved ' + w.path); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['src/', 'net/']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(__t.node('net/', 'in').sites === 3 && __t.node('src/', 'in').sites === 1, 'counts ' + JSON.stringify(r.nodes)); __t.ok(__t.names('out').every(n => n.startsWith('note:')), 'right ' + JSON.stringify(__t.names('out'))); window.__grouped = w; return { left: __t.names('in'), right: __t.names('out'), status: r.status, root: w.rootPath }",
+  "save": "grouped"
+ },
+ {
+  "snapshot": "e2e-4a2-3-grouped.png"
+ },
+ {
+  "label": "a folder node: the code stays, the tree opens the folder; its edge takes turns over three places",
+  "eval": "const before = __cr.state().path; __t.fire('.node', __t.node('net/', 'in').path); await __t.sleep(400); const row = document.querySelector('.side [data-path=\"src/net\"]'); __t.ok(__cr.state().path === before, 'code moved'); __t.ok(row && row.getAttribute('aria-expanded') === 'true', 'tree folder not open ' + row?.outerHTML.slice(0, 200)); __t.ok(document.querySelector('.side [data-path=\"src/net/client.rs\"]'), 'client.rs row'); const lines = []; for (let i = 0; i < 4; i++) { __t.fire('.edge-hit', __t.node('net/', 'in').path); await __t.sleep(300); lines.push(__cr.state().path + ':' + __cr.lsp().caret.line); } __t.ok(JSON.stringify(lines) === JSON.stringify(['src/net/client.rs:1', 'src/net/client.rs:2', 'src/net/client.rs:7', 'src/net/client.rs:1']), 'places ' + lines); return { lines }",
+  "save": "folderNode"
+ },
+ {
+  "label": "grouping off: a file of core/ in the middle again; cmd+[ goes back through grouped and ungrouped",
+  "eval": "__t.group(); await __t.sleep(600); const off = __t.step(); __t.ok(off.group === false && off.rootPath.startsWith('src/core/'), 'off ' + JSON.stringify(off)); const back = []; for (let i = 0; i < 7; i++) { __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(350); back.push(__t.step()); } const roots = back.map(b => b.rootPath + (b.group ? '(g)' : '')); const lines = back.map(b => b.path + ':' + b.caret.line); __t.ok(JSON.stringify(roots) === JSON.stringify(['src/core(g)', 'src/core(g)', 'src/core(g)', 'src/core(g)', 'src/core(g)', 'src/core(g)', 'src/core/util.rs']), 'roots ' + roots); __t.ok(JSON.stringify(lines.slice(0, 5)) === JSON.stringify(['src/net/client.rs:1', 'src/net/client.rs:7', 'src/net/client.rs:2', 'src/net/client.rs:1', 'src/core/util.rs:' + __grouped.caret.line]), 'lines ' + lines); __t.ok(back.every(b => b.view.ok), 'view'); return { off, roots, lines }",
+  "save": "groupOff"
+ },
+ {
+  "label": "tree right click on src/net: 모듈 관계 (폴더로 묶어)",
+  "eval": "const items = await __t.treeMenu('src/net'); __t.ok(items.some(i => i.includes('폴더로 묶어')), 'menu ' + items); __t.menuPick('모듈 관계'); return items",
+  "save": "treeMenu"
+ },
+ {
+  "label": "net/ drawn grouped",
+  "wait": "__t.root() === 'src/net' && __cr.relation().view.group && __t.names('out').length >= 2",
+  "timeout": 20000
+ },
+ {
+  "label": "net/: src/ on the left, core/ (three places) and outside on the right",
+  "eval": "__t.cover(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['src/']), 'left ' + __t.names('in')); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['core/', 'outside:1']), 'right ' + JSON.stringify(__t.names('out'))); __t.ok(__t.node('core/', 'out').sites === 3, 'core sites'); return { left: __t.names('in'), right: __t.names('out') }",
+  "save": "treeFolder"
+ },
+ {
+  "snapshot": "e2e-4a2-4-tree-folder.png"
+ },
+ {
+  "label": "tree right click on a file opens its picture (not grouped)",
+  "eval": "const items = await __t.treeMenu('src/app.rs'); __t.menuPick('모듈 관계'); return items",
+  "save": "treeFileMenu"
+ },
+ {
+  "label": "app.rs drawn",
+  "wait": "__t.root() === 'src/app.rs' && !__cr.relation().view.group && __t.names('out').length === 2",
+  "timeout": 20000
+ },
+ {
+  "label": "the head switches: calls (from the caret), back to modules",
+  "eval": "await __cr.open('src/core/util.rs'); await __t.sleep(200); __cr.place('pub fn u'); __t.mkey(); for (let i = 0; i < 200 && __t.root() !== 'src/core/util.rs'; i++) await __t.sleep(20); __cr.place('u() -> u32'); document.querySelector('[data-testid=relation-kind-calls]').click(); for (let i = 0; i < 300 && __t.rel()?.kind !== 'calls'; i++) await __t.sleep(20); for (let i = 0; i < 300 && !__t.rel()?.view; i++) await __t.sleep(20); const calls = { kind: __t.rel().kind, root: __t.rel().view?.root, left: __t.names('in') }; __t.ok(calls.kind === 'calls' && calls.root === 'u', 'calls ' + JSON.stringify(calls)); document.querySelector('[data-testid=relation-kind-modules]').click(); for (let i = 0; i < 300 && __t.root() !== 'src/core/util.rs'; i++) await __t.sleep(20); __t.ok(__t.rel().kind === 'modules', 'modules again'); return { calls, back: __t.root() }",
+  "save": "kinds"
+ },
+ {
+  "label": "disk: requests so far; add an import line to src/net/mod.rs",
+  "eval": "window.__s0 = await __t.stats(); window.__t1 = Date.now(); return __s0.index.rust",
+  "save": "statsBefore"
+ },
+ {
+  "label": "add a line",
+  "sh": "printf 'use crate::core::util;\\n' >> \"$E2E_REPO/src/net/mod.rs\""
+ },
+ {
+  "label": "mod.rs appears on the left",
+  "wait": "__t.names('in').includes('mod.rs') && !__t.rel().stale",
+  "timeout": 30000,
+  "save": "msToNewNode"
+ },
+ {
+  "label": "only the changed file was asked again",
+  "eval": "const s = await __t.stats(); const d = s.index.rust.asked - __s0.index.rust.asked; __t.cover(); __t.ok(d > 0 && d <= 4, 'asked ' + d + ' requests after one change'); return { asked: d, left: __t.names('in'), ms: Date.now() - __t1, index: s.index.rust }",
+  "save": "afterAdd"
+ },
+ {
+  "snapshot": "e2e-4a2-5-added.png"
+ },
+ {
+  "label": "take the line away",
+  "sh": "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); open(p,'w').write(s.replace('use crate::core::util;\\n', ''))\" \"$E2E_REPO/src/net/mod.rs\""
+ },
+ {
+  "label": "mod.rs is gone from the left",
+  "wait": "!__t.names('in').includes('mod.rs') && __t.names('in').length === 3",
+  "timeout": 30000,
+  "save": "msToGoneNode"
+ },
+ {
+  "label": "Python: open pkg/base/util.py, ctrl+alt+M",
+  "eval": "__t.key({ key: 'Escape', code: 'Escape' }); await __cr.open('pkg/base/util.py'); await __t.sleep(300); __cr.place('def u'); __t.mkey(); return true"
+ },
+ {
+  "label": "Python util.py drawn",
+  "wait": "__t.root() === 'pkg/base/util.py' && __cr.lsp().langs.python === 'ready' && __t.names('in').length === 2",
+  "timeout": 90000,
+  "save": "pyMsToDraw"
+ },
+ {
+  "label": "Python: types.py and client.py (two places) import util.py",
+  "eval": "__t.cover(); await __t.sleep(200); window.__pyStart = __t.step(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['types.py', 'client.py']), 'left ' + JSON.stringify(__t.names('in'))); __t.ok(__t.node('client.py', 'in').sites === 2, 'client sites'); return { left: __t.names('in'), right: __t.names('out'), status: r.status, limit: r.limit }",
+  "save": "pyFirst"
+ },
+ {
+  "label": "Python: step 1 client.py, unfold, step 2 app.py",
+  "eval": "window.__py = []; __t.fire('.node', __t.node('client.py', 'in').path); await __t.sleep(400); const a = __t.step(); __t.ok(a.path === 'pkg/net/client.py' && a.view.ok, 'client ' + JSON.stringify(a)); __py.push(a); __t.fire('.fold', __t.node('client.py', 'in').path); for (let i = 0; i < 300 && !__t.node('app.py', 'in', 0); i++) await __t.sleep(20); const n = __t.node('app.py', 'in'); __t.ok(n && n.depth === 2, 'app.py ' + JSON.stringify(n)); __t.fire('.node', n.path); await __t.sleep(400); const b = __t.step(); __t.ok(b.path === 'pkg/app.py' && b.view.ok, 'app ' + JSON.stringify(b)); __py.push(b); return { a, b }",
+  "save": "pyFollow"
+ },
+ {
+  "label": "Python: the edge to the import lines, then cmd+[ back to the start",
+  "eval": "__t.fire('.edge-hit', __t.node('client.py', 'in').path); await __t.sleep(400); const a = __t.step(); __t.ok(a.path === 'pkg/net/client.py' && a.caret.line === 3, 'place ' + JSON.stringify(a)); __t.fire('.edge-hit', __t.node('client.py', 'in').path); await __t.sleep(400); const b = __t.step(); __t.ok(b.caret.line === 7, 'second ' + JSON.stringify(b)); const want = [a, __py[1], __py[0], __pyStart]; const got = []; for (const w of want) { __t.key({ key: '[', code: 'BracketLeft', metaKey: true }); await __t.sleep(400); const h = __t.step(); got.push(h); __t.ok(h.path === w.path && h.caret.line === w.caret.line && h.selected === w.selected && h.view.ok, 'back ' + JSON.stringify(h) + ' want ' + JSON.stringify(w)); } return got",
+  "save": "pyBack"
+ },
+ {
+  "snapshot": "e2e-4a2-6-python.png"
+ },
+ {
+  "label": "Python: grouped by folder",
+  "eval": "__t.group(); return true"
+ },
+ {
+  "label": "Python base/ drawn",
+  "wait": "__t.root() === 'pkg/base' && __t.node('net/', 'in') && !__t.names('out').includes('note:묻는 중…')",
+  "timeout": 20000
+ },
+ {
+  "label": "Python base/: net/ on the left; the relations inside base/ left out",
+  "eval": "__t.cover(); const r = __t.rel(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['net/']), 'left ' + __t.names('in')); __t.ok(__t.names('out').every(n => n.startsWith('note:')), 'right ' + JSON.stringify(__t.names('out'))); return { left: __t.names('in'), sites: __t.node('net/', 'in').sites, right: __t.names('out') }",
+  "save": "pyGrouped"
+ },
+ {
+  "label": "Python: tree right click on pkg/net",
+  "eval": "const items = await __t.treeMenu('pkg/net'); __t.menuPick('모듈 관계'); return items",
+  "save": "pyTreeMenu"
+ },
+ {
+  "label": "Python net/ drawn",
+  "wait": "__t.root() === 'pkg/net' && __cr.relation().view.group && __t.names('out').length >= 2",
+  "timeout": 20000
+ },
+ {
+  "label": "Python net/: pkg/ on the left; base/ and outside on the right",
+  "eval": "__t.cover(); __t.ok(JSON.stringify(__t.names('in')) === JSON.stringify(['pkg/']), 'left ' + __t.names('in')); __t.ok(JSON.stringify(__t.names('out')) === JSON.stringify(['base/', 'outside:1']), 'right ' + JSON.stringify(__t.names('out'))); return { left: __t.names('in'), right: __t.names('out'), covers: window.__covers ?? [], coverChecks: window.__coverChecks }",
+  "save": "pyTreeFolder"
+ },
+ {
+  "snapshot": "e2e-4a2-7-python-folder.png"
+ },
+ {
+  "label": "module requests in all",
+  "eval": "return await __t.stats()",
+  "save": "statsEnd"
+ },
+ {
+  "label": "language servers running (for the leftover check)",
+  "sh": "ps -axo ppid=,pid=,comm= | awk -v p=$E2E_HPID '$1==p' > \"$E2E_OUT/servers-running.txt\""
+ }
+]

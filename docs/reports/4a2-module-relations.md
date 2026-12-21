@@ -1,0 +1,305 @@
+# 보고: 4단계 가 둘째 조각, 모듈 관계 그림 (#7)
+
+지시서: `docs/briefs/4a2-module-relations.md`. 커밋, 푸시, 이슈 쓰기는 하지 않았다.
+
+## 요약
+
+- 파일 하나를 가운데에 두고, 왼쪽에 이 파일을 가져오는 파일, 오른쪽에 이 파일이 가져오는 파일을 그린다. 호출 그림의 그림 면, 펴기, 더 보기, 조상 검사, 밖 묶음, 고른 노드 따라가기, 방향 말 줄, 이력을 그대로 쓴다. 방향 말은 "← 가져오는 쪽", "가져와지는 쪽 →"이다.
+- 사실은 언어 서버의 답만 쓴다. 의미 토큰(`semanticTokens/full`)에서 모듈 이름 토큰(`namespace`, Rust는 `crate`·`super`·`self` 키워드도)을 고르고, 그 자리에서 정의 찾기를 한 번씩 한다. 답의 경로는 `Manager.locations`(→ `repo.Locate`)를 거친다. 화면의 구문 분석(Lezer)은 쓰지 않는다.
+- 간선마다 자리(가져오는 줄)가 있고, 근거 없는 간선은 만들지 않는다. 노드를 누르면 그 파일이 열리고, 간선을 누르면 import 줄로 간다(자리가 여럿이면 차례로). 두 번 누르면 그 노드가 가운데가 된다. 셋 모두 이력의 한 걸음이다.
+- 왼쪽은 그 언어의 파일을 모두 본 색인으로만 그린다. 다 보기 전에는 "모으는 중 (본 수 / 전체)"을 보인다. 색인은 그 언어로 모듈 그림을 처음 열 때 만들고, 바뀐 파일만 다시 묻는다.
+- 폴더로 묶기(그림 면의 단추, 또는 트리에서 폴더를 오른쪽 클릭)를 켜면 노드는 파일이 든 바로 그 폴더가 된다. 간선은 안의 파일 간선을 합친 것이고, 수는 자리 수의 합이다. 같은 폴더 안의 관계는 빼고 그린다.
+- ⌃⌥M, 코드 면 오른쪽 클릭 메뉴 "모듈 관계 그림", 파일 트리 오른쪽 클릭 메뉴(새로 만듦) "모듈 관계"로 연다. 그림 면 머리의 "호출 / 타입 / 모듈"로 관계를 바꿔 본다.
+- 시험 1~8을 모두 통과했다. 자세한 것은 아래. 파일 2000개 저장소에서 색인은 Rust 0.6초, Python 2.2초였다.
+- 하다가 고친 것: Rust에서 `use`로 들여온 이름을 코드에서 쓴 자리(`use crate::core::util;` 뒤의 `util::u()`)가 가져오는 자리로 함께 잡혔다. 같은 대상을 `use` 줄로 가져온 간선이면 `use` 밖의 자리를 뺀다. `use` 없이 경로로만 가리킨 것(`crate::a::inner::fi()`)은 그대로 자리로 남는다(시험 2, 대조 있음).
+- **지워 주셔야 할 파일 하나**: 크기 시험 도구를 만들다가 `go build ./tools/harness`를 저장소 맨 위에서 돌려 실행 파일 `./harness`가 생겼다. 금지선 때문에 지우지 못했다. 커밋하기 전에 지워 주시기 바랍니다.
+
+## 구조
+
+### 가져오는 자리를 얻는 방법과 고른 까닭
+
+후보를 세 가지 놓고 실제 서버로 재 보았다(탐색 시험 `internal/lsp/modprobe_test.go`, `MODPROBE=1`일 때만 돈다).
+
+| 방법 | 결과 |
+|---|---|
+| 줄 머리 읽기 + 정의 찾기(4단계 가 첫 조각 시험 9의 방법) | 여러 줄에 걸친 `use crate::{…}`, `super::`, `crate::` 경로로 바로 가리킨 것, Python의 `from . import m4`, `from .sub import deep`을 놓친다(시험 2의 대조). |
+| 화면의 구문 분석(Lezer) | 지시서가 쓰지 말라고 했다. |
+| **의미 토큰의 `namespace` + 정의 찾기 (고름)** | 서버가 모듈이라고 표시한 이름만 고르므로 줄 모양에 기대지 않는다. rust-analyzer는 모듈 이름을 `namespace`로, `mod a;`의 `a`에는 수식어 `declaration`을 붙인다. `crate`, `super`는 `keyword`, `self`는 `selfKeyword`이고, 정의 찾기를 하면 각각 lib.rs, 부모 모듈 파일, 그 파일 자신을 준다. ty는 import 문에서 `namespace`를 준다. |
+
+후보를 고르는 규칙(`fileImports`):
+
+- Rust
+  - `namespace` 토큰. 단, `declaration`이 붙은 것(`mod a;`)은 선언이라 뺀다.
+  - `crate`·`super`·`self` 키워드는 뒤에 `::`이 올 때만 쓴다.
+  - 경로의 중간 마디는 버린다. `crate::a::f`에서는 `a`만 쓰고 `crate`는 쓰지 않는다.
+  - `{…}` 묶음은 안의 항목이 모듈이면 그 항목을, 아니면 앞 마디를 쓴다. `crate::{c::{fc}, d::fd}`에서는 `c`와 `d`를 쓰고, `crate::c::{fc, fc2}`에서는 `c`를 쓴다.
+  - 끝이 `self`인 것은 이 파일이라 뺀다.
+  - `use` 문 안의 자리가 있는 간선은 `use` 밖의 자리를 뺀다. `use` 문의 범위는 의미 토큰의 `use` 키워드에서 묶음 밖의 `;`까지다.
+- Python
+  - import 문(괄호와 `\`로 이어진 줄 포함) 안의 `namespace` 토큰만 쓴다. import 문이 아닌 곳의 `pkg.m2.f2()`는 ty가 엉뚱한 답(여럿, 빈 답, `__init__.py:1:5`)을 주어서 뺀다.
+  - `import pkg.m`의 `pkg`처럼 뒤에 `.`과 모듈이 오는 마디는 버린다.
+- 정의 찾기의 답
+  - 그 파일 자신이면 뺀다(안쪽 모듈, `self`).
+  - 연 폴더 안의 같은 언어 파일이면 간선으로 둔다.
+  - 밖이면 "밖" 노드로 두고, 이름은 토큰의 글이다(`collections`, `os`).
+  - 답이 없으면 그 파일을 "풀리지 않은 것이 있음"으로 표시한다. 나중에 파일이 생기면 다시 묻는다.
+- 한 간선 안에서 자리는 줄마다 하나다.
+
+한 파일에 드는 요청은 의미 토큰 1개와 후보마다 정의 찾기 1개다. 화면과 코어는 언어 서버를 띄우는 곳을 늘리지 않았다(`TestOnlyTwoPlacesStartPrograms` 통과).
+
+### 색인의 모양과 고치는 때 (`internal/lsp/modules.go`)
+
+| 무엇 | 내용 |
+|---|---|
+| 질문 | `Manager.Modules(ctx, lang, path, side)`. `path`는 파일이나 폴더다(폴더면 바로 아래 그 언어 파일들). 답은 `ModAnswer{State, Reason, Path, Dir, Files, Gone, Edges, Outside, Seen, Total, Failed, Asked}`이고 간선은 `ModEdge{From, To, Sites}`다. `internal/core`의 `Modules`, `app.go`, 하네스가 그대로 감싼다. 화면 없이 부를 수 있다. |
+| 색인 | 언어마다 하나(`modIndex`). 파일마다 `{판, 가져오는 것[대상, 자리], 풀리지 않음, 실패}`를 둔다. 판은 디스크 변경 때 오르는 수이고, 항목의 판이 같아야 "본 파일"이다. 역방향 표는 따로 두지 않고, 왼쪽을 물을 때 항목들을 훑어 뒤집는다(2000파일에서 간선 4천~8천 개라 훑기가 짧다). |
+| 만드는 때 | 그 언어로 `Modules`를 처음 부를 때. 저장소를 열 때는 만들지 않는다. `repo.Files`로 목록을 받고, 본 적 없거나 낡은 파일을 `ModParallel`개 일꾼이 나눠 묻는다. 진행은 150ms마다 `lsp:modules` 이벤트(`ModProgress{Seen, Total, Done, Dropped}`)로 화면에 간다. |
+| 오른쪽 | 색인에 그 파일의 신선한 항목이 있으면 그것을 쓰고, 없으면 바로 묻는다. 그래서 색인이 다 돌기 전에도 바로 그린다. 방금 바뀐 파일은 색인이 다시 물을 때까지 최대 5초 기다린다. |
+| 왼쪽 | 모든 파일이 신선할 때만 답한다. 아니면 `collecting`과 본 수/전체를 돌려준다. 이미 한 번 다 만든 색인이 디스크 변경으로 낡았으면 5초까지 기다렸다 답한다. |
+| 디스크 변경 | 1단계 나의 감시가 바뀐 파일을 알리면 `Manager.changed`가 서버에 건넨 뒤 `invalidate`를 부른다. 바뀐 파일은 판을 올린다(낡음). 지워진 파일은 빼고, 그 파일을 가져오던 파일을 낡음으로 둔다. 새로 생긴 파일은 넣고, 풀리지 않은 것이 있던 파일을 낡음으로 둔다. 도는 도중에 바뀐 파일은 판이 다르므로 다시 묻는다. |
+| 버리는 때 | 서버가 준비 상태를 잃으면(색인 중, 멈춤, 다시 띄움) 그 언어의 색인을 버리고, 신뢰를 거두거나 서버를 모두 멈추면 모든 색인을 버린다. 묻던 일은 취소된다. 버렸다는 것을 화면에 알리고(`Dropped`), 다음 질문에서 다시 만든다. 묻는 도중에 준비 상태를 잃은 답도 버린다. |
+| 나란히 묻는 수 | `ModParallel = 2`. 근거는 시험 7. Rust는 1→2에서 색인 시간이 1.0초→0.6초로 줄고, 4·8에서는 0.38초로 더 줄지만 그동안 정의 찾기의 기다림이 2ms에서 4ms로 는다. ty는 1·2·4가 모두 2.2초 안팎이다(서버 안에서 차례로 처리하는 것으로 보인다). 실제 저장소는 파일 하나가 이 시험보다 무거우므로, 화면의 질문이 앞의 요청 둘 이상 뒤에 서지 않는 2로 두었다. |
+| 수 세기 | `Manager.ModStats()`가 색인마다 파일 수, 본 수, 만든 시간, 보낸 요청 수, 간선 수, 자리 수를 준다(하네스 `ModStats`). 시험이 이것으로 "바뀐 파일 몫만 물었는지"를 센다. |
+
+### 화면
+
+| 파일 | 하는 일 |
+|---|---|
+| `src/lib/modgraph.ts` (새) | 모듈 답(파일·폴더, 방향)을 관계 그림의 답(`RelAnswer`)으로 바꾼다. 파일 노드는 이름이 파일 이름, 담긴 곳이 폴더다. 폴더 노드는 이름이 `폴더/`, 종류가 "폴더"다. 묶기에서는 상대 끝 파일의 바로 위 폴더로 모으고, 같은 폴더는 빼고, 자리를 합친다(같은 자리는 한 번). 밖은 밖 경로마다 하나로 모은다. `collecting`이면 본 수와 전체를 싣는다. 폴더의 언어는 바로 아래 파일에 많은 쪽, 없으면 그 아래 전체에서 많은 쪽이다. |
+| `src/lib/graph.ts` | 관계 종류에 `modules`, 그림 상태(`GraphView`, 이력에 실린다)에 `group`과 `lang`을 더했다. 빈 방향의 말과 상태 줄에 "모으는 중 (본 수 / 전체) — 다 보면 그립니다"를 더했다. |
+| `src/components/RelationPanel.svelte` | 머리에 "호출 / 타입 / 모듈" 단추와 (모듈일 때) "폴더로 묶기" 단추. 모듈의 한계 문구, 방향 말, 간선 누르기(가져오는 줄로), 종류 말("폴더", "모듈"). |
+| `src/App.svelte` | ⌃⌥M과 `openModules`(파일, 또는 폴더면 묶은 그림), 코드 면 메뉴 한 줄, 트리 메뉴. 노드 누르기는 파일을 연다. 폴더 노드는 코드를 그대로 두고 트리에서 그 폴더를 펴서 보이며, 그림만 바뀐 걸음을 이력에 남긴다(`relStepHere`). 묶기 단추도 그런 걸음이다. 켜면 가운데 파일의 폴더가, 끄면 그 폴더의 파일(지금 연 파일이 그 폴더에 있으면 그 파일, 아니면 이름 순 첫 파일)이 가운데가 된다. `lsp:modules` 이벤트로 "모으는 중"의 수를 고치고, 다 모이거나 색인이 버려지면 다시 묻는다. 디스크 변경은 호출 그림과 같은 `relRefresh`를 쓰고, 가운데가 사라지면 "시작한 파일 「…」이(가) 사라졌습니다"를 띄운다. |
+| `src/components/FileTree.svelte` | 오른쪽 클릭 메뉴(`oncontext`). `reveal(path, focus, openSelf)`로 폴더 자신도 편다. |
+| `src/lib/bridge/*` | `modules`, `onModules`. Wails를 아는 곳은 여전히 `wails.ts`뿐이다. |
+
+### 폴더로 묶는 방법
+
+코어에 폴더를 물으면 그 폴더 바로 아래의 그 언어 파일들의 간선을 한 답으로 준다. 화면은 상대 끝 파일의 바로 위 폴더로 간선을 모으고, 자리를 합치며, 가운데 폴더와 같은 폴더는 뺀다. 그래서 수는 그 폴더 쌍 사이 파일 간선들의 자리 수의 합이다. 묶은 그림의 노드를 펴면 그 폴더를 다시 폴더로 묻는다.
+
+## 시험 결과
+
+시험 저장소, 캐시, 출력은 모두 `.scratch/` 아래 실행마다 새 이름이다.
+
+### 1. 단위 시험
+
+Go(`internal/lsp/modules_test.go`, 가짜 서버). 가짜 서버는 `use NAME` 줄에 `namespace` 토큰을 주고 `NAME.rs`를 정의로 답한다. `mod NAME`에는 `declaration`을 붙이고, `stdNAME`은 밖으로 답한다. 받은 의미 토큰 요청을 파일마다 로그에 남겨 센다.
+
+| 시험 | 확인한 것 |
+|---|---|
+| `TestModulesIndexFake` | a.rs의 오른쪽 = [b.rs@1, c.rs@2, 밖 stdx@3]. 답이 없는 `nothing`은 간선이 되지 않는다. `mod a`는 간선이 아니다. 뒤집기: c.rs의 왼쪽 = [a.rs@2, b.rs@1]. 파일마다 물은 횟수 {a:2, b:1, c:2, d:1}(처음 오른쪽을 바로 물은 a, c 한 번씩 + 색인). 색인이 선 뒤 a.rs의 오른쪽은 요청 0개. b.rs 한 파일을 바꾸면 b.rs만 한 번 더 묻는다. **양성 대조**: 색인을 버리면 모든 파일을 한 번씩 더 묻는다. 지워진 c.rs는 `Gone`이고 a.rs의 오른쪽에서 빠진다. 새로 생긴 nothing.rs는 왼쪽에 a.rs@4가 선다(풀리지 않던 파일을 다시 물음). |
+| `TestModulesChangeWhileBuildingFake` | 12개 파일, 파일마다 40ms. 색인이 10.rs를 물은 직후 10.rs를 바꾸면, 다 선 색인에서 21.rs의 왼쪽에 10.rs@1이 있고 10.rs는 두 번 물었다. |
+| `TestModulesDroppedFake` | 서버가 색인 중으로 돌아가면 색인을 버리고 답이 `counting`, 화면에 `Dropped`를 알린다. 준비되면 다시 만든다. 신뢰를 거두면 색인이 없고 답은 `untrusted`. |
+| `TestModulesFolderFake` | 폴더 `.`의 파일 = [a.rs, b.rs](바로 아래만). 폴더의 왼쪽도 색인이 선 뒤 `final`. |
+| `TestModulesBeforeAllSeenFake` | 시험 4 |
+
+화면(vitest, `src/lib/modgraph.test.ts`, 7개. 전체 77개 통과).
+
+| 시험 | 확인한 것 |
+|---|---|
+| 파일 | 노드가 상대 끝 파일이고 담긴 곳이 폴더다. 밖은 "밖 1개"로 접힌다. |
+| 폴더 묶기 | `src/a`의 오른쪽 = [b/ 자리 3](x.rs→p.rs, x.rs→q.rs, y.rs→p.rs). 같은 폴더 안 x.rs→y.rs는 빠진다. `src/b`의 오른쪽 = [src/ 2]. q.rs→p.rs는 빠진다. 자리는 파일 간선의 자리를 한 번씩 모은 것이다. **대조**: 빼지 않으면 `src/b`가 자기 자신을 가리키는 간선이 하나 생긴다. 양쪽으로 편 묶은 그림에서 상자가 겹치지 않는다. |
+| 모으는 중 | 왼쪽이 `collecting`이면 노드 없이 "모으는 중 (3 / 6) — 다 보면 그립니다"가 서고 상태 줄도 같다. **대조**: 반쯤 돈 색인을 그대로 그리면 가져오는 쪽이 모자란다. |
+| 사라짐 | 가운데가 없으면 답에 가운데가 없다(화면이 "사라졌습니다"를 띄우는 근거). |
+| 이력 | 파일 그림 → 노드 고르기 → 묶기 켬 → 폴더 노드를 가운데로. ⌘[와 ⌘]가 그림 종류(파일·폴더), 묶기 여부, 고른 노드, 코드 위치를 차례로 되살린다. |
+| 폴더의 언어 | 많은 쪽을 고르고, 바로 아래에 없으면 그 아래에서 고른다. |
+
+### 2. 실제 서버의 모양 (`internal/lsp/modules_real_test.go`, 표본 `modules_fixture_test.go`)
+
+기대값을 박아 두었다. Rust 1.6초, Python 0.3초 안팎으로 돈다.
+
+| 파일 | 방향 | 답 | 보이는 것 |
+|---|---|---|---|
+| Rust `src/b.rs` | 오른쪽 | a/mod.rs@1, c.rs@3, d.rs@4, a/inner.rs@11, e.rs@9, 밖 collections@6 | 한 줄 `use`, 여러 줄 `use crate::{c::{…}, d::…}`, 함수 안 `use`(e.rs@9), `use` 없는 경로 `crate::a::inner::fi()`(@11), std(밖) |
+| Rust `src/a/inner.rs` | 오른쪽 | a/mod.rs@1, a/sib.rs@2, lib.rs@12 | `super::fa`, `super::sib::fs`, `self::deep`(이 파일이라 빠짐), `crate::top()` |
+| Rust `src/f.rs` | 오른쪽 | a/sib.rs@1 | `use crate::a::sib;` 뒤의 `sib::fs()`와 `crate::a::sib::fs()`는 자리가 아니다. **대조**(`TestModulesRealUseOnlyControl`): 이 규칙을 끄면 sib.rs@1,4 |
+| Rust `src/lib.rs`, `src/a/mod.rs` | 오른쪽 | 없음 | `mod a;`는 선언이다 |
+| Rust `src/a/mod.rs` | 왼쪽 | a/inner.rs@1, b.rs@1 | 뒤집기 |
+| Rust `src/e.rs` | 왼쪽 | b.rs@9, d.rs@2 | `cfg`가 꺼진 d.rs의 `use`도 든다 |
+| Python `pkg/m1.py` | 오른쪽 | 밖 os@1, m2@2, m3@3, m4@7, m6@13, `pkg/__init__.py`@9, `sub/__init__.py`@8, sub/deep.py@8 | `import pkg.m2`, 괄호로 여러 줄인 `from pkg.m3 import (…)`, `from . import m4`, `from .sub import deep`(패키지와 모듈 둘), `from pkg import passed`(패키지), 함수 안 import |
+| Python `pkg/sub/deep.py` | 오른쪽 | m2@1 | `from ..m2 import f2` |
+| Python `pkg/m2.py` | 왼쪽 | m1@2, sub/deep@1 | 뒤집기 |
+
+**옛 방법의 대조**(`TestModulesLineMethodMisses`): 4단계 가 시험 9의 줄 머리 읽기 방법으로 같은 파일을 재면 다음을 놓친다.
+
+- Rust b.rs: inner.rs, c.rs, d.rs. 경로로 바로 가리킨 것과 여러 줄 묶음 안의 모듈이다.
+- Rust inner.rs: a/mod.rs, lib.rs. `super::`와 `crate::`다.
+- Python m1: m4, sub/deep.py. 상대 import다.
+
+지시서는 "함수 안 import도 놓칠 것"으로 보았으나, 그 방법은 줄 앞 공백을 떼고 읽어서 함수 안 import는 잡았다. 그래서 대조에서 뺐다.
+
+### 3. 빠지고 섞이는 것 (`TestModulesRealLimits`, 단언으로 박음)
+
+| 경우 | 그림에서 | 단언 |
+|---|---|---|
+| Rust 다시 내보내기 `pub use d::fd;`(relay.rs)를 거쳐 쓴 c.rs | c.rs → relay.rs로 이어지고 d.rs로는 이어지지 않는다 | c.rs 오른쪽 = [relay.rs@2], relay.rs 오른쪽 = [d.rs@1] |
+| Rust 꺼진 조건 `#[cfg(feature = "never")] use crate::e;` | 간선으로 든다 | d.rs 오른쪽 = [e.rs@2] |
+| Rust 매크로가 만든 모듈 `make_mod!(made)` | 매크로 몸 안의 경로는 보이지 않는다. 만든 모듈을 쓴 쪽은 매크로를 부른 파일(lib.rs)로 이어진다 | lib.rs 오른쪽 없음, e.rs → lib.rs@6 |
+| Rust `use`로 들여온 이름을 코드에서 쓴 것 | 자리가 아니다(`use` 줄만) | f.rs 오른쪽 = [sib.rs@1] |
+| Python `try: import pkg.m9` | 든다 | m8 오른쪽 = [밖 importlib@5, m9@2] |
+| Python 동적 import `importlib.import_module("pkg.m10")` | 빠진다 | m10 왼쪽 = 없음 |
+| Python `from . import helper`(패키지 `__init__`의 이름) | 빠진다. 정의가 그 파일 안 함수라서 | sub/other 오른쪽 = [sub/deep.py@2] |
+| Python 다시 내보내기(`__init__`의 `from .m5 import f5`)를 거쳐 쓴 것 | `__init__.py`로 이어진다 | m5 왼쪽 = [`pkg/__init__.py`@1] |
+| Python `from pkg.sub import deep` | 패키지(`sub/__init__.py`)와 모듈(deep.py)로 둘 다 이어진다 | m1의 @8 두 간선 |
+
+다듬은 한계 문구(그림 면에 늘 적는다):
+
+> 이름으로 가리킨 모듈만. 다시 내보낸 것은 거쳐 온 파일로 이어진다. 꺼진 조건(cfg)의 import도 든다. 동적 import와 매크로가 만든 모듈은 빠진다.
+
+지시서의 문구에서 "매크로가 만든 모듈"을 더했다. Python의 `from pkg import x`가 패키지 파일로도 이어지는 것은 문구에 넣지 않았다(아래 "정해야 할 것" 2).
+
+### 4. 다 보기 전 (`TestModulesBeforeAllSeenFake`, e2e)
+
+- 12개 파일 가운데 11개가 21.rs를 가져온다. 파일마다 40ms다.
+- 색인이 몇 파일을 본 때 21.rs의 왼쪽을 물으면 `collecting`이다. 본 수는 0보다 크고 전체보다 작으며, 간선은 없다.
+- **양성 대조**: 그 순간 문(`modNoGate`)을 열면 `final`로 답하지만 가져오는 쪽이 11개 중 2개뿐이다(본 수 2 / 12).
+- 다 본 뒤에는 11개가 모두 선다.
+- 화면에 간 마지막 진행은 `Done`, 본 수 12다.
+- e2e에서는 그림을 연 직후 "모으는 중 (0 / 7) — 다 보면 그립니다"가 실제로 화면에 섰다가 바뀌는 것을 기록했다(`first.notes`).
+- 목록을 받기 전 아주 짧은 사이에는 "모으는 중 (0 / 0)"이 보였다. 이것은 "모으는 중 (파일 목록을 읽는 중)"으로 고쳤다.
+
+### 5. 디스크 변경 (`TestModulesRealDisk`, Rust와 Python, e2e)
+
+| 단계 | Rust | Python |
+|---|---|---|
+| 한 파일에 import 한 줄 더함 → 왼쪽에 노드가 늘어남 | sib.rs가 c.rs의 왼쪽에 섬 | m4.py가 m3.py의 왼쪽에 섬 |
+| 그동안 색인이 보낸 요청 / 그 파일 하나의 요청 | 2 / 2 | 2 / 2 |
+| 그 줄을 지움 → 노드가 사라짐 | 통과 | 통과 |
+| 가운데 파일을 지움 → `Gone`, 색인에서 빠짐(파일 수 −1) | 통과 | 통과 |
+
+e2e(`tools/e2e/modules.sh`)에서는 다음을 확인했다.
+
+- `src/net/mod.rs`에 `use crate::core::util;`을 더하면 util.rs의 왼쪽에 mod.rs가 1.0초 안에 섰다. 그동안 색인 요청은 2개였다.
+- 지우면 0.9초 안에 사라졌다.
+- rust-analyzer는 파일이 바뀌어도 준비 상태를 잃지 않았다. 그래서 색인이 버려지지 않았다(요청 수가 증거다).
+
+e2e에서 가운데 파일을 지우는 걸음은 넣지 않았다. 셸에서 파일을 지우는 것이 금지선에 걸리기 때문이다. 코어는 Go 시험(`t.TempDir` 안의 `os.Remove`)으로, 화면은 단위 시험("사라짐")과 호출 그림과 같은 `relRefresh` 길로 덮었다. 화면 끝까지 이어 본 것은 아니다(아래 "확인 못 한 것").
+
+### 6. 끝에서 끝 (`tools/e2e/modules.sh`, `make e2e`에 넣음)
+
+표본은 `tools/e2e/modules_fixture.py`다. Rust는 `src/core/{mod,types,util}.rs`, `src/net/{mod,client}.rs`, `src/app.rs`이고, Python은 `pkg/base/{util,types}.py`, `pkg/net/client.py`, `pkg/app.py`다. 걸음마다 `__t.cover()`(노드가 방향 말·도움 줄 밑에 있는지)를 37번 검사했고 걸린 것이 없었다. 고른 노드가 그림 면 안에 있는지도 걸음마다 보았다.
+
+| 걸음 | 결과 |
+|---|---|
+| Rust: util.rs에서 ⌃⌥M | 왼쪽 [app.rs, types.rs, client.rs(자리 2)], 오른쪽 "언어 서버가 찾은 가져오는 모듈 없음". 방향 말과 한계 문구를 확인했다. |
+| 두 단계 따라가기 | client.rs를 누르면 코드가 client.rs로 간다. client.rs를 펴서 그 뒤의 app.rs(깊이 2)를 누르면 app.rs로 간다. 고른 노드가 영역 안에 있다. |
+| 간선으로 import 줄 | client.rs 간선을 두 번 누르면 client.rs 2줄, 7줄로 가고 `util`이 선택된다. |
+| ⌘[ | 자리 둘, 두 걸음, 시작으로 차례로 돌아온다. 경로, 커서 줄, 고른 노드가 맞고 영역 안에 있다. 줄 끝 정보(사용처 수, 추론 타입)가 시작 때와 같다. |
+| 두 번 누르기 | client.rs가 가운데가 된다. 왼쪽 [app.rs], 오른쪽 [types.rs, util.rs(2), 밖 1개]. ⌘[로 되돌아온다. |
+| 폴더 묶기 켬 | 가운데 core/, 왼쪽 [src/(1), net/(3)]. core/ 안의 types.rs→util.rs는 빠진다. 코드는 그대로다. |
+| 폴더 노드 누르기 | 코드는 그대로이고 트리에서 src/net이 펴진다. net/ 간선은 client.rs의 1·2·7줄을 차례로 돈다. |
+| 묶기 끔, ⌘[ | 다시 파일 그림이 된다. ⌘[ 7번이 간선 자리 넷 → 폴더 노드 → 묶기 켬 → 처음 파일 그림으로 돌아온다. |
+| 트리 오른쪽 클릭, 폴더 src/net | 메뉴 "모듈 관계 (폴더로 묶어)". net/ 왼쪽 [src/], 오른쪽 [core/(3), 밖 1개]. |
+| 트리 오른쪽 클릭, 파일 src/app.rs | 묶지 않은 app.rs 그림 |
+| 머리의 관계 바꾸기 | "호출"을 누르면 커서의 `u`로 호출 그림(왼쪽 run, t, twice, c), "모듈"을 누르면 util.rs 모듈 그림 |
+| Python: util.py에서 ⌃⌥M | 왼쪽 [types.py, client.py(2)]. client.py → app.py 두 단계, 간선으로 3줄·7줄, ⌘[로 네 걸음 되돌아옴 |
+| Python 폴더 묶기 | base/ 왼쪽 [net/] |
+| Python 트리 오른쪽 클릭, pkg/net | 왼쪽 [pkg/(2)], 오른쪽 [base/(5), 밖 1개] |
+| 끝난 뒤 | 하네스의 언어 서버 자식 프로세스 4개(Rust, Python), 하네스를 `kill -9`하고 2초 뒤 남은 것 0개 |
+
+화면 사진(`.scratch/e2e-modules/m6-222238/e2e-4a2-*.png`)을 직접 열어 보았다.
+
+- 첫 그림: 방향 말이 양 끝에 있고 노드와 겹치지 않는다. 노드 밑에 폴더가 적혀 있다(src, src/core, src/net). client.rs 간선에 "2"가 있다. 머리에서 "모듈"이 눌려 있다.
+- 묶은 그림: `core/ 폴더`, `src/ (맨 위)`, `net/ 폴더 src`, net/ 간선에 "3"이 있다.
+- Python 폴더 그림: `pkg/`→`net/` 2, `net/`→`base/` 5, 밖 1개가 있고 트리가 펴져 있다.
+- 간선을 누른 뒤의 "가져오는 자리 2/2" 알림이 다음 사진까지 남아 있었다. 호출 그림의 "부르는 자리"와 같은 알림이다.
+
+### 7. 크기 (`tools/size/modules.sh`, `make size`에 넣음)
+
+표본은 폴더 40개 × 파일 50개, 약 2040개 파일이다. 파일마다 import 2~3줄이 있다. 화면은 빌드한 것, 코어는 실제 Go, 서버는 rust-analyzer와 ty다.
+
+| 잰 것 | Rust (ModParallel 2) | Python (ModParallel 2) |
+|---|---|---|
+| 색인 시간(⌃⌥M부터 왼쪽이 그려질 때까지) | 0.58초 | 2.2초 |
+| 오른쪽이 그려질 때까지 | 24ms | 26ms |
+| 색인이 보낸 요청 | 6083 (토큰 2041 + 정의 찾기) | 10124 |
+| 그동안 정의 찾기가 기다린 시간(250ms마다 한 번) | 중앙 2ms, 최대 3ms (색인 전 2~3ms) | 중앙 2ms, 최대 3ms |
+| 서버 최대 메모리 | rust-analyzer 706 MB | ty 52 MB |
+| 한 파일 변경 뒤 새 노드가 그려질 때까지 | 0.95초 | 0.98초 |
+| 그때 보낸 요청 | 4 (그 파일 하나 몫) | 7 (그 파일 하나 몫) |
+| 색인의 메모리(코어 RSS 전 → 후) | 19.7 MB → 23.4 MB (+3.6 MB) | 18.0 MB → 24.8 MB (+6.8 MB) |
+
+나란히 묻는 수에 따른 색인 시간:
+
+| ModParallel | Rust 색인 | 정의 찾기 중앙값 | Python 색인 |
+|---|---|---|---|
+| 1 | 1.02초 | 2ms | 2.35초 |
+| 2 | 0.58초 | 2ms | 2.21초 |
+| 4 | 0.38초 | 4ms | 2.19초 |
+| 8 | 0.37초 | 4ms | — |
+
+- 한 파일 변경 뒤의 시간 대부분은 감시가 변경을 알아채는 데 든다. 다시 묻는 데는 요청 몇 개면 된다.
+- 서버 메모리는 실행 전체의 최댓값이다. 색인 전과 후를 나눠 재지는 않았다. 나란히 묻는 수 1·4·8에서는 rust-analyzer 665~666 MB였다.
+- 이 표본은 파일이 짧아 실제 저장소보다 빠르게 나온다. 실제 큰 저장소의 수치는 재지 않았다.
+
+### 8. 기존 시험, 글자, 되풀이, 남은 프로세스
+
+모두 통과했다. 결과는 맨 끝 "최종 실행"에 있다.
+
+## 의존성과 번들 크기
+
+새 의존성은 없다(Go, npm 모두).
+
+| 파일 | 앞(HEAD) | 뒤 |
+|---|---|---|
+| `index-*.js` | 631.34 kB (gzip 218.69 kB) | 639.67 kB (gzip 221.42 kB), +8.33 kB (gzip +2.73 kB) |
+| `index-*.css` | 16.84 kB (gzip 3.71 kB) | 17.11 kB (gzip 3.76 kB) |
+
+## 확인 못 한 것
+
+1. 화면 끝까지 이어서 가운데 파일이 지워졌다는 알림을 본 적은 없다(5절, 셸에서 지우기 금지). 코어의 `Gone`과 화면의 단위 시험만 있다.
+2. 실제 큰 저장소(수천 파일, 긴 파일)에서 색인 시간과 그동안의 정의 찾기 기다림은 재지 않았다. 지어낸 2000파일 표본만 쟀다.
+3. 폴더 노드를 펴면 그 폴더를 다시 폴더로 묻는다. 깊게 편 묶은 그림의 모양은 시험 하나(화면 단위의 펴기와 겹침 검사)만 있다.
+4. ty가 import 문이 아닌 곳의 모듈 사용(`pkg.m2.f2()`)에 엉뚱한 답을 주는 까닭은 보지 않았다. 그 자리는 쓰지 않는다.
+5. Rust에서 `use` 문 범위는 `use` 키워드에서 묶음 밖의 첫 `;`까지로 잡는다. 문자열 안의 `;`이나 `{`가 든 특이한 `use`는 시험하지 않았다.
+
+## 정해야 할 것
+
+1. **`ModParallel`**: 2로 두었다. 4로 올리면 Rust 색인이 1.5배 빨라지고 정의 찾기는 2ms 더 기다린다. 실제 큰 저장소에서 재 보고 정하면 좋겠다.
+2. **Python에서 패키지와 모듈이 함께 이어지는 것**: `from pkg.base import util`은 `pkg/base/__init__.py`와 `util.py` 둘로 이어진다(ty가 `base`와 `util` 모두 모듈로 답한다). 그래서 폴더 묶기의 수가 줄 수보다 크게 나온다. e2e의 net/→base/는 세 줄에 자리 5다. 지시서의 "수는 자리 수의 합"대로 두었다. 다음 셋 가운데 정해 주시기 바랍니다.
+   - 패키지 `__init__.py`로 가는 간선은 그 줄에 같은 패키지 안 모듈 간선이 있으면 뺀다.
+   - 묶기의 수를 줄 수로 센다.
+   - 지금대로 둔다.
+3. **간선을 누른 뒤의 알림**("가져오는 자리 2/2"): 호출 그림과 같이 다음 걸음까지 남는다. 그대로 둘지 정해 주시기 바랍니다.
+4. **탐색 시험 `internal/lsp/modprobe_test.go`**: 토큰 모양을 재는 데 쓴 시험이다(`MODPROBE=1`일 때만 돌고, 지어낸 표본만 쓴다). 지우지 못해 남겼다. 둘지 지울지 정해 주시기 바랍니다.
+5. **`./harness`**: 위 요약의 실수로 생긴 실행 파일이다. 지워 주셔야 한다.
+
+## 사용자가 눈으로 확인하는 절차
+
+1. `make dev REPO=<Rust와 Python 파일이 있는 저장소>`로 띄우고 신뢰를 켠다.
+2. Rust 파일을 열고 ⌃⌥M을 누른다. 오른쪽은 바로, 왼쪽은 "모으는 중 (n / 전체)" 뒤에 그려지는지 본다. 노드마다 파일 이름 밑에 폴더가 있는지, 간선에 자리 수가 있는지 본다.
+3. 왼쪽 노드를 누르면 그 파일이 열리는지, 노드 옆 +로 펴서 한 단계 더 따라가는지, 간선을 누르면 import 줄로 가는지(여럿이면 차례로) 본다. ⌘[로 걸음마다 돌아오는지, 줄 끝의 사용처 수가 그대로인지 본다.
+4. 노드를 두 번 누르면 그 파일이 가운데가 되는지 본다.
+5. 머리의 "폴더로 묶기"를 누른다. 노드가 폴더가 되는지, 같은 폴더 안의 관계는 빠지는지, 폴더 노드를 누르면 코드는 그대로이고 트리에서 폴더가 펴지는지 본다. 다시 눌러 끄고 ⌘[로 묶은 그림으로 돌아오는지 본다.
+6. 파일 트리에서 폴더를 오른쪽 클릭해 "모듈 관계 (폴더로 묶어)"를, 파일을 오른쪽 클릭해 "모듈 관계"를 연다.
+7. 머리의 "호출 / 타입 / 모듈"을 눌러 관계를 바꿔 본다.
+8. 다른 편집기로 어떤 파일에 import 한 줄을 더하고 저장한다. 1초쯤 뒤 노드가 늘어나는지, 지우면 사라지는지 본다.
+9. Python 파일에서 2~8을 되풀이한다.
+10. 한계 문구가 그림 면 위에 늘 있는지 본다.
+
+## 최종 실행
+
+모든 변경을 마친 코드로 차례로 돌렸다(`.scratch/final-222745/`, 한 번에 하나씩).
+
+| 명령 | 결과 |
+|---|---|
+| `make test` (Go 전체, vitest 77개) | 통과 |
+| `go test ./... -count=10` (TMPDIR은 `.scratch` 아래) | 통과. 패키지 9개 모두 `ok`. `internal/lsp` 565초, `internal/core` 154초 |
+| TMPDIR 없이 `go test ./internal/... -count=3` | 통과. `internal/lsp` 168초 |
+| `make e2e` (1단계 가·나·제목 띠·1단계 다·관계 그림·이번 모듈 그림) | 모두 PASS. 단계마다 하네스를 `kill -9`하고 2초 뒤 남은 언어 서버 0개 |
+| `make typo` | PASS. 코드 면의 글꼴, 줄 높이, 여백은 건드리지 않았다 |
+| `make size` (1단계, 언어 서버, 관계 그림, 이번 모듈 그림 Rust·Python) | 모두 PASS. 모듈 그림은 7절과 같은 범위였다(코어 RSS +2.8 MB / +6.4 MB) |
+| 끝난 뒤 남은 rust-analyzer, ty 프로세스 | 없음(시작 전에도 없었다) |
+| `gofmt -l`, `go vet ./...`, `svelte-check`(원래 있던 `vite.config.ts` 오류 4개 밖에 없음) | 깨끗함 |
+
+### 바뀐 파일
+
+- 새 파일
+  - 코어: `internal/lsp/modules.go`
+  - 화면: `frontend/src/lib/modgraph.ts`
+  - 시험: `internal/lsp/modules_test.go`, `modules_real_test.go`, `modules_fixture_test.go`, `modprobe_test.go`(탐색), `frontend/src/lib/modgraph.test.ts`
+  - 시험 도구: `tools/e2e/modules.sh`, `tools/e2e/modules_fixture.py`, `tools/e2e/modules_steps.json`, `tools/size/modules.sh`, `tools/size/modules_fixture.py`, `tools/size/modules_steps.json`
+- 고친 파일
+  - 코어: `internal/lsp/manager.go`(색인을 버리고 고치는 때), `internal/repo/repo.go`(`Stat`의 `Dir`), `internal/core/core.go`, `app.go`
+  - 시험 도구: `internal/lsp/fake_test.go`(가짜 서버의 모듈 모드), `tools/harness/main.go`(`Modules`, `ModStats`, `-modpar`), `Makefile`(`e2e`, `size`에 새 시험)
+  - 화면: `frontend/src/App.svelte`, `components/RelationPanel.svelte`, `components/FileTree.svelte`, `lib/graph.ts`, `lib/bridge/{types,http,wails,fake}.ts`
+- 지워야 할 파일: `./harness`(실수로 생긴 실행 파일)

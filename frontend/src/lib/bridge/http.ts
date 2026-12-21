@@ -1,5 +1,5 @@
 // Test transport: the real Go core behind tools/harness, over HTTP + SSE.
-import type { Backend, LangChanged, LangStatus, SearchDone, SearchResults } from "./types";
+import type { Backend, LangChanged, LangStatus, ModProgress, SearchDone, SearchResults } from "./types";
 
 // Calls per method, for the size and end-to-end tests (window.__calls).
 const calls: Record<string, number> = {};
@@ -29,6 +29,7 @@ export function httpBackend(): Backend {
   const changeListeners = new Set<(c: LangChanged) => void>();
   const resultListeners = new Set<(r: SearchResults) => void>();
   const doneListeners = new Set<(d: SearchDone) => void>();
+  const modListeners = new Set<(p: ModProgress) => void>();
   let source: EventSource | null = null;
   const ensure = () => {
     if (source) return;
@@ -38,6 +39,7 @@ export function httpBackend(): Backend {
       if (msg.name === "file:changed") listeners.forEach((cb) => cb(msg.data.path));
       if (msg.name === "lsp:status") langListeners.forEach((cb) => cb(msg.data));
       if (msg.name === "lsp:changed") changeListeners.forEach((cb) => cb(msg.data));
+      if (msg.name === "lsp:modules") modListeners.forEach((cb) => cb(msg.data));
       if (msg.name === "search:results") resultListeners.forEach((cb) => cb({ ...msg.data, matches: msg.data.matches ?? [] }));
       if (msg.name === "search:done") doneListeners.forEach((cb) => cb(msg.data));
     };
@@ -86,6 +88,11 @@ export function httpBackend(): Backend {
       const a = await call<any>("Types", p, l, c, n, s);
       return { ...a, edges: a.edges ?? [] };
     },
+    modules: async (lang, p, side) => {
+      const a = await call<any>("Modules", lang, p, side);
+      return { ...a, edges: (a.edges ?? []).map((e: any) => ({ ...e, sites: e.sites ?? [] })), files: a.files ?? [] };
+    },
+    onModules: on(modListeners),
     useCounts: async (p, at) => {
       const a = await call<any>("UseCounts", p, at);
       return { ...a, counts: a.counts ?? [] };

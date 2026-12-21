@@ -65,6 +65,8 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true): 
     onLangChanged() { return () => {}; },
     calls: async () => ({ state: "unavailable", reason: "no language server", server: noServer, edges: [], outside: 0, asked: 0 }),
     types: async () => ({ state: "unavailable", reason: "no language server", server: noServer, edges: [], outside: 0, asked: 0 }),
+    modules: async (lang, path) => ({ state: "unavailable", reason: "no language server", server: noServer, lang, path, dir: false, files: [], edges: [], outside: 0, seen: 0, total: 0, asked: 0 }),
+    onModules() { return () => {}; },
     useCounts: async (_p, at) => ({ server: noServer, asked: 0, counts: at.map((p) => ({ ...p, state: "unavailable" as const, count: 0 })) }),
     inlayTypes: async () => ({ state: "unavailable", server: noServer, hints: [] }),
     semantic: async () => ({ state: "unavailable", server: noServer, marks: [] }),

@@ -57,6 +57,11 @@ export function wailsBackend(): Backend {
       const a = await app.Types(p, l, c, n, s);
       return { ...a, edges: a.edges ?? [] };
     },
+    modules: async (lang, p, side) => {
+      const a = await app.Modules(lang, p, side);
+      return { ...a, edges: (a.edges ?? []).map((e: any) => ({ ...e, sites: e.sites ?? [] })), files: a.files ?? [] };
+    },
+    onModules: (cb) => w.runtime!.EventsOn("lsp:modules", cb),
     useCounts: async (p, at) => {
       const a = await app.UseCounts(p, at);
       return { ...a, counts: a.counts ?? [] };

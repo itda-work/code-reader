@@ -100,7 +100,7 @@ export interface Location {
   lineHash?: number;
 }
 
-export type AnswerState = "final" | "counting" | "provisional" | "unavailable";
+export type AnswerState = "final" | "counting" | "provisional" | "unavailable" | "collecting";
 
 export interface Answer {
   state: AnswerState;
@@ -245,6 +245,54 @@ export interface RelAnswer {
   uses?: number;
   /** callers only: the uses that are no caller's call site (outside any function) */
   elsewhere?: Location[];
+  /** modules, while the index is made (state "collecting"): files seen of all */
+  seen?: number;
+  total?: number;
+}
+
+// Module pictures (internal/lsp/modules.go).
+export interface ModNode {
+  /** a file inside the folder */
+  path?: string;
+  /** a module outside (named only, never opened) */
+  outside?: string;
+  /** an outside module's name as written */
+  name?: string;
+}
+
+export interface ModEdge {
+  /** the importing file */
+  from: string;
+  to: ModNode;
+  /** places in the importing file that name the module (one per line) */
+  sites: Location[];
+}
+
+export interface ModAnswer {
+  state: AnswerState;
+  reason?: string;
+  server: LangStatus;
+  lang: "rust" | "python" | "";
+  path: string;
+  dir: boolean;
+  /** the files the question covered (the file, or those directly in the folder) */
+  files: string[];
+  gone?: boolean;
+  edges: ModEdge[];
+  outside: number;
+  /** how many of the language's files the index has seen */
+  seen: number;
+  total: number;
+  failed?: number;
+  asked: number;
+}
+
+export interface ModProgress {
+  lang: "rust" | "python" | "";
+  seen: number;
+  total: number;
+  done: boolean;
+  dropped?: boolean;
 }
 
 export interface TrustInfo {
@@ -296,6 +344,11 @@ export interface Backend {
   calls(path: string, line: number, col: number, name: string, side: RelSide): Promise<RelAnswer>;
   /** One step of the type picture. */
   types(path: string, line: number, col: number, name: string, side: RelSide): Promise<RelAnswer>;
+
+  /** One step of the module picture from a file or a folder ("." the root) of a language. */
+  modules(lang: "rust" | "python" | "", path: string, side: RelSide): Promise<ModAnswer>;
+  /** Subscribe to how far a language's module index is. */
+  onModules(cb: (p: ModProgress) => void): () => void;
 
   useCounts(path: string, at: Position[]): Promise<CountAnswer>;
   inlayTypes(path: string, from: number, to: number): Promise<HintAnswer>;

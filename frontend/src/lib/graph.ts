@@ -11,7 +11,7 @@
 // other).
 import type { Location, RelAnswer, RelEdge, RelNode, RelSide } from "./bridge/types";
 
-export type RelKind = "calls" | "types";
+export type RelKind = "calls" | "types" | "modules";
 
 /** How many children a node shows before "더 보기". */
 export const CHILD_LIMIT = 12;
@@ -28,6 +28,10 @@ export interface GraphView {
   selected: string | null;
   /** extra children shown after "더 보기", by node path */
   more: Record<string, number>;
+  /** modules: folders grouped (nodes are folders) */
+  group?: boolean;
+  /** modules: the language of the picture */
+  lang?: string;
 }
 
 /**
@@ -95,10 +99,13 @@ export interface BuildOptions {
 export function sideNote(a: RelAnswer | undefined, kind: RelKind, side: RelSide): string | null {
   if (!a) return "묻는 중…";
   if (a.state === "counting") return "색인 중 — 끝나면 그립니다";
+  if (a.state === "collecting") return a.total ? `모으는 중 (${a.seen ?? 0} / ${a.total}) — 다 보면 그립니다` : "모으는 중 (파일 목록을 읽는 중) — 다 보면 그립니다";
   if (a.state === "unavailable") return a.reason || "답이 없습니다";
   if (a.unsupported) return a.unsupported;
   if (a.edges.length === 0) {
-    const what = kind === "calls" ? (side === "in" ? "부르는 곳" : "부르는 것") : side === "in" ? "위 타입" : "아래 타입";
+    const what = kind === "calls" ? (side === "in" ? "부르는 곳" : "부르는 것")
+      : kind === "modules" ? (side === "in" ? "가져오는 파일" : "가져오는 모듈")
+      : side === "in" ? "위 타입" : "아래 타입";
     return `언어 서버가 찾은 ${what} 없음`;
   }
   return null;
@@ -308,9 +315,10 @@ export function select(view: GraphView, path: string | null): GraphView {
   return { ...view, selected: path };
 }
 
-/** A new picture with n in the middle. */
-export function centre(kind: RelKind, n: RelNode): GraphView {
-  return { kind, root: n, expanded: [], selected: ROOT, more: {} };
+/** A new picture with n in the middle (modules: grouped or not, and the language). */
+export function centre(kind: RelKind, n: RelNode, mod?: { group: boolean; lang: string }): GraphView {
+  const v: GraphView = { kind, root: n, expanded: [], selected: ROOT, more: {} };
+  return mod ? { ...v, group: mod.group, lang: mod.lang } : v;
 }
 
 export function sameView(a: GraphView | undefined, b: GraphView | undefined): boolean {
@@ -321,6 +329,8 @@ export function sameView(a: GraphView | undefined, b: GraphView | undefined): bo
 export function stateLine(answers: (RelAnswer | undefined)[], stale: boolean): string {
   if (stale) return "낡음 — 디스크가 바뀌어 다시 묻는 중";
   if (answers.some((a) => a?.state === "counting")) return "색인 중";
+  const c = answers.find((a) => a?.state === "collecting");
+  if (c) return c.total ? `모으는 중 (${c.seen ?? 0} / ${c.total})` : "모으는 중";
   if (answers.some((a) => a?.state === "provisional")) return "확정 아님 — 이 언어 서버는 준비 신호가 없습니다";
   return "";
 }

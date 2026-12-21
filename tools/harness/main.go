@@ -89,7 +89,11 @@ func main() {
 	name := flag.String("name", "code-reader", "app name")
 	verbose := flag.Bool("v", false, "log calls and events to stderr")
 	noPyCharm := flag.Bool("no-pycharm-font", false, "do not look for the font in PyCharm (to see the fallback state)")
+	modPar := flag.Int("modpar", 0, "files asked at once while making the module index (0: the default)")
 	flag.Parse()
+	if *modPar > 0 {
+		lsp.ModParallel = *modPar
+	}
 	verboseLog = *verbose
 	if *data == "" {
 		log.Fatal("-data is required")
@@ -166,6 +170,14 @@ func main() {
 				return c.Calls(str(0), line, col, str(3), str(4))
 			}
 			return c.Types(str(0), line, col, str(3), str(4))
+		case "Modules":
+			return c.Modules(str(0), str(1), str(2))
+		case "ModStats":
+			// for the size test: module requests and the index's state
+			if m := c.LangManager(); m != nil {
+				return m.ModStats(), nil
+			}
+			return lsp.ModStats{}, nil
 		case "RelStats":
 			// for the size test: requests the pictures sent to servers
 			if m := c.LangManager(); m != nil {

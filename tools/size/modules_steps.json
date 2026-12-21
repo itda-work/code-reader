@@ -1,0 +1,75 @@
+[
+ {
+  "label": "ready",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 30000
+ },
+ {
+  "label": "helpers; open the target",
+  "eval": "window.__t = { key: (o, el) => (el || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, o))), sleep: (ms) => new Promise(r => setTimeout(r, ms)), ok: (c, m) => { if (!c) throw new Error(m); }, rel: () => __cr.relation(), names: (side) => (__cr.relation()?.nodes ?? []).filter(x => x.side === side).map(x => x.type === 'symbol' ? x.name : x.type + ':' + (x.count ?? x.note)), root: () => __cr.relation()?.view?.rootPath ?? null, stats: async () => (await (await fetch('/api/ModStats', { method: 'POST', body: '[]' })).json()).value, api: async (m, ...a) => (await (await fetch('/api/' + m, { method: 'POST', body: JSON.stringify(a) })).json()) }; await __cr.open('src/g00/f00.rs'); return __cr.state().listing"
+ },
+ {
+  "label": "trust",
+  "eval": "await __t.sleep(300); document.querySelector('[data-testid=trust-on]').click(); return true"
+ },
+ {
+  "label": "server ready",
+  "wait": "__cr.lsp().langs.rust === 'ready'",
+  "timeout": 900000,
+  "save": "msReady"
+ },
+ {
+  "label": "core memory before the index",
+  "sh": "ps -o rss= -p $E2E_HPID >> \"$E2E_OUT/core-rss.txt\""
+ },
+ {
+  "label": "ctrl+alt+M on the target; definitions asked every 250 ms meanwhile",
+  "eval": "await __t.sleep(1000); window.__defs = []; window.__defsBase = []; for (let i = 0; i < 5; i++) { const t = performance.now(); await __t.api('Definition', 'src/g01/f01.rs', 1, 16); __defsBase.push(performance.now() - t); } window.__defOn = true; (async () => { while (__defOn) { const t = performance.now(); await __t.api('Definition', 'src/g01/f01.rs', 1, 16); __defs.push(performance.now() - t); await __t.sleep(250); } })(); window.__s0 = await __t.stats(); window.__t0 = performance.now(); __t.key({ key: 'µ', code: 'KeyM', ctrlKey: true, altKey: true }); return __defsBase",
+  "save": "defBefore"
+ },
+ {
+  "label": "right side drawn",
+  "wait": "__t.root() === 'src/g00/f00.rs' && __t.names('out').length >= 2 && !__t.names('out').some(n => n.startsWith('note:'))",
+  "timeout": 120000,
+  "save": "msRight"
+ },
+ {
+  "label": "collecting shown on the left",
+  "eval": "return { left: __t.names('in').slice(0, 2), ms: performance.now() - __t0 }",
+  "save": "leftWhileCollecting"
+ },
+ {
+  "label": "left side drawn (index made)",
+  "wait": "__t.names('in').length >= 5 && !__t.names('in').some(n => n.startsWith('note:'))",
+  "timeout": 1800000,
+  "save": "msLeft"
+ },
+ {
+  "label": "index numbers; definitions meanwhile",
+  "eval": "__defOn = false; const s = await __t.stats(); const d = [...__defs].sort((a, b) => a - b); const q = (p) => d[Math.min(d.length - 1, Math.floor(p * d.length))]; return { ms: performance.now() - __t0, index: s.index.rust, requests: s.asked - __s0.asked, left: __t.names('in').length, defs: { n: d.length, median: q(0.5), p90: q(0.9), max: d[d.length - 1] } }",
+  "save": "index"
+ },
+ {
+  "label": "core memory after the index",
+  "sh": "ps -o rss= -p $E2E_HPID >> \"$E2E_OUT/core-rss.txt\""
+ },
+ {
+  "label": "before the change",
+  "eval": "window.__s1 = await __t.stats(); window.__t1 = performance.now(); return __s1.index.rust"
+ },
+ {
+  "label": "one file changed",
+  "sh": "printf 'use crate::g00::f00;\\n' >> \"$E2E_REPO/src/g05/f07.rs\""
+ },
+ {
+  "label": "the new importer drawn",
+  "wait": "(__cr.relation()?.nodes ?? []).some(n => n.side === 'in' && n.name === 'f07.rs' && n.container === 'src/g05')",
+  "timeout": 120000,
+  "save": "msFollow"
+ },
+ {
+  "label": "requests after one change",
+  "eval": "const s = await __t.stats(); return { ms: performance.now() - __t1, requests: s.index.rust.asked - __s1.index.rust.asked, index: s.index.rust }",
+  "save": "afterChange"
+ }
+]

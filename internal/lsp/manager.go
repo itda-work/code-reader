@@ -16,6 +16,7 @@ import (
 	"context"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/itda-work/code-reader/internal/repo"
@@ -36,6 +37,8 @@ type Options struct {
 	// changes, which files (relative paths) they were, so open answers can
 	// be asked again.
 	OnChanged func(Changed)
+	// OnModules is told how far the module index of a language is (modules.go).
+	OnModules func(ModProgress)
 	LogDir    string        // server stderr goes to files here; "" discards it
 	Interval  time.Duration // disk-change check interval; 0 is watch.TreeInterval
 }
@@ -54,6 +57,9 @@ type Manager struct {
 	counts counts  // remembered use counts (counts.go)
 	marks  marks   // remembered semantic marks (overlay.go)
 	rel    relMemo // remembered hierarchy items and outlines (hierarchy.go)
+
+	mods     map[Lang]*modIndex // module indexes (modules.go), under mu
+	modAsked atomic.Int64       // requests sent for module questions and indexes
 }
 
 // NewManager makes a manager. Nothing is started.
@@ -86,10 +92,15 @@ func (m *Manager) emit(st Status) {
 	// state changes (and for every language when trust changes).
 	if st.Lang != "" {
 		m.forget(st.Lang)
+		// a module index holds answers of a ready server only
+		if st.State != StateReady {
+			m.dropMods(st.Lang)
+		}
 	} else {
 		for _, l := range Langs {
 			m.forget(l)
 		}
+		m.dropMods("")
 	}
 	if m.o.OnStatus != nil {
 		m.o.OnStatus(st)
@@ -226,8 +237,15 @@ func (m *Manager) changed(changes []watch.Change) {
 		if len(mine) > 0 {
 			s.FilesChanged(mine)
 			// after the server was told, before the screen is: a count asked
-			// from now on is asked anew
+			// from now on is asked anew, and the module index asks these
+			// files again (an answer waits for them)
 			m.forget(l)
+			m.mu.Lock()
+			x := m.mods[l]
+			m.mu.Unlock()
+			if x != nil {
+				x.invalidate(mine)
+			}
 			if m.o.OnChanged != nil {
 				paths := make([]string, len(mine))
 				for i, c := range mine {
@@ -336,6 +354,7 @@ func (m *Manager) WaitSettled(ctx context.Context, l Lang) Status {
 }
 
 func (m *Manager) stopServers() {
+	m.dropMods("")
 	m.mu.Lock()
 	servers := m.servers
 	m.servers = map[Lang]*Server{}

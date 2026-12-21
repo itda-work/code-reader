@@ -24,7 +24,8 @@
   import { scrollToLine } from "./lib/cm/editor";
   import { foldable, foldEffect, foldedRanges } from "@codemirror/language";
   import { declsIn, OverlayController, stillThere, symbolPath, type Shown } from "./lib/inlays";
-  import type { Inlays, RelAnswer, RelNode, RelSide, SearchOptions } from "./lib/bridge/types";
+  import type { Inlays, ModProgress, RelAnswer, RelNode, RelSide, SearchOptions } from "./lib/bridge/types";
+  import { dirOf, fileNode, folderLang, folderNode, isFolder, toRel } from "./lib/modgraph";
 
   const backend = pickBackend();
   const history = new History();
@@ -87,6 +88,7 @@
   let outlineAnswer = $state<SymbolAnswer | null>(null);
   let outlineLine = $state(1);
   let menu = $state<{ x: number; y: number; at: Spot } | null>(null);
+  let treeMenu = $state<{ x: number; y: number; path: string; dir: boolean } | null>(null);
   let notice = $state("");
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let langDetail = $state(false);
@@ -104,14 +106,14 @@
   // relation pictures (⌃⌥H calls, ⌃H types)
   interface RelStart {
     view: GraphView;
-    loc: Location; // the code place where the picture was opened
+    loc: Location | null; // the code place where the picture was opened (none: no file was open)
   }
   interface Rel {
     kind: RelKind;
     lang: Lang;
     /** null while the server indexes (or the first answer is on its way) */
     view: GraphView | null;
-    pending?: { path: string; at: Spot; note: string };
+    pending?: { path: string; at: Spot; note: string; node?: RelNode; group?: boolean };
     start: RelStart | null;
     stale: boolean;
     rootNote: string;
@@ -254,7 +256,8 @@
     if (rel && rel.lang === st.lang && settled) {
       if (!rel.view && rel.pending) {
         const p = rel.pending;
-        startRelation(rel.kind, p.path, p.at, rel.start?.loc ?? { path: p.path, start: p.at, end: p.at });
+        if (rel.kind === "modules" && p.node) startModules(p.node, rel.lang, !!p.group, rel.start?.loc ?? null);
+        else startRelation(rel.kind, p.path, p.at, rel.start?.loc ?? { path: p.path, start: p.at, end: p.at });
       } else if ([...relAnswers.values()].some((a) => a.state === "counting") || rel.stale) relRefresh();
     }
     if (picker === "symbols" && settled) pickerRef?.refresh();
@@ -404,8 +407,117 @@
   // ---- relation pictures ----
 
   const relAsk = (kind: RelKind) => (kind === "calls" ? backend.calls : backend.types);
-  const relNodeAsk = (kind: RelKind, side: RelSide, n: RelNode) =>
-    relAsk(kind)(n.location.path!, n.location.start.line, n.location.start.col, n.name, side);
+  const relNodeAsk = (kind: RelKind, side: RelSide, n: RelNode): Promise<RelAnswer> =>
+    kind === "modules"
+      ? backend.modules(rel?.lang ?? "", n.location.path!, side).then((a) => toRel(a, side, n))
+      : relAsk(kind)(n.location.path!, n.location.start.line, n.location.start.col, n.name, side);
+
+  /** The file tree's right-click menu (the values are copied: the menu closes before its action runs). */
+  function treeItems(m: { path: string; dir: boolean }): MenuItem[] {
+    const { path, dir } = m;
+    const ok = !!(dir ? folderLang(listing?.files ?? [], path, langOf) : langOf(path));
+    return [{ label: dir ? "모듈 관계 (폴더로 묶어)" : "모듈 관계", keys: dir ? "" : "⌃⌥M", action: () => openModules(path, dir), disabled: !ok }];
+  }
+
+  /** Open the module picture of a file (the open one by default) or a folder (grouped by folder). */
+  async function openModules(path?: string, dir = false) {
+    const p = path ?? (file?.kind === "text" ? file.path : "");
+    if (!p) return say("모듈 그림은 파일에서 엽니다. 파일을 열거나 트리에서 오른쪽 클릭으로 고르세요.");
+    const lang = (dir ? folderLang(listing?.files ?? [], p, langOf) : langOf(p)) as Lang;
+    if (!lang) return say(dir ? "이 폴더에는 Rust나 Python 파일이 없습니다." : "이 파일에는 언어 서버가 없어 모듈 그림을 그리지 않습니다.");
+    panel = null;
+    searchOpen = false;
+    const caret = file?.kind === "text" ? (code.caret() ?? { line: code.currentLine(), col: 0 }) : null;
+    const startLoc: Location | null = caret && file ? { path: file.path, start: caret, end: caret } : null;
+    await startModules(dir ? folderNode(p) : fileNode(p), lang, dir, startLoc);
+  }
+
+  async function startModules(node: RelNode, lang: Lang, group: boolean, startLoc: Location | null) {
+    const my = ++relGen;
+    const path = node.location.path!;
+    rel = { kind: "modules", lang, view: null, pending: { path, at: { line: 1, col: 0 }, note: "묻는 중…", node, group }, start: startLoc ? { view: centre("modules", node, { group, lang }), loc: startLoc } : null, stale: false, rootNote: "" };
+    relProf("ask");
+    const [ain, aout] = await Promise.all((["in", "out"] as RelSide[]).map((side) => backend.modules(lang, path, side).then((a) => toRel(a, side, node))));
+    relProf("answers");
+    if (my !== relGen || !rel) return;
+    if (ain.state === "counting" || aout.state === "counting") {
+      rel.pending = { path, at: { line: 1, col: 0 }, note: "색인 중 — 언어 서버가 준비되면 그립니다", node, group };
+      return;
+    }
+    if (aout.state === "unavailable") {
+      rel = null;
+      return explainUnavailable({ ...aout, items: [] } as unknown as Answer);
+    }
+    if (aout.gone) {
+      rel = null;
+      return say(`${isFolder(node) ? "폴더" : "파일"}이 없습니다: ${path}`);
+    }
+    relAnswers.clear();
+    relSite.clear();
+    relAnswers.set(answerKey("in", node), ain);
+    relAnswers.set(answerKey("out", node), aout);
+    const view = centre("modules", node, { group, lang });
+    relStart = { view, loc: startLoc };
+    rel = { kind: "modules", lang, view, start: relStart, stale: false, rootNote: "" };
+    relFoot = new Set();
+    relVersion++;
+    history.setGraph(view, startLoc?.start);
+    tick().then(() => relPanel?.focus());
+  }
+
+  /** A step that leaves the code where it is (a folder node, folders grouped or not): back/forward keeps the picture. */
+  function relStepHere(next: GraphView) {
+    if (!rel?.view) return;
+    const before = rel.view;
+    rel.view = next;
+    relVersion++;
+    relFill();
+    if (file?.kind === "text") {
+      const line = code.currentLine();
+      const caret = code.caret() ?? { line, col: 0 };
+      history.jump({ path: file.path, line, target: caret.line, col: caret.col, graph: next }, line, before);
+      syncNav();
+    }
+    relPanel?.focus();
+  }
+
+  /** A folder node: the code stays, the folder is opened in the tree. */
+  function showFolder(dir: string) {
+    if (dir === ".") return;
+    sidebar = true;
+    tick().then(() => tree?.reveal(dir, false, true));
+  }
+
+  /** Folders grouped or not: the middle becomes the folder of the file, or a file of the folder. */
+  function relGroup() {
+    const v = rel?.view;
+    if (!v || v.kind !== "modules") return;
+    let node: RelNode;
+    if (v.group) {
+      const dir = v.root.location.path!;
+      const mine = (f: string) => dirOf(f) === dir && langOf(f) === v.lang;
+      const cand = file?.kind === "text" && mine(file.path) ? file.path : (listing?.files ?? []).filter(mine).sort()[0];
+      if (!cand) return say("이 폴더에 바로 든 파일이 없어 파일로 펼 수 없습니다.");
+      node = fileNode(cand);
+    } else node = folderNode(dirOf(v.root.location.path!));
+    relStepHere(centre("modules", node, { group: !v.group, lang: v.lang ?? rel!.lang }));
+  }
+
+  /** The head of the picture switches relation: calls and types from the caret, modules from the file. */
+  function relKind(k: RelKind) {
+    if (k === "modules") openModules();
+    else openRelation(k);
+  }
+
+  /** How far the module index is: the counts on the picture, and the picture once every file was seen. */
+  function onModules(p: ModProgress) {
+    if (rel?.view?.kind !== "modules" || rel.lang !== p.lang) return;
+    const collecting = [...relAnswers.values()].some((a) => a.state === "collecting");
+    if (p.dropped || (p.done && collecting)) return void relRefresh();
+    if (!collecting) return;
+    for (const [k, a] of relAnswers) if (a.state === "collecting") relAnswers.set(k, { ...a, seen: p.seen, total: p.total });
+    relVersion++;
+  }
 
   /** Open a picture from a place in the code (the caret by default). */
   async function openRelation(kind: RelKind, at?: Spot) {
@@ -488,6 +600,10 @@
     if (!rel?.view || !v.node) return;
     if (v.key) relFoot = new Set([...relFoot, v.key]);
     const next = selectNode(rel.view, v.path);
+    if (isFolder(v.node)) {
+      showFolder(v.node.location.path!);
+      return relStepHere(next);
+    }
     if (!v.node.location.path) {
       rel.view = next;
       say(`저장소 밖이라 열지 않습니다: ${v.node.location.outside}`);
@@ -499,7 +615,13 @@
   function relRecentre(v: VNode) {
     if (!rel?.view || !v.node?.location.path) return;
     if (v.key) relFoot = new Set([...relFoot, v.key]);
-    relStep(centre(rel.view.kind, v.node), v.node.location);
+    const g = rel.view;
+    const next = centre(g.kind, v.node, g.kind === "modules" ? { group: !!g.group, lang: g.lang ?? rel.lang } : undefined);
+    if (isFolder(v.node)) {
+      showFolder(v.node.location.path);
+      return relStepHere(next);
+    }
+    relStep(next, v.node.location);
   }
 
   /** An edge of the call picture: the calling line; several call sites take turns. */
@@ -509,7 +631,7 @@
     relSite.set(v.path, i + 1);
     const site = v.sites[i % v.sites.length];
     relStep(selectNode(rel.view, v.path), site);
-    const what = v.type === "elsewhere" ? "함수 밖 자리" : "부르는 자리";
+    const what = v.type === "elsewhere" ? "함수 밖 자리" : rel.view.kind === "modules" ? "가져오는 자리" : "부르는 자리";
     if (v.sites.length > 1) say(`${what} ${(i % v.sites.length) + 1}/${v.sites.length}`);
   }
 
@@ -529,7 +651,8 @@
   function relHome() {
     const st = rel?.start ?? relStart;
     if (!st || !rel) return;
-    relStep(st.view, st.loc);
+    if (st.loc) relStep(st.view, st.loc);
+    else relStepHere(st.view);
   }
 
   function closeRelation() {
@@ -542,7 +665,7 @@
   /** Back/forward came to a step that had a picture: show it as it was. */
   function relRestore(g: GraphView) {
     if (!rel || !rel.view) {
-      rel = { kind: g.kind, lang: langOf(g.root.location.path ?? ""), view: g, start: relStart, stale: false, rootNote: "" };
+      rel = { kind: g.kind, lang: (g.kind === "modules" ? g.lang ?? "" : langOf(g.root.location.path ?? "")) as Lang, view: g, start: relStart, stale: false, rootNote: "" };
     } else rel.view = g;
     relVersion++;
     relFill();
@@ -562,7 +685,8 @@
     const root = ain.root ?? aout.root;
     if (!root) {
       rel.stale = false;
-      rel.rootNote = ain.gone || aout.gone ? `시작한 심볼 「${view.root.name}」이(가) 사라졌습니다` : ain.reason || "시작한 심볼을 찾지 못했습니다";
+      const what = kind !== "modules" ? "심볼" : isFolder(view.root) ? "폴더" : "파일";
+      rel.rootNote = ain.gone || aout.gone ? `시작한 ${what} 「${view.root.name}」이(가) 사라졌습니다` : ain.reason || `시작한 ${what}을(를) 찾지 못했습니다`;
       relVersion++;
       return;
     }
@@ -586,11 +710,17 @@
   function relKeyOpen(e: KeyboardEvent): boolean {
     // ⌃⌥H calls, ⌃H types (as in PyCharm). ⌃H while typing in a field is the
     // field's own (delete the character before).
-    if (!e.ctrlKey || e.metaKey || e.shiftKey || e.code !== "KeyH") return false;
+    if (!e.ctrlKey || e.metaKey || e.shiftKey) return false;
+    if (quick || picker !== null || menu !== null || treeMenu !== null) return false;
+    if (e.altKey && e.code === "KeyM") {
+      // ⌃⌥M: the module picture of the open file
+      openModules();
+      return true;
+    }
+    if (e.code !== "KeyH") return false;
     const a = document.activeElement as HTMLElement | null;
     const typing = !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable);
     if (typing && !e.altKey) return false;
-    if (quick || picker !== null || menu !== null) return false;
     openRelation(e.altKey ? "calls" : "types");
     return true;
   }
@@ -629,6 +759,7 @@
       { label: "사용처 찾기", keys: "⌥F7", action: () => showList("references", at), disabled: !ok },
       { label: "호출 관계 그림", keys: "⌃⌥H", action: () => openRelation("calls", at), disabled: !ok },
       { label: "타입 관계 그림", keys: "⌃H", action: () => openRelation("types", at), disabled: !ok },
+      { label: "모듈 관계 그림", keys: "⌃⌥M", action: () => openModules(), disabled: !ok },
       { label: "개요", keys: "⌘F12", action: openOutline, disabled: !ok },
       { label: "심볼 찾기", keys: "⌥⌘O", action: openSymbols },
     ];
@@ -854,6 +985,7 @@
     const off = backend.onFileChanged(onDiskChange);
     const offLang = backend.onLangStatus(onLangStatus);
     const offChanged = backend.onLangChanged(onLangChanged);
+    const offModules = backend.onModules(onModules);
     const onFocus = () => {
       if (repo) refreshList();
     };
@@ -985,7 +1117,7 @@
         search: () => (searchOpen ? searchRef?.probe() ?? null : null),
         relation: () => (rel ? {
           kind: rel.kind, pending: rel.pending?.note ?? null, stale: rel.stale, rootNote: rel.rootNote, maximised: relMax, height: relHeight,
-          view: rel.view ? { root: rel.view.root.name, selected: rel.view.selected, expanded: rel.view.expanded.length } : null,
+          view: rel.view ? { root: rel.view.root.name, rootPath: rel.view.root.location.path ?? null, selected: rel.view.selected, expanded: rel.view.expanded.length, group: !!rel.view.group } : null,
           ...(rel.view ? relPanel?.probe() ?? {} : {}),
         } : null),
         relPanel: () => relPanel,
@@ -1037,6 +1169,7 @@
       off();
       offLang();
       offChanged();
+      offModules();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("focus", onActive);
@@ -1066,7 +1199,8 @@
           {#if listing.files.length === 0}
             <p class="note">파일이 없습니다.</p>
           {:else}
-            <FileTree bind:this={tree} files={listing.files} current={file?.path ?? null} onopen={(p) => openFile(p)} />
+            <FileTree bind:this={tree} files={listing.files} current={file?.path ?? null} onopen={(p) => openFile(p)}
+              oncontext={(path, dir, x, y) => (treeMenu = { x, y, path, dir })} />
           {/if}
         {:else if listError}
           <p class="note error">목록을 얻지 못했습니다: {listError}</p>
@@ -1097,7 +1231,8 @@
       <div class={["bottom", { max: relMax }]} style={relHeight && !relMax ? `height: ${relHeight}px` : ""}>
         {#if rel.view}
           <RelationPanel bind:this={relPanel} view={rel.view} answers={relAnswers} version={relVersion} stale={rel.stale} rootNote={rel.rootNote}
-            footprints={relFoot} maximised={relMax} onselect={relSelect} onfocusnode={(v) => { if (rel?.view) rel.view = selectNode(rel.view, v.path); }}
+            footprints={relFoot} maximised={relMax} onkind={relKind} ongroup={relGroup}
+            kinds={{ calls: !!fileLang, types: !!fileLang, modules: !!fileLang }} onselect={relSelect} onfocusnode={(v) => { if (rel?.view) rel.view = selectNode(rel.view, v.path); }}
             onrecentre={relRecentre} onedge={relEdge} ontoggle={relToggle} onmore={relMore} onhome={relHome} onclose={closeRelation}
             onmaximise={() => { relMax = !relMax; tick().then(() => relPanel?.fit()); }}
             onresize={(dy) => {
@@ -1106,7 +1241,7 @@
             }} />
         {:else}
           <div class="rel-pending" data-testid="relation-pending">
-            <b>{rel.kind === "calls" ? "호출 관계" : "타입 관계"}</b>
+            <b>{rel.kind === "calls" ? "호출 관계" : rel.kind === "types" ? "타입 관계" : "모듈 관계"}</b>
             <span class="dim">{rel.pending?.note}</span>
             {#if rel.pending?.note.startsWith("색인")}<span class="spin"></span>{/if}
             <span class="grow"></span>
@@ -1247,6 +1382,9 @@
   {/if}
   {#if menu}
     <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.at)} onclose={() => (menu = null)} />
+  {/if}
+  {#if treeMenu}
+    <ContextMenu x={treeMenu.x} y={treeMenu.y} onclose={() => (treeMenu = null)} items={treeItems(treeMenu)} />
   {/if}
 
   {#if quick}

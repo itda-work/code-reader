@@ -9,8 +9,10 @@
     files: string[];
     current: string | null;
     onopen: (path: string) => void;
+    /** right click on a row (the screen's menu: the module picture) */
+    oncontext?: (path: string, dir: boolean, x: number, y: number) => void;
   }
-  let { files, current, onopen }: Props = $props();
+  let { files, current, onopen, oncontext }: Props = $props();
 
   const ROW = 22;
   let open = $state(new Set<string>());
@@ -24,9 +26,9 @@
   const first = $derived(Math.max(0, Math.floor(scrollTop / ROW) - 10));
   const last = $derived(Math.min(rows.length, Math.ceil((scrollTop + height) / ROW) + 10));
 
-  /** Open the folders above path and bring its row into view. */
-  export async function reveal(path: string, focus = false) {
-    const need = ancestors(path).filter((a) => !open.has(a));
+  /** Open the folders above path (and path itself when openSelf: a folder) and bring its row into view. */
+  export async function reveal(path: string, focus = false, openSelf = false) {
+    const need = [...ancestors(path), ...(openSelf ? [path] : [])].filter((a) => !open.has(a));
     if (need.length) open = new Set([...open, ...need]);
     await tick();
     const i = rows.findIndex((r) => r.node.path === path);
@@ -142,6 +144,12 @@
         style:padding-left="{8 + r.depth * 14}px"
         onmousedown={() => (focused = first + k)}
         onclick={() => activate(first + k)}
+        oncontextmenu={(e) => {
+          if (!oncontext) return;
+          e.preventDefault();
+          focused = first + k;
+          oncontext(r.node.path, r.node.dir, e.clientX, e.clientY);
+        }}
       >
         <span class="twisty">{r.node.dir ? (open.has(r.node.path) ? "▾" : "▸") : ""}</span>
         <span class="name">{r.node.name}</span>

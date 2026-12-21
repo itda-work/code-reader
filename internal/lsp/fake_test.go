@@ -69,6 +69,15 @@ func fakeServer(mode, logPath string) {
 			}
 			json.Unmarshal(msg.Params, &p)
 			root = p.RootPath
+			if strings.HasPrefix(mode, "mods") {
+				reply(map[string]any{"capabilities": map[string]any{
+					"definitionProvider": true, "documentSymbolProvider": true,
+					"semanticTokensProvider": map[string]any{"full": true, "legend": map[string]any{
+						"tokenTypes": []string{"namespace", "keyword", "function"}, "tokenModifiers": []string{"declaration"},
+					}},
+				}, "serverInfo": map[string]any{"name": "fake"}})
+				continue
+			}
 			reply(map[string]any{"capabilities": map[string]any{
 				"definitionProvider": true, "referencesProvider": true, "documentSymbolProvider": true,
 				"implementationProvider": false, "workspaceSymbolProvider": true,
@@ -86,6 +95,10 @@ func fakeServer(mode, logPath string) {
 			send(map[string]any{"jsonrpc": "2.0", "id": "c2", "method": "client/registerCapability",
 				"params": map[string]any{"registrations": []any{map[string]any{"id": "w", "method": "workspace/didChangeWatchedFiles",
 					"registerOptions": map[string]any{"watchers": []any{map[string]any{"globPattern": "**/*.fk"}}}}}}})
+			if strings.HasPrefix(mode, "mods") {
+				send(map[string]any{"jsonrpc": "2.0", "method": "experimental/serverStatus",
+					"params": map[string]any{"health": "ok", "quiescent": true}})
+			}
 			if mode == "quiescent" || mode == "slowrefs" {
 				// indexing until the test says "test/ready"
 				send(map[string]any{"jsonrpc": "2.0", "method": "experimental/serverStatus",
@@ -98,6 +111,10 @@ func fakeServer(mode, logPath string) {
 			}
 		case "textDocument/definition":
 			if mode == "hang" {
+				continue
+			}
+			if strings.HasPrefix(mode, "mods") {
+				reply(fakeModDef(root, msg.Params))
 				continue
 			}
 			loc := func(p string, line int) map[string]any {
@@ -138,6 +155,19 @@ func fakeServer(mode, logPath string) {
 			}
 			reply(locs)
 		case "textDocument/semanticTokens/full":
+			if strings.HasPrefix(mode, "mods") {
+				var p struct {
+					TextDocument struct{ URI string } `json:"textDocument"`
+				}
+				json.Unmarshal(msg.Params, &p)
+				pth, _ := uriPath(p.TextDocument.URI)
+				logLine("mods tokens " + filepath.Base(pth))
+				if mode == "mods-slow" {
+					time.Sleep(40 * time.Millisecond)
+				}
+				reply(map[string]any{"data": fakeModTokens(pth)})
+				continue
+			}
 			// line 2: `mut x` (variable, declaration+mutable), `y` (&mut:
 			// parameter, mutable+reference), `+=` (operator, mutable);
 			// line 3 col 4: self (selfParameter)
@@ -745,4 +775,53 @@ func fakeCalls(root, method string, params json.RawMessage) any {
 		}
 	}
 	return out
+}
+
+// fakeModTokens gives the semantic tokens of a module sample: on a line
+// "use NAME" (or "mod NAME", a declaration) NAME is a namespace token.
+func fakeModTokens(p string) []int {
+	b, _ := os.ReadFile(p)
+	data := []int{}
+	prev := 0
+	for i, l := range strings.Split(string(b), "\n") {
+		for _, kw := range []string{"use ", "mod "} {
+			if !strings.HasPrefix(l, kw) {
+				continue
+			}
+			name := strings.TrimSpace(l[4:])
+			mods := 0
+			if kw == "mod " {
+				mods = 1
+			}
+			data = append(data, i-prev, 4, len(name), 0, mods)
+			prev = i
+		}
+	}
+	return data
+}
+
+// fakeModDef answers a definition on a module sample: NAME is NAME.rs in the
+// folder when there is one, a file outside when NAME starts with "std", and
+// nothing else.
+func fakeModDef(root string, params json.RawMessage) any {
+	var p struct {
+		TextDocument struct{ URI string } `json:"textDocument"`
+		Position     lspPos               `json:"position"`
+	}
+	json.Unmarshal(params, &p)
+	pth, _ := uriPath(p.TextDocument.URI)
+	b, _ := os.ReadFile(pth)
+	lines := strings.Split(string(b), "\n")
+	if p.Position.Line >= len(lines) {
+		return nil
+	}
+	name := strings.TrimSpace(lines[p.Position.Line][min(p.Position.Character, len(lines[p.Position.Line])):])
+	target := filepath.Join(root, name+".rs")
+	if strings.HasPrefix(name, "std") {
+		target = "/nonexistent/stdlib/" + name + ".rs"
+	} else if _, err := os.Stat(target); err != nil {
+		return nil
+	}
+	return []any{map[string]any{"uri": fileURI(target), "range": map[string]any{
+		"start": map[string]any{"line": 0, "character": 0}, "end": map[string]any{"line": 0, "character": 0}}}}
 }

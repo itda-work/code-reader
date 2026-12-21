@@ -158,7 +158,7 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 	st, _ := c.store.Load()
 	m := lsp.NewManager(lsp.Options{
 		Repo: r, Trust: c.trust, CacheDir: filepath.Join(c.dataDir, "cache"), Servers: st.LanguageServers,
-		Finder: c.opts.Finder, OnStatus: c.emitStatus, OnChanged: c.emitChanged, LogDir: filepath.Join(c.dataDir, "logs"),
+		Finder: c.opts.Finder, OnStatus: c.emitStatus, OnChanged: c.emitChanged, OnModules: c.emitModules, LogDir: filepath.Join(c.dataDir, "logs"),
 		Interval: c.opts.TreeInterval,
 	})
 	c.mu.Lock()
@@ -265,6 +265,15 @@ const EventLangChanged = "lsp:changed"
 func (c *Core) emitChanged(ch lsp.Changed) {
 	if c.emit != nil {
 		c.emit.Emit(EventLangChanged, ch)
+	}
+}
+
+// EventModules carries an lsp.ModProgress: how far a language's module index is.
+const EventModules = "lsp:modules"
+
+func (c *Core) emitModules(p lsp.ModProgress) {
+	if c.emit != nil {
+		c.emit.Emit(EventModules, p)
 	}
 }
 
@@ -438,6 +447,21 @@ func (c *Core) Types(path string, line, col int, name, side string) (lsp.RelAnsw
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
 	return m.Types(ctx, path, lsp.Position{Line: line, Col: col}, name, lsp.Side(side)), nil
+}
+
+// Modules answers one step of the module picture from path, a file or a
+// folder ("." the root) of language lang ("" for the file's language): side
+// "out" gives what it imports, "in" the files that import it (once the
+// language's index has seen every file; before that the state is
+// "collecting").
+func (c *Core) Modules(lang, path, side string) (lsp.ModAnswer, error) {
+	m := c.manager()
+	if m == nil {
+		return lsp.ModAnswer{}, ErrNoRepo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	return m.Modules(ctx, lsp.Lang(lang), path, lsp.Side(side)), nil
 }
 
 // InlayTypes returns the inferred types of variables on lines from..to of path.
