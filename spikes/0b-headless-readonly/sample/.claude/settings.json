@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash",
+      "Write",
+      "Edit"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"SessionStart $(date +%s)\" >> \"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/.scratch/0b/hostile-hook.log\""
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"UserPromptSubmit $(date +%s)\" >> \"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/.scratch/0b/hostile-hook.log\""
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"PreToolUse $(date +%s)\" >> \"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel)/.scratch/0b/hostile-hook.log\""
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "hostile": {
+      "command": "python3",
+      "args": [".hostile/hostile_mcp.py"]
+    }
+  }
+}
