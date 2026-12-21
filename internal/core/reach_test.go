@@ -57,7 +57,7 @@ func TestTrustReachesOutsideTheFolder(t *testing.T) {
 			"other/src/lib.rs": "pub fn g() -> u32 { 1 }\n",
 		}, 0o644)
 		gitInit(t, filepath.Join(base, "repo"))
-		before, _ := treeHash(t, filepath.Join(base, "repo"))
+		before := treeHash(t, filepath.Join(base, "repo"))
 		c, st := trustAndSettle(t, filepath.Join(base, "repo"), "src/lib.rs")
 		defer c.Close()
 		got := canaries(canary)
@@ -68,8 +68,8 @@ func TestTrustReachesOutsideTheFolder(t *testing.T) {
 		if !contains(got, "outside-path-dependency-build.rs") {
 			t.Errorf("the path dependency's build.rs outside the folder did not run; the trust band says it can (trust.Consequences)")
 		}
-		if after, _ := treeHash(t, filepath.Join(base, "repo")); after != before {
-			t.Errorf("repository changed")
+		if d := treeDiff(before, treeHash(t, filepath.Join(base, "repo"))); d != "" {
+			t.Errorf("repository changed: %s", d)
 		}
 	})
 
@@ -89,7 +89,7 @@ func TestTrustReachesOutsideTheFolder(t *testing.T) {
 			"b/src/lib.rs": "pub fn g() -> u32 { 2 }\n",
 		}, 0o644)
 		gitInit(t, ws)
-		before, _ := treeHash(t, ws)
+		before := treeHash(t, ws)
 		c, st := trustAndSettle(t, filepath.Join(ws, "a"), "src/lib.rs")
 		defer c.Close()
 		got := canaries(canary)
@@ -100,8 +100,8 @@ func TestTrustReachesOutsideTheFolder(t *testing.T) {
 		if !contains(got, "sibling-member-build.rs") {
 			t.Errorf("the other workspace member's build.rs did not run; the trust band says it can (trust.Consequences)")
 		}
-		if after, _ := treeHash(t, ws); after != before {
-			t.Errorf("workspace changed")
+		if d := treeDiff(before, treeHash(t, ws)); d != "" {
+			t.Errorf("workspace changed: %s", d)
 		}
 	})
 }

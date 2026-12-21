@@ -42,11 +42,12 @@ func write(t *testing.T, root string, files map[string]string, mode os.FileMode)
 }
 
 // treeHash covers every entry under root, .git included: path, type,
-// permissions, size, content and modification time.
-func treeHash(t *testing.T, root string) (string, []string) {
+// permissions, size, content and modification time. It returns one
+// fingerprint per entry (keyed by path) so that a test failing on "changed"
+// can say what changed (treeDiff).
+func treeHash(t *testing.T, root string) tree {
 	t.Helper()
-	h := sha256.New()
-	var names []string
+	out := tree{}
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -56,17 +57,83 @@ func treeHash(t *testing.T, root string) (string, []string) {
 		if err != nil {
 			return nil
 		}
-		names = append(names, rel)
-		fmt.Fprintf(h, "%s\x00%v\x00%d\x00%d\x00", rel, fi.Mode(), fi.Size(), fi.ModTime().UnixNano())
+		e := entryPrint{mode: fi.Mode(), size: fi.Size(), mtime: fi.ModTime()}
 		if fi.Mode().IsRegular() {
-			f, _ := os.Open(p)
-			io.Copy(h, f)
-			f.Close()
+			h := sha256.New()
+			if f, err := os.Open(p); err == nil {
+				io.Copy(h, f)
+				f.Close()
+			}
+			e.sum = hex.EncodeToString(h.Sum(nil))[:16]
 		}
+		out[rel] = e
 		return nil
 	})
+	return out
+}
+
+type entryPrint struct {
+	mode  fs.FileMode
+	size  int64
+	mtime time.Time
+	sum   string
+}
+
+type tree map[string]entryPrint
+
+// treeDiff says what differs between two trees, "" when nothing does: added
+// and removed names, and for an entry in both which of mode, size,
+// modification time and content changed. At most twenty entries are listed.
+func treeDiff(before, after tree) string {
+	var lines []string
+	all := map[string]bool{}
+	for k := range before {
+		all[k] = true
+	}
+	for k := range after {
+		all[k] = true
+	}
+	names := make([]string, 0, len(all))
+	for k := range all {
+		names = append(names, k)
+	}
 	sort.Strings(names)
-	return hex.EncodeToString(h.Sum(nil)), names
+	for _, n := range names {
+		a, inA := before[n]
+		b, inB := after[n]
+		switch {
+		case !inA:
+			lines = append(lines, fmt.Sprintf("+ %s (%v, %d bytes, %s)", n, b.mode, b.size, b.mtime.Format(time.RFC3339Nano)))
+		case !inB:
+			lines = append(lines, fmt.Sprintf("- %s (%v, %d bytes)", n, a.mode, a.size))
+		default:
+			var what []string
+			if a.mode != b.mode {
+				what = append(what, fmt.Sprintf("mode %v -> %v", a.mode, b.mode))
+			}
+			if a.size != b.size {
+				what = append(what, fmt.Sprintf("size %d -> %d", a.size, b.size))
+			}
+			if !a.mtime.Equal(b.mtime) {
+				what = append(what, fmt.Sprintf("mtime %s -> %s", a.mtime.Format(time.RFC3339Nano), b.mtime.Format(time.RFC3339Nano)))
+			}
+			if a.sum != b.sum {
+				what = append(what, "content")
+			}
+			if len(what) > 0 {
+				lines = append(lines, "~ "+n+": "+strings.Join(what, ", "))
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	total, more := len(lines), ""
+	if len(lines) > 20 {
+		more = fmt.Sprintf("\n  … and %d more", len(lines)-20)
+		lines = lines[:20]
+	}
+	return fmt.Sprintf("%d entries differ:\n  %s%s", total, strings.Join(lines, "\n  "), more)
 }
 
 // children lists this process's child processes (other than ps itself).
@@ -158,7 +225,7 @@ func TestUntrustedThenTrusted(t *testing.T) {
 	dir := filepath.Join(base, "repo")
 	canary := filepath.Join(base, "canary.txt")
 	canaryRepo(t, dir, canary)
-	before, names := treeHash(t, dir)
+	before := treeHash(t, dir)
 
 	c, data := newTrustCore(t)
 	if _, err := c.OpenRepo(dir); err != nil {
@@ -187,8 +254,8 @@ func TestUntrustedThenTrusted(t *testing.T) {
 			t.Errorf("language %s: %s", st.Lang, st.State)
 		}
 	}
-	if after, _ := treeHash(t, dir); after != before {
-		t.Errorf("untrusted: repository changed")
+	if d := treeDiff(before, treeHash(t, dir)); d != "" {
+		t.Errorf("untrusted: repository changed: %s", d)
 	}
 
 	// Test 5: trust it; the build script runs (positive control for test 4
@@ -229,9 +296,8 @@ func TestUntrustedThenTrusted(t *testing.T) {
 	if contains(got, "venv-python") {
 		t.Logf("NOTE: ty ran the repository's .venv/bin/python")
 	}
-	after, names2 := treeHash(t, dir)
-	if after != before {
-		t.Errorf("trusted: repository changed: before %d entries, after %d: %v", len(names), len(names2), diff(names, names2))
+	if d := treeDiff(before, treeHash(t, dir)); d != "" {
+		t.Errorf("trusted: repository changed: %s", d)
 	}
 	var targets []string
 	filepath.WalkDir(filepath.Join(data, "cache"), func(p string, d fs.DirEntry, err error) error {
@@ -291,24 +357,6 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-func diff(a, b []string) []string {
-	m := map[string]bool{}
-	for _, x := range a {
-		m[x] = true
-	}
-	var out []string
-	for _, x := range b {
-		if !m[x] {
-			out = append(out, "+"+x)
-		}
-		delete(m, x)
-	}
-	for x := range m {
-		out = append(out, "-"+x)
-	}
-	return out
-}
-
 // Test 6: a dependency from a registry on 127.0.0.1. Without offline cargo
 // connects (positive control); the core's server does not, and the screen is
 // told what is missing.
@@ -345,7 +393,7 @@ func TestNoNetwork(t *testing.T) {
 			"[[package]]\nname = \"net\"\nversion = \"0.1.0\"\ndependencies = [\n \"foo\",\n]\n",
 		"src/lib.rs": "pub fn helper() -> u32 { 1 }\npub fn caller() -> u32 { helper() }\n",
 	}, 0o644)
-	before, _ := treeHash(t, dir)
+	before := treeHash(t, dir)
 
 	// positive control: cargo without offline reaches the registry
 	cmd := exec.Command(cargo, "metadata", "--format-version", "1", "--locked")
@@ -359,8 +407,8 @@ func TestNoNetwork(t *testing.T) {
 		t.Fatalf("positive control: cargo did not connect to the fake registry")
 	}
 	conns.Store(0)
-	if h, _ := treeHash(t, dir); h != before {
-		t.Logf("note: the control changed the repository (not the app)")
+	if h := treeHash(t, dir); treeDiff(before, h) != "" {
+		t.Logf("note: the control changed the repository (not the app): %s", treeDiff(before, h))
 		before = h
 	}
 
@@ -380,7 +428,40 @@ func TestNoNetwork(t *testing.T) {
 	if st.Message == "" || st.Fix == "" {
 		t.Errorf("the missing dependency is not reported: %+v", st)
 	}
-	if after, _ := treeHash(t, dir); after != before {
-		t.Errorf("repository changed")
+	if d := treeDiff(before, treeHash(t, dir)); d != "" {
+		t.Errorf("repository changed: %s", d)
+	}
+}
+
+// treeDiff names what changed; nothing changed is "".
+func TestTreeDiff(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"a.txt": "a\n", "b/c.txt": "c\n", "gone.txt": "g\n"}, 0o644)
+	before := treeHash(t, dir)
+	if d := treeDiff(before, treeHash(t, dir)); d != "" {
+		t.Fatalf("unchanged tree: %s", d)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "a.txt"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b/c.txt"), []byte("C\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	d := treeDiff(before, treeHash(t, dir))
+	t.Logf("%s", d)
+	for _, want := range []string{"~ a.txt: mtime", "~ b/c.txt: ", "content", "+ new.txt", "- gone.txt", "~ .: "} {
+		if !strings.Contains(d, want) {
+			t.Errorf("missing %q in %s", want, d)
+		}
+	}
+	if strings.Contains(d, "a.txt: mtime") && strings.Contains(strings.SplitN(strings.SplitN(d, "~ a.txt: ", 2)[1], "\n", 2)[0], "content") {
+		t.Errorf("a.txt content reported changed")
 	}
 }
