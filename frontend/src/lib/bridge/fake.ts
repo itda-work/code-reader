@@ -38,6 +38,9 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true): 
   };
   return {
     kind: "fake",
+    titleBar: false,
+    toggleMaximise: () => {},
+    isFullscreen: async () => false,
     files: map,
     info: async () => ({ name: "code-reader", initialRepo: repoOpen ? "/repo" : "", settingsError: "" }),
     typography: async () => defaultTypography,

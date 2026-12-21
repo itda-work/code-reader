@@ -15,6 +15,7 @@
   import SymbolPicker from "./components/SymbolPicker.svelte";
   import TrustBand from "./components/TrustBand.svelte";
   import ContextMenu from "./components/ContextMenu.svelte";
+  import TitleBar from "./components/TitleBar.svelte";
   import { scrollToLine } from "./lib/cm/editor";
 
   const backend = pickBackend();
@@ -41,6 +42,10 @@
   let reloadedAt = $state(0);
 
   let sidebar = $state(true);
+  // the title band (real window only): full screen hides the window buttons,
+  // and the band's text dims while the window is behind others
+  let fullscreen = $state(false);
+  let windowActive = $state(document.hasFocus());
   let quick = $state(false);
   let canBack = $state(false);
   let canForward = $state(false);
@@ -473,6 +478,19 @@
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVis);
+    const onActive = () => (windowActive = true);
+    const onInactive = () => (windowActive = false);
+    let fsSeq = 0;
+    const onResize = () => {
+      const my = ++fsSeq;
+      backend.isFullscreen().then((v) => { if (my === fsSeq) fullscreen = v; }).catch(() => {});
+    };
+    if (backend.titleBar) {
+      window.addEventListener("focus", onActive);
+      window.addEventListener("blur", onInactive);
+      window.addEventListener("resize", onResize);
+      onResize();
+    }
     (async () => {
       info = await backend.info();
       document.title = info.name;
@@ -571,13 +589,22 @@
       offChanged();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", onActive);
+      window.removeEventListener("blur", onInactive);
+      window.removeEventListener("resize", onResize);
     };
   });
 </script>
 
 <svelte:window onkeydowncapture={onkey} />
 
-<div class={["app", { "no-sidebar": !sidebar || !repo }]} bind:this={root}>
+<div class={["app", { "no-sidebar": !sidebar || !repo, "with-titlebar": backend.titleBar }]} bind:this={root}>
+  {#if backend.titleBar}
+    <div class="titlebar-row">
+      <TitleBar repo={repo?.name ?? ""} path={file?.path ?? ""} {fullscreen} active={windowActive}
+        onzoom={() => backend.toggleMaximise()} />
+    </div>
+  {/if}
   {#if repo}
     <aside class="side" aria-hidden={!sidebar}>
       <header>
@@ -750,6 +777,25 @@
   }
   .app.no-sidebar {
     grid-template-columns: 0 1fr;
+  }
+  /* The real window: the app's title band on top, everything else below it. */
+  .app.with-titlebar {
+    grid-template-rows: 32px 1fr 24px;
+  }
+  .titlebar-row {
+    grid-row: 1;
+    grid-column: 1 / 3;
+    min-width: 0;
+  }
+  .with-titlebar .side,
+  .with-titlebar .main {
+    grid-row: 2;
+  }
+  .with-titlebar .status {
+    grid-row: 3;
+  }
+  .with-titlebar .toast.notice {
+    top: 48px;
   }
   .side {
     grid-row: 1;

@@ -86,9 +86,14 @@ func main() {
 		OnShutdown: app.shutdown,
 		Bind:       []interface{}{app},
 		Mac: &mac.Options{
-			TitleBar: &mac.TitleBar{
-				TitlebarAppearsTransparent: true, // title bar takes the background colour
-			},
+			// The system draws no title, and the web view fills the whole
+			// window (full-size content). macOS still draws the close,
+			// minimise and zoom buttons at the top left, over the page; the
+			// screen leaves that place empty and draws its own title band
+			// (frontend/src/components/TitleBar.svelte), which drags the
+			// window. The window title is still set: Mission Control and the
+			// Window menu use it.
+			TitleBar: mac.TitleBarHidden(),
 			Appearance: mac.NSAppearanceNameDarkAqua,
 			About:      &mac.AboutInfo{Title: name, Message: "Read-only code reader"},
 		},

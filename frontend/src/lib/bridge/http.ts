@@ -25,6 +25,11 @@ export function httpBackend(): Backend {
   };
   return {
     kind: "harness",
+    // No window here; a test can still draw the band with ?titlebar=1.
+    titleBar: new URLSearchParams(location.search).has("titlebar"),
+    // counted so a test can see that a double click on the band asked for it
+    toggleMaximise: () => { (window as any).__zoomCount = ((window as any).__zoomCount ?? 0) + 1; },
+    isFullscreen: async () => new URLSearchParams(location.search).has("fullscreen"),
     info: () => call("Info"),
     typography: () => call("Typography"),
     openRepo: (p) => call("OpenRepo", p),

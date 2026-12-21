@@ -6,7 +6,11 @@ type Bound = Record<string, (...args: unknown[]) => Promise<any>>;
 
 interface WailsWindow {
   go?: { main?: { App?: Bound } };
-  runtime?: { EventsOn(name: string, cb: (data: any) => void): () => void };
+  runtime?: {
+    EventsOn(name: string, cb: (data: any) => void): () => void;
+    WindowToggleMaximise(): void;
+    WindowIsFullscreen(): Promise<boolean>;
+  };
 }
 
 export function wailsAvailable(): boolean {
@@ -18,6 +22,9 @@ export function wailsBackend(): Backend {
   const app = w.go!.main!.App!;
   return {
     kind: "wails",
+    titleBar: true, // main.go hides the system title; the window buttons stay over the page
+    toggleMaximise: () => w.runtime!.WindowToggleMaximise(),
+    isFullscreen: async () => !!(await w.runtime!.WindowIsFullscreen()),
     info: () => app.Info(),
     typography: () => app.Typography(),
     openRepo: (p) => app.OpenRepo(p),

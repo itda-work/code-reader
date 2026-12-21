@@ -1,0 +1,31 @@
+[
+ {
+  "label": "ready with the repository from the command line",
+  "wait": "document.body.dataset.ready === '1' && window.__cr && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 20000
+ },
+ {
+  "label": "open a long path (no trust band: not a language-server file)",
+  "eval": "await __cr.open('a-rather-long-folder-name/another-quite-long-folder-name/and-one-more-level-of-folders/the-file-name-stays.md'); return __cr.state().path"
+ },
+ {
+  "wait": "__cr.state().docLines > 1",
+  "timeout": 5000
+ },
+ {
+  "sleep": 200
+ },
+ {
+  "label": "layout",
+  "save": "layout",
+  "eval": "const box = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return { top: b.top, left: b.left, right: b.right, bottom: b.bottom, width: b.width, height: b.height }; }; const q = (s) => box(document.querySelector(s)); const zone = { l: 0, t: 0, r: 84, b: 32 }; const hit = (b) => b.width > 0 && b.height > 0 && b.right > zone.l && b.left < zone.r && b.bottom > zone.t && b.top < zone.b; const pressable = [...document.querySelectorAll('button, a, input, select, textarea, [tabindex], [role=button], [role=option]')].filter((e) => hit(e.getBoundingClientRect())).map((e) => e.outerHTML.slice(0, 80)); const texts = []; const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) { if (!n.textContent.trim()) continue; const rg = document.createRange(); rg.selectNodeContents(n); for (const b of rg.getClientRects()) if (hit(b)) texts.push(n.textContent.trim().slice(0, 40)); } const tb = document.querySelector('[data-testid=titlebar]'); const title = document.querySelector('[data-testid=titlebar-title]'); const head = title && title.querySelector('.head'); const tail = title && title.querySelector('.tail'); return { titlebar: box(tb), drag: tb ? getComputedStyle(tb).getPropertyValue('--wails-draggable').trim() : null, titleText: title ? title.textContent : null, headTruncated: head ? head.scrollWidth > head.clientWidth : null, tail: box(tail), tailText: tail ? tail.textContent : null, titleBox: box(title), sideHeader: q('.side header'), side: q('.side'), main: q('.main'), code: q('.code'), editor: q('.cm-editor'), firstLine: q('.cm-line'), status: q('.status'), pressableInZone: pressable, textInZone: texts, viewport: { w: innerWidth, h: innerHeight } };"
+ },
+ {
+  "label": "double click on the band asks to zoom (counted, the harness has no window)",
+  "save": "zoomAsked",
+  "eval": "const tb = document.querySelector('[data-testid=titlebar]'); if (!tb) return null; tb.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: 400, clientY: 16 })); tb.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, buttons: 1, detail: 2, clientX: 400, clientY: 16 })); return window.__zoomCount ?? 0"
+ },
+ {
+  "snapshot": "titlebar.png"
+ }
+]

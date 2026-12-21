@@ -131,6 +131,16 @@ export interface TrustInfo {
 
 export interface Backend {
   readonly kind: string;
+  /**
+   * The screen draws its own title band at the top (the real window: the
+   * system draws only the window buttons over the web view). Off in tests
+   * unless the page asks for it (?titlebar=1 with the harness).
+   */
+  readonly titleBar: boolean;
+  /** Zoom the window or put it back (a double click on the title band). */
+  toggleMaximise(): void;
+  /** Whether the window is in full screen (the window buttons are gone then). */
+  isFullscreen(): Promise<boolean>;
   info(): Promise<AppInfo>;
   typography(): Promise<TypographyInfo>;
   openRepo(path: string): Promise<RepoInfo>;

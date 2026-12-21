@@ -46,6 +46,7 @@ typo: frontend
 e2e: frontend
 	zsh tools/e2e/run.sh e2e-$(STAMP)
 	zsh tools/e2e/lsp.sh lsp-$(STAMP)
+	zsh tools/e2e/titlebar.sh titlebar-$(STAMP)
 
 size: frontend
 	zsh tools/size/run.sh size-$(STAMP)
