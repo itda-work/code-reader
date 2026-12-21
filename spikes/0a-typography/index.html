@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>0a 글꼴 비교: Droid Sans Mono Slashed</title>
+<style>
+  /* 글꼴 파일은 저장소에 두지 않는다. README의 방법대로 .scratch/에 복사해 둔다. */
+  @font-face {
+    font-family: "DSMS Spike";
+    src: url("../../.scratch/DroidSansMonoSlashed.ttf") format("truetype");
+  }
+  :root {
+    --bg: #292a35;
+    --fg: #f8f8f3;
+    --gutter: #a3a4b7;
+    --keyword: #e786c2;
+    --doc: #9fb0f9;      /* 기준 화면에서 잰 문서 주석 색 */
+    --comment: #7682b8;  /* 일반 주석은 한 단계 어둡게 구분한다 */
+    --string: #f3f89a;
+    --number: #a089d7;
+    --attr: #95f38b;
+    --selfkw: #c994b1;
+    --type: #8be9fd;
+    --macro: #50fa7b;
+  }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body { font: 13px -apple-system, sans-serif; }
+  #bar { padding: 8px 12px; background: #1e1f28; color: #ccc; display: flex; gap: 16px; flex-wrap: wrap; }
+  #bar label { white-space: nowrap; }
+  #bar output { color: #8be9fd; font-family: ui-monospace, monospace; }
+  body.shot #bar { display: none; }
+  #code {
+    display: grid; grid-template-columns: 48px auto; column-gap: 16px;
+    padding: 16px 0 24px 0; width: 1100px;
+    font-family: var(--mono-family);
+    font-size: 16px;
+    line-height: var(--lh);
+    letter-spacing: var(--ls);
+    -webkit-font-smoothing: var(--smooth);
+    font-variant-ligatures: none;
+    font-kerning: none;
+    tab-size: 4;
+  }
+  #gutter { color: var(--gutter); text-align: right; white-space: pre; }
+  #text { white-space: pre; margin: 0; font: inherit; }
+  .kw { color: var(--keyword); }
+  .doc { color: var(--doc); }
+  .cm { color: var(--comment); }
+  .str { color: var(--string); }
+  .num { color: var(--number); }
+  .attr { color: var(--attr); }
+  .self { color: var(--selfkw); }
+  .ty { color: var(--fg); }
+  .mac { color: var(--fg); }
+</style>
+</head>
+<body>
+<div id="bar">
+  <label>칸 폭 맞춤
+    <select id="snap">
+      <option value="off">끔 (9.6015px)</option>
+      <option value="10">10px 정수</option>
+      <option value="9.5">9.5px (2배 화면에서 19 기기 픽셀)</option>
+    </select></label>
+  <label>smoothing
+    <select id="smooth"><option>auto</option><option>antialiased</option></select></label>
+  <label>줄 높이
+    <select id="lh">
+      <option value="1.2">1.2 (19.2px)</option>
+      <option value="19px">19px 정수</option>
+      <option value="23px">23px (PyCharm 실측)</option>
+    </select></label>
+  <label>한글 대체
+    <select id="ko">
+      <option value="system">지정 안 함</option>
+      <option value="sdneo">Apple SD Gothic Neo</option>
+      <option value="pretendard">Pretendard</option>
+      <option value="d2">D2Coding</option>
+    </select></label>
+  <span>CSS: <output id="css"></output></span>
+</div>
+<div id="code"><div id="gutter"></div><pre id="text"></pre></div>
+
+<!-- SAMPLE BEGIN: sync_sample.py가 sample.rs로 다시 쓴다. 손으로 고치지 않는다. -->
+<script type="text/plain" id="sample">//! 작은 창고 재고 장부. 입고와 출고를 기록하고 남은 수량을 계산한다.
+//! 글꼴 스파이크용으로 지어낸 예제다 (#1).
+
+use std::collections::HashMap;
+use std::fmt;
+
+/// 물건이 움직인 방향.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Movement {
+    /// 입고: 창고에 들어온 물건.
+    Inbound,
+    /// 출고: 창고에서 나간 물건.
+    Outbound,
+    /// 실사 조정(분실, 파손 같은 차이).
+    Adjust(i64),
+}
+
+/// 장부의 한 줄. 수량은 낱개 단위다.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub sku: &'static str,
+    pub qty: u32,
+    pub kind: Movement,
+}
+
+impl Movement {
+    /// 이 움직임이 재고에 더하는 부호를 돌려준다.
+    pub fn sign(self) -> i64 {
+        match self {
+            Movement::Inbound => 1,
+            Movement::Outbound => -1,
+            Movement::Adjust(d) if d < 0 => -1,
+            Movement::Adjust(_) => 1,
+        }
+    }
+}
+
+impl fmt::Display for Movement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Movement::Inbound => write!(f, "in"),
+            Movement::Outbound => write!(f, "out"),
+            Movement::Adjust(d) => write!(f, "adj({:+})", d),
+        }
+    }
+}
+
+/// 품목별 남은 수량을 계산한다.
+///
+/// 출고가 입고보다 많으면 0으로 자른다. 음수 재고는 장부 오류이기 때문이다.
+pub fn balance(entries: &[Entry]) -> HashMap<&'static str, u64> {
+    let mut totals: HashMap<&'static str, i64> = HashMap::new();
+    for e in entries {
+        // 조정은 수량 대신 차이 값을 쓴다.
+        let delta = match e.kind {
+            Movement::Adjust(d) => d,
+            other => other.sign() * i64::from(e.qty),
+        };
+        *totals.entry(e.sku).or_insert(0) += delta;
+    }
+    totals
+        .into_iter()
+        .map(|(k, v)| (k, v.max(0) as u64))
+        .collect()
+}
+
+fn main() {
+    let log = [
+        Entry { sku: "BOLT-M8", qty: 1_200, kind: Movement::Inbound },
+        Entry { sku: "BOLT-M8", qty: 350, kind: Movement::Outbound },
+        Entry { sku: "NUT-M8", qty: 0, kind: Movement::Adjust(-12) },
+        Entry { sku: "WASHER", qty: 64, kind: Movement::Inbound },
+    ];
+    let threshold = 0x40; // 64개 아래면 다시 주문한다
+    for (sku, left) in balance(&log) {
+        let flag = if left < threshold { "재주문" } else { "ok" };
+        println!("{sku:<8} {left:>6} {flag} ({:.1}%)", left as f64 / 12.5);
+    }
+}
+</script>
+<!-- SAMPLE END -->
+
+<script>
+"use strict";
+// Droid Sans Mono Slashed: advance 1229 / unitsPerEm 2048
+const NATURAL_ADVANCE = 16 * 1229 / 2048;   // 9.6015625px
+const KO = {
+  system: "",
+  sdneo: '"Apple SD Gothic Neo", ',
+  pretendard: '"Pretendard", ',
+  d2: '"D2Coding", ',
+};
+const KEYWORDS = new Set(("as break const continue crate else enum extern false fn for if impl in let loop " +
+  "match mod move mut pub ref return static struct super trait true type unsafe use where while").split(" "));
+
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function span(cls, s) { return `<span class="${cls}">${esc(s)}</span>`; }
+
+// 아주 단순한 토크나이저: 한 줄 안에서만 본다. 글자 렌더링 비교용이다.
+function highlightLine(line) {
+  const m = line.match(/^(\s*)(\/\/[\/!].*)$/);
+  if (m) return esc(m[1]) + span("doc", m[2]);
+  let out = "", i = 0;
+  const re = /(\/\/.*$)|("(?:[^"\\]|\\.)*")|(#\[[^\]]*\])|('static|'_)|(\b0x[0-9a-fA-F]+\b|\b\d[\d_]*(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*!)|([A-Za-z_][A-Za-z0-9_]*)/g;
+  let t;
+  while ((t = re.exec(line)) !== null) {
+    out += esc(line.slice(i, t.index));
+    if (t[1]) out += span("cm", t[1]);
+    else if (t[2]) out += span("str", t[2]);
+    else if (t[3]) out += span("attr", t[3]);
+    else if (t[4]) out += span("kw", t[4]);
+    else if (t[5]) out += span("num", t[5]);
+    else if (t[6]) out += span("mac", t[6]);
+    else if (t[7]) {
+      const w = t[7];
+      if (w === "self" || w === "Self") out += span("self", w);
+      else if (KEYWORDS.has(w)) out += span("kw", w);
+      else if (/^[A-Z]/.test(w)) out += span("ty", w);
+      else out += esc(w);
+    }
+    i = t.index + t[0].length;
+  }
+  return out + esc(line.slice(i));
+}
+
+function render() {
+  const src = document.getElementById("sample").textContent.replace(/\n$/, "");
+  const lines = src.split("\n");
+  document.getElementById("text").innerHTML = lines.map(highlightLine).join("\n");
+  document.getElementById("gutter").textContent = lines.map((_, n) => n + 1).join("\n");
+}
+
+function readOpts() {
+  const q = new URLSearchParams(location.search);
+  const o = {
+    snap: q.get("snap") || "off",
+    smooth: q.get("smooth") || "auto",
+    lh: q.get("lh") || "1.2",
+    ko: q.get("ko") || "system",
+  };
+  if (q.get("shot")) document.body.classList.add("shot");
+  return o;
+}
+
+function apply(o) {
+  const ls = o.snap === "off" ? 0 : parseFloat(o.snap) - NATURAL_ADVANCE;
+  const family = `"DSMS Spike", ${KO[o.ko]}monospace`;
+  const root = document.getElementById("code").style;
+  root.setProperty("--mono-family", family);
+  root.setProperty("--ls", ls ? ls.toFixed(4) + "px" : "normal");
+  root.setProperty("--lh", o.lh);
+  root.setProperty("--smooth", o.smooth);
+  for (const k of ["snap", "smooth", "lh", "ko"]) document.getElementById(k).value = o[k];
+  document.getElementById("css").textContent =
+    `font-family: ${family}; font-size: 16px; line-height: ${o.lh}; ` +
+    `letter-spacing: ${ls ? ls.toFixed(4) + "px" : "normal"}; -webkit-font-smoothing: ${o.smooth};`;
+}
+
+const opts = readOpts();
+render();
+apply(opts);
+for (const k of ["snap", "smooth", "lh", "ko"]) {
+  document.getElementById(k).addEventListener("change", e => {
+    opts[k] = e.target.value;
+    apply(opts);
+    const q = new URLSearchParams(opts);
+    history.replaceState(null, "", "?" + q.toString());
+  });
+}
+// 스냅샷 스크립트가 기다리는 신호: 글꼴이 실제로 올라왔는지까지 확인한다.
+document.fonts.load('16px "DSMS Spike"').then(faces => {
+  document.body.dataset.ready = faces.some(f => f.status === "loaded") ? "font" : "nofont";
+}, () => { document.body.dataset.ready = "nofont"; });
+</script>
+</body>
+</html>
