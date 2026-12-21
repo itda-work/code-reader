@@ -500,6 +500,20 @@ func (c *Core) SetInlays(in settings.Inlays) (settings.Inlays, error) {
 	return in, nil
 }
 
+// View returns which reading aids are on (app settings).
+func (c *Core) View() settings.View {
+	st, _ := c.store.Load()
+	return st.View
+}
+
+// SetView remembers which reading aids are on.
+func (c *Core) SetView(v settings.View) (settings.View, error) {
+	if err := c.store.SetView(v); err != nil {
+		return c.View(), err
+	}
+	return v, nil
+}
+
 // Search events: matches as they are found, then the summary. Both carry the
 // id Search returned; the screen drops events of a search it replaced.
 const (

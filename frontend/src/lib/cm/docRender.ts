@@ -1,0 +1,260 @@
+// Doc comments to DOM nodes. Every node is made here with createElement and
+// every piece of the repository's text goes in as a text node: nothing is
+// parsed as HTML, so a tag in a comment shows as its letters, and no element
+// that loads anything (img, iframe, script, a link, a style) is ever made.
+// Pictures show their alt text and address; external links show their text
+// and address and cannot be followed.
+import { parser as mdParser, GFM } from "@lezer/markdown";
+import type { SyntaxNode } from "@lezer/common";
+import { highlightCode } from "@lezer/highlight";
+import { rustLanguage } from "@codemirror/lang-rust";
+import { codePath, fenceIsRust, linkKind, pyInline, pyParagraphs, sourceAt, visibleRustLines, type DocBlock } from "../doctext";
+import { highlight } from "./theme";
+
+const md = mdParser.configure(GFM);
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+/** Code with Rust highlighting (the same classes as the code surface), as spans. */
+export function rustCode(code: string): HTMLElement {
+  const pre = el("pre", "cm-doc-pre");
+  const tree = rustLanguage.parser.parse(code);
+  highlightCode(code, tree, highlight, (text, cls) => {
+    if (cls) pre.append(el("span", cls, text));
+    else pre.append(document.createTextNode(text));
+  }, () => pre.append(document.createTextNode("\n")));
+  return pre;
+}
+
+class Md {
+  refs = new Map<string, string>();
+  constructor(readonly src: string, readonly block: DocBlock) {}
+
+  text(n: SyntaxNode | { from: number; to: number }) {
+    return this.src.slice(n.from, n.to);
+  }
+
+  render(): HTMLElement {
+    const tree = md.parse(this.src);
+    const root = el("div", "cm-doc-prose");
+    // link definitions first: [x]: dest
+    tree.iterate({
+      enter: (n) => {
+        if (n.name !== "LinkReference") return;
+        const label = n.node.getChild("LinkLabel"), url = n.node.getChild("URL");
+        if (label && url) this.refs.set(this.text(label).slice(1, -1).trim().toLowerCase(), this.text(url));
+        return false;
+      },
+    });
+    for (let c = tree.topNode.firstChild; c; c = c.nextSibling) this.blockNode(c, root);
+    return root;
+  }
+
+  blockNode(n: SyntaxNode, into: HTMLElement) {
+    switch (n.name) {
+      case "Paragraph":
+        return void into.append(this.inline(n, el("p")));
+      case "ATXHeading1": case "ATXHeading2": case "ATXHeading3": case "ATXHeading4": case "ATXHeading5": case "ATXHeading6":
+      case "SetextHeading1": case "SetextHeading2":
+        return void into.append(this.inline(n, el("div", "cm-doc-h")));
+      case "BulletList": case "OrderedList": {
+        const list = el(n.name === "BulletList" ? "ul" : "ol");
+        if (n.name === "OrderedList") {
+          const mark = n.firstChild?.getChild("ListMark");
+          const start = mark ? parseInt(this.text(mark), 10) : 1;
+          if (start > 1) (list as HTMLOListElement).start = start;
+        }
+        for (let c = n.firstChild; c; c = c.nextSibling) if (c.name === "ListItem") list.append(this.blocks(c, el("li")));
+        return void into.append(list);
+      }
+      case "Blockquote":
+        return void into.append(this.blocks(n, el("blockquote")));
+      case "FencedCode": {
+        const info = n.getChild("CodeInfo");
+        const body = n.getChild("CodeText");
+        const code = body ? this.text(body) : "";
+        if (fenceIsRust(info ? this.text(info) : "")) into.append(rustCode(visibleRustLines(code).join("\n")));
+        else into.append(el("pre", "cm-doc-pre", code));
+        return;
+      }
+      case "CodeBlock": {
+        // rustdoc reads an indented block as Rust too
+        const body = n.getChild("CodeText");
+        const lines = this.text(n).split("\n").map((l) => l.replace(/^ {4}/, ""));
+        into.append(rustCode(visibleRustLines(body ? lines.join("\n") : "").join("\n")));
+        return;
+      }
+      case "HorizontalRule":
+        return void into.append(el("hr"));
+      case "Table":
+        return void into.append(this.table(n));
+      case "LinkReference":
+        return;
+      default:
+        // HTML blocks, comments and anything unknown: the letters as they are
+        into.append(el("p", "cm-doc-raw", this.text(n)));
+    }
+  }
+
+  blocks(n: SyntaxNode, into: HTMLElement): HTMLElement {
+    for (let c = n.firstChild; c; c = c.nextSibling) {
+      if (c.name === "ListMark" || c.name === "QuoteMark" || c.name === "Task") continue;
+      this.blockNode(c, into);
+    }
+    return into;
+  }
+
+  table(n: SyntaxNode): HTMLElement {
+    const t = el("table");
+    for (let r = n.firstChild; r; r = r.nextSibling) {
+      if (r.name !== "TableHeader" && r.name !== "TableRow") continue;
+      const tr = el("tr");
+      for (let c = r.firstChild; c; c = c.nextSibling) {
+        if (c.name === "TableCell") tr.append(this.inline(c, el(r.name === "TableHeader" ? "th" : "td")));
+      }
+      t.append(tr);
+    }
+    return t;
+  }
+
+  /** Inline content of n from..to (children and the text between them). */
+  inline(n: SyntaxNode, into: HTMLElement, from = n.from, to = n.to): HTMLElement {
+    let at = from;
+    const gap = (end: number) => {
+      if (end > at) {
+        let s = this.src.slice(at, end).replace(/\n[ \t]*(?:>[ \t]?)*/g, " ");
+        if (/^(ATX|Setext)Heading/.test(n.name)) s = s.replace(/^#+[ \t]*|[ \t]+#+[ \t]*$/g, "").replace(/\n[=-]+\s*$/, "");
+        if (s) into.append(document.createTextNode(s));
+      }
+      at = Math.max(at, end);
+    };
+    for (let c = n.firstChild; c; c = c.nextSibling) {
+      if (c.to <= from || c.from >= to) continue;
+      gap(c.from);
+      this.inlineNode(c, into);
+      at = Math.max(at, c.to);
+    }
+    gap(to);
+    // heading marks are children too; drop a leading space they leave
+    if (/^(ATX|Setext)Heading/.test(n.name) && into.firstChild?.nodeType === 3) into.firstChild.textContent = into.firstChild.textContent!.trimStart();
+    return into;
+  }
+
+  inlineNode(c: SyntaxNode, into: HTMLElement) {
+    switch (c.name) {
+      case "HeaderMark": case "QuoteMark": case "EmphasisMark": case "StrikethroughMark": case "CodeMark": case "LinkMark": case "TableDelimiter":
+        return;
+      case "Emphasis":
+        return void into.append(this.inline(c, el("em")));
+      case "StrongEmphasis":
+        return void into.append(this.inline(c, el("strong")));
+      case "Strikethrough":
+        return void into.append(this.inline(c, el("s")));
+      case "InlineCode":
+        return void into.append(el("code", "cm-doc-code", this.text(c).replace(/^`+ ?| ?`+$/g, "")));
+      case "Escape":
+        return void into.append(document.createTextNode(this.text(c).slice(1)));
+      case "Entity": {
+        const t = this.text(c);
+        const name = t.slice(1, -1);
+        const num = /^#x([0-9a-f]+)$/i.exec(name) ?? /^#(\d+)$/.exec(name);
+        let s = ENTITIES[name] ?? t;
+        if (num) {
+          const cp = parseInt(num[1], name[1] === "x" || name[1] === "X" ? 16 : 10);
+          if (cp > 0 && cp <= 0x10ffff) s = String.fromCodePoint(cp);
+        }
+        return void into.append(document.createTextNode(s));
+      }
+      case "HardBreak":
+        return void into.append(el("br"));
+      case "Link":
+        return this.link(c, into);
+      case "Image": {
+        const { text, dest } = this.linkParts(c);
+        return void into.append(el("span", "cm-doc-img", `[그림: ${text || "설명 없음"}]${dest ? ` (${dest})` : ""}`));
+      }
+      default:
+        // HTML tags, autolinks, URLs, comments: their letters
+        into.append(document.createTextNode(this.text(c)));
+    }
+  }
+
+  /** The text, destination and where the destination is (for a code link) of a link or image. */
+  linkParts(c: SyntaxNode): { text: string; textFrom: number; textTo: number; dest: string; destFrom: number } {
+    const marks = c.getChildren("LinkMark");
+    const open = marks[0], close = marks.find((m) => this.text(m) === "]");
+    const textFrom = open ? open.to : c.from, textTo = close ? close.from : c.to;
+    const text = this.src.slice(textFrom, textTo);
+    const url = c.getChild("URL");
+    const label = c.getChild("LinkLabel");
+    let dest = "", destFrom = -1;
+    if (url) {
+      dest = this.text(url);
+      destFrom = url.from;
+    } else if (label) {
+      dest = this.refs.get(this.text(label).slice(1, -1).trim().toLowerCase()) ?? this.text(label).slice(1, -1);
+      if (!this.refs.has(this.text(label).slice(1, -1).trim().toLowerCase())) destFrom = label.from + 1;
+    } else {
+      // [Foo] or [`Foo`]: a definition elsewhere, or the text itself (an intra-doc link)
+      const ref = this.refs.get(text.trim().toLowerCase());
+      dest = ref ?? text;
+      if (ref === undefined) destFrom = textFrom;
+    }
+    return { text, textFrom, textTo, dest, destFrom };
+  }
+
+  link(c: SyntaxNode, into: HTMLElement) {
+    const p = this.linkParts(c);
+    const kind = linkKind(p.dest);
+    if (kind === "code" && this.block.lang === "rust") {
+      const span = el("span", "cm-doc-codelink");
+      this.inline(c, span, p.textFrom, p.textTo);
+      if (p.destFrom >= 0) {
+        // where the language server is asked: the start of the path's last segment
+        const raw = this.src.slice(p.destFrom, p.destFrom + p.dest.length);
+        const path = codePath(p.dest) ?? "";
+        const last = path.split("::").pop() ?? "";
+        const idx = last ? raw.lastIndexOf(last) : -1;
+        const at = sourceAt(this.block, p.destFrom + Math.max(0, idx));
+        span.dataset.line = String(at.line);
+        span.dataset.col = String(at.col);
+      }
+      span.dataset.dest = p.dest;
+      span.title = p.dest;
+      into.append(span);
+      return;
+    }
+    const span = el("span", kind === "external" ? "cm-doc-ext" : "cm-doc-other");
+    this.inline(c, span, p.textFrom, p.textTo);
+    into.append(span);
+    if (p.dest && p.dest !== p.text) into.append(el("span", "cm-doc-url", ` (${p.dest})`));
+  }
+}
+
+/** A Rust doc block (CommonMark) as DOM. */
+export function renderRust(block: DocBlock): HTMLElement {
+  return new Md(block.text, block).render();
+}
+
+/** A Python docstring (PEP 257 paragraphs, `code` marks) as DOM. */
+export function renderPython(block: DocBlock): HTMLElement {
+  const root = el("div", "cm-doc-prose");
+  for (const p of pyParagraphs(block.text)) {
+    const para = el("p", p.keep ? "cm-doc-keep" : undefined);
+    p.lines.forEach((line, i) => {
+      if (i) para.append(el("br"));
+      for (const seg of pyInline(line)) {
+        para.append(seg.code ? el("code", "cm-doc-code", seg.text) : document.createTextNode(seg.text));
+      }
+    });
+    root.append(para);
+  }
+  return root;
+}

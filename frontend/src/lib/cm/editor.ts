@@ -9,8 +9,45 @@ import { indentGuides } from "./indentGuides";
 import { editorTheme, highlight } from "./theme";
 import { lineEndField, markField, overlayTheme } from "./overlays";
 import { stickyScopes } from "./sticky";
+import { proseWrap } from "./wrap";
+import { minimap } from "./minimap";
+import { peekField, peekTheme } from "./peek";
+import { keepTop } from "./keepTop";
+import { docTypeset, linkResolver, type LinkResolver } from "./docTypeset";
 
 export const language = new Compartment();
+/** Reading aids that can be switched without a new state. */
+export const wrapSlot = new Compartment();
+export const minimapSlot = new Compartment();
+export const docSlot = new Compartment();
+
+export interface Aids {
+  /** wrap long lines (prose files only; the caller decides) */
+  wrap: boolean;
+  minimap: boolean;
+  /** doc comments as prose (Rust and Python files only; the caller decides) */
+  doc: boolean;
+}
+
+export const noAids: Aids = { wrap: false, minimap: false, doc: false };
+
+export function aidExtensions(a: Aids, links: LinkResolver | null = null): Extension[] {
+  return [
+    wrapSlot.of(a.wrap ? proseWrap : []),
+    minimapSlot.of(a.minimap ? minimap : []),
+    docSlot.of(a.doc ? docTypeset : []),
+    linkResolver.of(links),
+  ];
+}
+
+/** Effects that switch the reading aids of a shown state. */
+export function setAids(a: Aids): StateEffect<unknown>[] {
+  return [
+    wrapSlot.reconfigure(a.wrap ? proseWrap : []),
+    minimapSlot.reconfigure(a.minimap ? minimap : []),
+    docSlot.reconfigure(a.doc ? docTypeset : []),
+  ];
+}
 
 function baseExtensions(): Extension[] {
   return [
@@ -46,16 +83,19 @@ function baseExtensions(): Extension[] {
     docComments,
     indentGuides,
     targetField,
+    peekField,
     lineEndField,
     markField,
     stickyScopes,
     editorTheme,
     overlayTheme,
+    peekTheme,
+    keepTop,
   ];
 }
 
-export function makeState(doc: string, lang: Extension | null): EditorState {
-  return EditorState.create({ doc, extensions: [baseExtensions(), language.of(lang ?? [])] });
+export function makeState(doc: string, lang: Extension | null, aids: Aids = noAids, links: LinkResolver | null = null): EditorState {
+  return EditorState.create({ doc, extensions: [baseExtensions(), language.of(lang ?? []), aidExtensions(aids, links)] });
 }
 
 export function makeView(parent: HTMLElement): EditorView {
@@ -75,11 +115,23 @@ export function scrollToLine(view: EditorView, n: number) {
   view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: "start", yMargin: 0 }) });
 }
 
-/** Replace the document, keeping the reading line. */
+/**
+ * Replace the document, keeping the reading line. Only the part that differs
+ * is replaced, so CodeMirror's scroll anchor keeps the line at the top where
+ * it is to the pixel, also when a block above it changes height. When the
+ * line at the top itself changed, it is put back at the top by number.
+ */
 export function replaceDoc(view: EditorView, doc: string) {
+  const old = view.state.doc.toString();
+  const max = Math.min(old.length, doc.length);
+  let a = 0;
+  while (a < max && old.charCodeAt(a) === doc.charCodeAt(a)) a++;
+  let b = 0;
+  while (b < max - a && old.charCodeAt(old.length - 1 - b) === doc.charCodeAt(doc.length - 1 - b)) b++;
   const keep = topLine(view);
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc } });
-  scrollToLine(view, keep);
+  const top = view.state.doc.line(keep);
+  view.dispatch({ changes: { from: a, to: old.length - b, insert: doc.slice(a, doc.length - b) } });
+  if (top.to >= a && top.from <= old.length - b) scrollToLine(view, keep);
 }
 
 /** 1-based line and UTF-16 column of a document offset. */
@@ -122,6 +174,20 @@ export function reveal(view: EditorView, from: number, to: number) {
     selection: EditorSelection.single(from, to),
     effects: [setTarget.of({ from, to }), EditorView.scrollIntoView(top.from, { y: "start", yMargin: 0 })],
   });
+  // Six lines of context above suit code; wrapped prose lines (or tall doc
+  // blocks) can be many rows each and push the target below the screen.
+  // Once laid out, if the target is not on screen, centre it instead.
+  view.requestMeasure({
+    read: (v) => {
+      const b = v.lineBlockAt(from);
+      const top = v.scrollDOM.scrollTop - v.documentPadding.top;
+      return b.top < top || b.bottom > top + v.scrollDOM.clientHeight;
+    },
+    write: (off, v) => {
+      // not inside the measure: a new transaction must wait until it is done
+      if (off) setTimeout(() => from <= v.state.doc.length && v.dispatch({ effects: EditorView.scrollIntoView(from, { y: "center" }) }));
+    },
+  });
 }
 
 export function clearTarget(view: EditorView) {
@@ -131,4 +197,36 @@ export function clearTarget(view: EditorView) {
 export function openFind(view: EditorView) {
   view.focus();
   openSearchPanel(view);
+}
+
+const peekLine = Decoration.line({ class: "cm-peek-target" });
+
+/** The small read-only code in a peek: the same face, numbers and colours, the target line marked. */
+export function makePeekState(doc: string, lang: Extension | null, target: number): EditorState {
+  const marks = StateField.define<DecorationSet>({
+    create: (s) => {
+      const n = Math.max(1, Math.min(target, s.doc.lines));
+      return Decoration.set([peekLine.range(s.doc.line(n).from)]);
+    },
+    update: (d, tr) => d.map(tr.changes),
+    provide: (f) => EditorView.decorations.from(f),
+  });
+  return EditorState.create({
+    doc,
+    extensions: [
+      EditorState.readOnly.of(true),
+      EditorView.editable.of(false),
+      EditorView.contentAttributes.of({ tabindex: "-1", "aria-label": "peek" }),
+      EditorState.tabSize.of(4),
+      lineNumbers(),
+      highlightSpecialChars(),
+      syntaxHighlighting(highlight),
+      docComments,
+      indentGuides,
+      marks,
+      editorTheme,
+      EditorView.theme({ ".cm-peek-target": { backgroundColor: "#3d3f55" }, ".cm-content": { padding: "0" } }),
+      language.of(lang ?? []),
+    ],
+  });
 }

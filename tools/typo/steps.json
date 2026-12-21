@@ -6,7 +6,7 @@
  },
  {
   "label": "open sample",
-  "eval": "__cr.setSidebar(false); await __cr.open('sample.rs'); return true"
+  "eval": "__cr.setSidebar(false); await __cr.setView({ docTypeset: true, minimap: true, wrap: true }); await __cr.open('sample.rs'); return true"
  },
  {
   "label": "font loaded",
@@ -15,6 +15,24 @@
  },
  {
   "sleep": 400
+ },
+ {
+  "label": "geometry with doc comments typeset and the minimap",
+  "eval": "return __cr.geometry()",
+  "save": "geometryDoc"
+ },
+ {
+  "label": "doc comments typeset, minimap (gated, code lines only)",
+  "eval": "const e = document.querySelector('.cm-editor'); e.style.setProperty('--indent-guide', 'transparent'); await new Promise(r => setTimeout(r, 200)); return { blocks: __cr.docBlocks(), minimap: !!document.querySelector('[data-testid=minimap]') }",
+  "save": "doc"
+ },
+ {
+  "label": "typeset snapshot",
+  "snapshot": "surface-doc.png"
+ },
+ {
+  "label": "typesetting off, guides back",
+  "eval": "document.querySelector('.cm-editor').style.removeProperty('--indent-guide'); await __cr.setView({ docTypeset: false }); await new Promise(r => setTimeout(r, 400)); return __cr.docBlocks().length === 0 || __cr.docBlocks().every((b) => b.raw)"
  },
  {
   "label": "state",

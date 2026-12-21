@@ -24,7 +24,12 @@
   import { scrollToLine } from "./lib/cm/editor";
   import { foldable, foldEffect, foldedRanges } from "@codemirror/language";
   import { declsIn, OverlayController, stillThere, symbolPath, type Shown } from "./lib/inlays";
-  import type { Inlays, ModProgress, RelAnswer, RelNode, RelSide, SearchOptions } from "./lib/bridge/types";
+  import type { Inlays, ModProgress, RelAnswer, RelNode, RelSide, SearchOptions, ViewSettings } from "./lib/bridge/types";
+  import { hasLineOver, isProseFile, WRAP_MAX } from "./lib/prose";
+  import type { LinkAnswer } from "./lib/doclinks";
+  import { PeekBox } from "./lib/peek";
+  import { blocksOf, docStats, toggleRaw } from "./lib/cm/docTypeset";
+  import { minimapStats } from "./lib/cm/minimap";
   import { dirOf, fileNode, folderLang, folderNode, isFolder, toRel } from "./lib/modgraph";
 
   const backend = pickBackend();
@@ -96,6 +101,8 @@
   // line-end hints, semantic marks, and the symbol path after the file path
   let inlays = $state<Inlays>({ useCounts: true, inferredTypes: true });
   let fileOutline = $state<SymbolAnswer | null>(null);
+  // reading aids: wrapping prose files, the minimap, doc comments as prose
+  let viewSet = $state<ViewSettings>({ wrap: true, minimap: true, docTypeset: true });
   let readLine = $state(1);
   let lastShown: Shown = { counts: new Map(), hints: [], marks: [] };
   const overlays = new OverlayController(backend, (s) => {
@@ -177,6 +184,73 @@
     }
   }
 
+  /** Where a code link in a doc comment goes: only a place inside the folder, and only once the server can answer. */
+  async function linkAsk(path: string, line: number, col: number): Promise<LinkAnswer> {
+    const lang = langOf(path);
+    if (!lang || trustInfo?.trusted !== true || !settledState(langs[lang])) return "later";
+    const a = await backend.definition(path, line, col).catch(() => null);
+    if (!a || a.state === "counting" || a.state === "unavailable") return "later";
+    return a.items.find((l) => l.path) ?? null;
+  }
+
+  // the peek (⌥Space definition, ⇧⌥Space uses): one at a time, under the caret's line
+  let peek: PeekBox | null = null;
+  let peekSeq = 0;
+
+  function closePeek(focusCode = true) {
+    if (!peek) return;
+    peekSeq++;
+    code?.closePeek();
+    peek.destroy();
+    peek = null;
+    if (focusCode) code?.focus();
+  }
+
+  async function openPeek(kind: "definition" | "references", at?: Spot) {
+    if (!file || file.kind !== "text") return;
+    const spot = at ?? code.caret();
+    if (!spot) return;
+    closePeek(false);
+    const path = file.path;
+    const box = new PeekBox({
+      kind, subject: wordAt(spot), lineHeight: code.editor()?.defaultLineHeight ?? 23,
+      read: (p) => backend.readFile(p).catch(() => null),
+      onopen: (loc) => {
+        closePeek(false);
+        jumpTo(loc);
+      },
+      onclose: () => closePeek(),
+    });
+    peek = box;
+    const my = ++peekSeq;
+    code.openPeek(spot.line, box);
+    tick().then(() => box.dom.focus({ preventScroll: true }));
+    if (!langOf(path)) return box.say("이 파일에는 언어 서버가 없어 엿볼 수 없습니다.");
+    if (trustInfo?.trusted === false) {
+      trustDismissed = false;
+      return box.say("이 폴더를 신뢰하면 엿볼 수 있습니다. 위의 띠에서 켤 수 있습니다.");
+    }
+    const ask = kind === "definition" ? backend.definition : backend.references;
+    const a = await ask(path, spot.line, spot.col).catch((e) => ({ state: "unavailable", reason: String(e), items: [] }) as unknown as Answer);
+    if (my !== peekSeq) return;
+    if (a.state === "unavailable") {
+      return box.say(a.server?.state === "untrusted" ? "이 폴더를 신뢰하면 엿볼 수 있습니다. 위의 띠에서 켤 수 있습니다." : a.reason ?? "답이 없습니다.");
+    }
+    if (a.state === "counting" && !a.items.length) return box.say("언어 서버가 세는 중입니다. 준비되면 다시 엿보세요.");
+    if (!a.items.length) return box.say(kind === "definition" ? `「${box.o.subject}」의 정의를 찾지 못했습니다.` : `「${box.o.subject}」의 사용처를 찾지 못했습니다.`);
+    box.setItems(a.items);
+  }
+
+  async function toggleView(k: keyof ViewSettings) {
+    viewSet = { ...viewSet, [k]: !viewSet[k] };
+    code?.setView(viewSet);
+    try {
+      viewSet = await backend.setView(viewSet);
+    } catch (e) {
+      say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`);
+    }
+  }
+
   function openSearch() {
     if (!repo) return;
     const v = code?.editor();
@@ -218,6 +292,7 @@
     } catch {
       trustInfo = null;
     }
+    code?.refreshLinks();
   }
 
   async function refreshLangs() {
@@ -229,6 +304,7 @@
 
   async function setTrust(on: boolean) {
     trustInfo = await backend.setTrust(on);
+    code?.refreshLinks();
     notice = "";
     await refreshLangs();
     if (on && file?.kind === "text") backend.watchFile(file.path, file.hash).catch(() => {}); // starts the server for this file
@@ -245,6 +321,7 @@
     langs = { ...langs, [st.lang]: st };
     const settled = st.state === "ready" || st.state === "unknown";
     if (st.lang === fileLang) {
+      code?.refreshLinks();
       // The core forgot its counts with this change; so does the screen. A
       // server that is not ready any more takes its counts off at once.
       overlays.forget(settled);
@@ -378,7 +455,9 @@
     }
     if (rel?.view && langsNow.has(rel.lang)) relRefresh();
     if (picker === "outline" && file && paths.has(file.path)) loadOutline();
+    peek?.changed(paths);
     if (fileLang && langsNow.has(fileLang)) {
+      code?.refreshLinks();
       overlays.forget(true);
       if (file && paths.has(file.path)) loadFileOutline();
       else refreshOverlays();
@@ -759,6 +838,8 @@
       { label: "정의로 가기", keys: "⌘B", action: () => goDefinition(at), disabled: !ok },
       { label: "구현으로 가기", keys: "⌥⌘B", action: () => showList("implementation", at), disabled: !ok },
       { label: "사용처 찾기", keys: "⌥F7", action: () => showList("references", at), disabled: !ok },
+      { label: "정의 엿보기", keys: "⌥Space", action: () => openPeek("definition", at), disabled: !ok },
+      { label: "사용처 엿보기", keys: "⇧⌥Space", action: () => openPeek("references", at), disabled: !ok },
       { label: "호출 관계 그림", keys: "⌃⌥H", action: () => openRelation("calls", at), disabled: !ok },
       { label: "타입 관계 그림", keys: "⌃H", action: () => openRelation("types", at), disabled: !ok },
       { label: "모듈 관계 그림", keys: "⌃⌥M", action: () => openModules(), disabled: !ok },
@@ -862,6 +943,7 @@
     const newFile = prev?.path !== f.path;
     file = f;
     if (newFile) {
+      closePeek(false);
       overlays.setFile(f.kind === "text" ? path : "");
       fileOutline = null;
       readLine = line;
@@ -907,6 +989,7 @@
     if (!file || path !== file.path) return;
     const f = await backend.readFile(path);
     if (!file || f.path !== file.path) return;
+    peek?.changed(new Set([path]));
     const wasText = file.kind === "text";
     file = f;
     reloadedAt = Date.now();
@@ -934,8 +1017,17 @@
       e.stopPropagation();
       return;
     }
+    if (peek && e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && !overlay) {
+      closePeek();
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // PyCharm macOS keymap. With ⌥ held, e.key is a symbol, so use e.code.
-    if (e.altKey && !e.metaKey && !e.shiftKey && e.key === "F7") {
+    if (e.altKey && !e.metaKey && e.code === "Space") {
+      // ⌥Space peeks at the definition, ⇧⌥Space at the uses; never from inside a peek
+      if (!overlay && !(document.activeElement as HTMLElement | null)?.closest(".cm-peek")) openPeek(e.shiftKey ? "references" : "definition");
+    } else if (e.altKey && !e.metaKey && !e.shiftKey && e.key === "F7") {
       if (!overlay) showList("references");
     } else if (e.altKey && e.metaKey && !e.shiftKey && e.code === "KeyB") {
       if (!overlay) showList("implementation");
@@ -1018,6 +1110,8 @@
       applyVars(root, profileVars(typo.profile, typo.font, font.faceLoaded));
       recent = await backend.recentRepos();
       inlays = await backend.inlays().catch(() => inlays);
+      viewSet = await backend.view().catch(() => viewSet);
+      code.setView(viewSet);
       if (info.initialRepo) await openRepo(info.initialRepo);
       else {
         const cur = await backend.currentRepo();
@@ -1054,7 +1148,16 @@
           const line = v.contentDOM.querySelector(".cm-line") as HTMLElement;
           const r = line.getBoundingClientRect();
           const pad = parseFloat(getComputedStyle(line).paddingLeft);
-          return { x0: r.left + pad, top: r.top, lineHeight: v.defaultLineHeight, charWidth: v.defaultCharacterWidth, lines: v.state.doc.lines };
+          // Each line's CSS y on the page; code: false for a line drawn as a typeset doc block
+          const bo = blocksOf(v.state);
+          const shut = bo ? bo.blocks.filter((b) => !bo.raw(b)).map((b) => ({ first: b.firstLine, last: b.lastLine })) : [];
+          const rows = [];
+          for (let n = 1; n <= v.state.doc.lines; n++) {
+            const inBlock = shut.some((b) => n >= b.first && n <= b.last);
+            rows.push({ code: !inBlock, top: inBlock ? null : v.lineBlockAt(v.state.doc.line(n).from).top + v.documentTop });
+          }
+          const first = rows.find((x) => x.code);
+          return { x0: r.left + pad, top: first?.top ?? r.top, lineHeight: v.defaultLineHeight, charWidth: v.defaultCharacterWidth, lines: v.state.doc.lines, rows };
         },
         scrollTo: (n: number) => {
           const v = code.editor();
@@ -1100,6 +1203,7 @@
           const texts = (sel: string) => [...(v?.dom.querySelectorAll(sel) ?? [])].map((e) => e.textContent ?? "");
           return {
             inlays: { ...inlays },
+            view: { ...viewSet },
             counts: [...lastShown.counts.entries()],
             hints: lastShown.hints.length,
             marks: lastShown.marks.length,
@@ -1117,6 +1221,41 @@
           };
         },
         search: () => (searchOpen ? searchRef?.probe() ?? null : null),
+        peek: () => (peek ? peek.probe() : null),
+        setView: async (v: Partial<ViewSettings>) => {
+          for (const k of Object.keys(v) as (keyof ViewSettings)[]) if (viewSet[k] !== v[k]) await toggleView(k);
+          return { ...viewSet };
+        },
+        links: () => code.linkStats(),
+        lineText: (n: number) => code.editor()?.state.doc.line(n).text ?? null,
+        minimap: () => ({ ...minimapStats, box: (() => { const b = document.querySelector<HTMLElement>(".cm-minimap-box"); return b ? { first: Number(b.dataset.first), last: Number(b.dataset.last), top: parseFloat(b.style.top), height: parseFloat(b.style.height) } : null; })(), scrollTop: code.editor()?.scrollDOM.scrollTop ?? 0 }),
+        docStats: () => ({ ...docStats }),
+        /** Doc comment blocks: first line, last line, and whether each is shown raw. */
+        docBlocks: () => {
+          const v = code.editor();
+          const b = v ? blocksOf(v.state) : null;
+          return b ? b.blocks.map((x) => ({ first: x.firstLine, last: x.lastLine, raw: b.raw(x) })) : [];
+        },
+        /** Open or close by hand the block whose first line is n (as its mark next to the number does). */
+        toggleDoc: (n: number) => {
+          const v = code.editor();
+          const b = v ? blocksOf(v.state)?.blocks.find((x) => x.firstLine === n) : null;
+          if (v && b) v.dispatch({ effects: toggleRaw.of(b.from) });
+          return !!b;
+        },
+        /** Select from the n-th occurrence of a to the end of the m-th occurrence of b. */
+        selectRange: (a: string, b: string) => {
+          const v = code.editor();
+          if (!v) return null;
+          const doc = v.state.doc.toString();
+          const from = doc.indexOf(a), to = doc.indexOf(b, from) + b.length;
+          if (from < 0 || to < from) return null;
+          v.dispatch({ selection: { anchor: from, head: to } });
+          return v.state.sliceDoc(from, to).length;
+        },
+        /** Ask the core directly (tests: what the language server answers at a place). */
+        ask: (kind: "definition" | "references", path: string, line: number, col: number) =>
+          (kind === "definition" ? backend.definition : backend.references)(path, line, col),
         relation: () => (rel ? {
           kind: rel.kind, pending: rel.pending?.note ?? null, stale: rel.stale, rootNote: rel.rootNote, maximised: relMax, height: relHeight,
           view: rel.view ? { root: rel.view.root.name, rootPath: rel.view.root.location.path ?? null, selected: rel.view.selected, expanded: rel.view.expanded.length, group: !!rel.view.group } : null,
@@ -1225,6 +1364,7 @@
       <div class="editor">
         <CodeView bind:this={code} onlanguage={(n) => (langName = n)}
           onviewport={onViewport} onuses={(at) => showList("references", at)}
+          {linkAsk} onlink={(to) => jumpTo(to)}
           onnavclick={(at) => goDefinition(at, true)}
           oncontext={(at, x, y) => (menu = { x, y, at })} />
       </div>
@@ -1321,6 +1461,25 @@
       {/if}
     {/if}
     <span class="grow"></span>
+    {#if file?.kind === "text"}
+      <span class="switches">
+        {#if isProseFile(file.path)}
+          {#if hasLineOver(file.content)}
+            <span class="switch off" data-testid="toggle-wrap" data-blocked="1"
+              title={`한 줄이 ${WRAP_MAX.toLocaleString()}자를 넘어 접지 않습니다 (줄 번호가 어긋나지 않도록)`}>줄 접기 없음</span>
+          {:else}
+            <button class={["icon", "switch", { off: !viewSet.wrap }]} aria-pressed={viewSet.wrap} data-testid="toggle-wrap"
+              title="긴 줄을 창 너비에서 접어 보이기 (글 파일)" onclick={() => toggleView("wrap")}>줄 접기</button>
+          {/if}
+        {/if}
+        {#if fileLang}
+          <button class={["icon", "switch", { off: !viewSet.docTypeset }]} aria-pressed={viewSet.docTypeset} data-testid="toggle-doc"
+            title="문서 주석을 산문으로 조판해 보이기 (끄면 원문)" onclick={() => toggleView("docTypeset")}>주석 조판</button>
+        {/if}
+        <button class={["icon", "switch", { off: !viewSet.minimap }]} aria-pressed={viewSet.minimap} data-testid="toggle-minimap"
+          title="코드 오른쪽의 미니맵 보이기/감추기" onclick={() => toggleView("minimap")}>미니맵</button>
+      </span>
+    {/if}
     {#if fileLang}
       <span class="switches">
         <button class={["icon", "switch", { off: !inlays.useCounts }]} aria-pressed={inlays.useCounts} data-testid="toggle-counts"

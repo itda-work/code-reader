@@ -4,7 +4,7 @@
 // height or advance width.
 import { HighlightStyle } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
-import { tags as t } from "@lezer/highlight";
+import { tags as t, type Tag } from "@lezer/highlight";
 
 export const colors = {
   bg: "#292a35",
@@ -24,7 +24,8 @@ export const colors = {
   activeFile: "#3a3c4e",
 };
 
-export const highlight = HighlightStyle.define([
+/** Tag → colour, shared by the code and the minimap. */
+export const highlightSpec: { tag: Tag | Tag[]; color: string }[] = [
   { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.definitionKeyword, t.operatorKeyword, t.modifier, t.bool, t.null], color: colors.keyword },
   { tag: [t.self], color: colors.self },
   { tag: [t.string, t.special(t.string), t.character], color: colors.string },
@@ -34,7 +35,9 @@ export const highlight = HighlightStyle.define([
   { tag: [t.docComment], color: colors.doc },
   { tag: [t.meta, t.annotation, t.attributeName], color: colors.attr },
   { tag: [t.invalid], color: "#ff5555" },
-]);
+];
+
+export const highlight = HighlightStyle.define(highlightSpec);
 
 export const editorTheme = EditorView.theme(
   {

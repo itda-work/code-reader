@@ -176,6 +176,15 @@ export interface Inlays {
   inferredTypes: boolean;
 }
 
+/** Which reading aids are on (app settings). */
+export interface ViewSettings {
+  /** wrap long lines of prose files at the window width */
+  wrap: boolean;
+  minimap: boolean;
+  /** doc comments drawn as prose */
+  docTypeset: boolean;
+}
+
 export interface SearchOptions {
   query: string;
   caseSensitive: boolean;
@@ -355,6 +364,8 @@ export interface Backend {
   semantic(path: string): Promise<MarkAnswer>;
   inlays(): Promise<Inlays>;
   setInlays(v: Inlays): Promise<Inlays>;
+  view(): Promise<ViewSettings>;
+  setView(v: ViewSettings): Promise<ViewSettings>;
   /** Start a text search; returns its id. Results come through onSearchResults/onSearchDone. */
   search(o: SearchOptions): Promise<number>;
   cancelSearch(): Promise<void>;

@@ -72,6 +72,8 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true): 
     semantic: async () => ({ state: "unavailable", server: noServer, marks: [] }),
     inlays: async () => ({ useCounts: true, inferredTypes: true }),
     setInlays: async (v) => v,
+    view: async () => ({ wrap: true, minimap: true, docTypeset: true }),
+    setView: async (v) => v,
     search: async () => 0,
     cancelSearch: async () => {},
     onSearchResults() { return () => {}; },

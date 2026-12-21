@@ -211,6 +211,14 @@ func main() {
 				json.Unmarshal(args[0], &in)
 			}
 			return c.SetInlays(in)
+		case "View":
+			return c.View(), nil
+		case "SetView":
+			var v settings.View
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &v)
+			}
+			return c.SetView(v)
 		case "Search":
 			var o search.Options
 			if len(args) > 0 {

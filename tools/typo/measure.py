@@ -25,6 +25,44 @@ NAMES = {"line_pitch": "줄 간격", "char_pitch": "칸 폭", "stem_width": "세
 
 
 def measure(png, geom, s, lines):
+    rows = geom.get("rows")
+    if rows and not all(r["code"] for r in rows):
+        return measure_typeset(png, geom, s, lines)
+    return measure_plain(png, geom, s, lines)
+
+
+def measure_typeset(png, geom, s, lines):
+    """Doc comments drawn as typeset blocks: measure the code lines only.
+
+    The code lines are cut out at the CSS y the page reported for each and
+    stacked at the line height, and the glyph metrics are measured on that.
+    The line pitch is measured on the original snapshot over the longest run
+    of consecutive code lines (stacking would make it whatever we chose)."""
+    from PIL import Image
+    rows = geom["rows"]
+    code = [i for i, r in enumerate(rows) if r["code"] and i < len(lines)]
+    lh = geom["lineHeight"] * s
+    im = Image.open(png).convert("RGB")
+    out = Image.new("RGB", (im.width, int(round(lh * (len(code) + 1)))), im.getpixel((im.width // 2, im.height - 2)))
+    for k, i in enumerate(code):
+        y = int(round(rows[i]["top"] * s))
+        out.paste(im.crop((0, y, im.width, y + int(round(lh)))), (0, int(round(k * lh))))
+    stacked = str(Path(png).with_name(Path(png).stem + "-code-lines.png"))
+    out.save(stacked)
+    m = measure_plain(stacked, {"x0": geom["x0"], "top": 0, "lineHeight": geom["lineHeight"]}, s, [lines[i] for i in code])
+    runs, a = [], code[0]
+    for p, q in zip(code, code[1:] + [None]):
+        if q != p + 1:
+            runs.append((a, p))
+            a = q
+    a, b = max(runs, key=lambda r: r[1] - r[0])
+    run = measure_plain(png, {"x0": geom["x0"], "top": rows[a]["top"], "lineHeight": geom["lineHeight"]}, s, lines[a:b + 1])
+    m["line_pitch"] = run["line_pitch"]
+    m["typeset"] = {"code_lines": len(code), "doc_lines": len(rows) - len(code), "pitch_run": [a + 1, b + 1], "stacked": stacked}
+    return m
+
+
+def measure_plain(png, geom, s, lines):
     x0 = int(round(geom["x0"] * s))
     ascii_rows, hangul_rows = [], []
     for i, line in enumerate(lines):

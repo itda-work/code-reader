@@ -50,10 +50,12 @@ e2e: frontend
 	zsh tools/e2e/overlays.sh overlays-$(STAMP)
 	zsh tools/e2e/relations.sh relations-$(STAMP)
 	zsh tools/e2e/modules.sh modules-$(STAMP)
+	zsh tools/e2e/reading.sh reading-$(STAMP)
 
 size: frontend
 	zsh tools/size/run.sh size-$(STAMP)
 	zsh tools/size/lsp.sh lsp-$(STAMP)
 	zsh tools/size/relations.sh relations-$(STAMP)
+	zsh tools/size/reading.sh reading-$(STAMP)
 	zsh tools/size/modules.sh modules-rust-$(STAMP) rust
 	zsh tools/size/modules.sh modules-python-$(STAMP) python

@@ -107,6 +107,8 @@ export function httpBackend(): Backend {
     },
     inlays: () => call("Inlays"),
     setInlays: (v) => call("SetInlays", v),
+    view: () => call("View"),
+    setView: (v) => call("SetView", v),
     search: (o) => call("Search", o),
     cancelSearch: () => call("CancelSearch"),
     onSearchResults: on(resultListeners),

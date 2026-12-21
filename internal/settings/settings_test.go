@@ -87,3 +87,28 @@ func TestInlaysDefaultAndKept(t *testing.T) {
 		t.Fatalf("saved: %+v", st.Inlays)
 	}
 }
+
+func TestViewDefaultAndKept(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	st, _ := s.Load()
+	if !st.View.Wrap || !st.View.Minimap || !st.View.DocTypeset {
+		t.Fatalf("all reading aids are on by default: %+v", st.View)
+	}
+	// a file from before this setting keeps the defaults; one naming a key keeps the others
+	os.WriteFile(filepath.Join(dir, FileName), []byte(`{"version":1,"inlays":{"useCounts":false}}`), 0o600)
+	if st, err := s.Load(); err != nil || !st.View.Wrap || !st.View.Minimap || !st.View.DocTypeset {
+		t.Fatalf("old file: %+v %v", st.View, err)
+	}
+	os.WriteFile(filepath.Join(dir, FileName), []byte(`{"version":1,"view":{"minimap":false}}`), 0o600)
+	if st, err := s.Load(); err != nil || !st.View.Wrap || st.View.Minimap || !st.View.DocTypeset {
+		t.Fatalf("one named: %+v %v", st.View, err)
+	}
+	if err := s.SetView(View{Wrap: false, Minimap: true, DocTypeset: false}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = NewStore(dir).Load()
+	if st.View.Wrap || !st.View.Minimap || st.View.DocTypeset {
+		t.Fatalf("saved: %+v", st.View)
+	}
+}

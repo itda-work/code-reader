@@ -1,0 +1,92 @@
+// Keep the line at the top of the screen where it is, to the pixel, when the
+// heights above it change: a doc comment block opens, closes or is redrawn
+// from new text, typesetting or wrapping is switched, a peek opens or closes.
+// CodeMirror keeps a scroll anchor itself but lets differences up to one
+// pixel pass, and a block's height is first a guess that is corrected once
+// it is measured; this plugin holds the anchor through those corrections.
+// It does nothing when the reader or a jump scrolled.
+import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+
+const scrollEffect = (EditorView.scrollIntoView(0) as unknown as { type: unknown }).type;
+const HOLD_MS = 700;
+
+class KeepTop {
+  private anchor: { pos: number; off: number } | null = null;
+  private holdUntil = 0;
+  private stop = () => {
+    this.holdUntil = 0;
+  };
+  private onScroll = () => {
+    if (performance.now() >= this.holdUntil) this.record();
+  };
+
+  constructor(readonly view: EditorView) {
+    const s = view.scrollDOM;
+    s.addEventListener("scroll", this.onScroll, { passive: true });
+    for (const t of ["wheel", "mousedown", "keydown", "touchstart"]) s.addEventListener(t, this.stop, { passive: true });
+    this.record();
+  }
+
+  update(u: ViewUpdate) {
+    if (this.anchor && u.docChanged) this.anchor = { ...this.anchor, pos: u.changes.mapPos(this.anchor.pos, -1) };
+    const scrolled = u.transactions.some((tr) => tr.scrollIntoView || tr.effects.some((e) => (e as unknown as { type: unknown }).type === scrollEffect));
+    if (scrolled) {
+      this.holdUntil = 0;
+      this.record();
+      return;
+    }
+    const layout = u.docChanged || u.transactions.some((tr) => tr.reconfigured || tr.effects.length > 0);
+    if (layout && u.heightChanged) this.holdUntil = performance.now() + HOLD_MS;
+    if (performance.now() < this.holdUntil && (u.heightChanged || u.geometryChanged || layout)) this.correct();
+    else if (u.heightChanged || u.geometryChanged) this.record();
+  }
+
+  /** The document height at the top of the scroller. */
+  private docY(v: EditorView) {
+    return v.scrollDOM.scrollTop - v.documentPadding.top;
+  }
+
+  private frame = 0;
+  private want: "record" | "correct" = "record";
+
+  /**
+   * Work in an animation frame registered after the update, so it runs after
+   * CodeMirror's own measure (and its own anchor step) in the same frame, when
+   * the layout may be read and the height map is current.
+   */
+  private later(what: "record" | "correct") {
+    if (what === "correct" || !this.frame) this.want = what;
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      const v = this.view;
+      if (this.want === "correct" && this.anchor && this.anchor.pos <= v.state.doc.length) {
+        const a = this.anchor;
+        const d = v.lineBlockAt(a.pos).top - a.off - this.docY(v);
+        if (Math.abs(d) > 0.01) v.scrollDOM.scrollTop += d;
+        return;
+      }
+      const y = this.docY(v);
+      const b = v.lineBlockAtHeight(Math.max(0, y));
+      this.anchor = { pos: b.from, off: b.top - y };
+    });
+  }
+
+  record() {
+    this.later("record");
+  }
+
+  private correct() {
+    if (!this.anchor) return this.record();
+    this.later("correct");
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.frame);
+    const s = this.view.scrollDOM;
+    s.removeEventListener("scroll", this.onScroll);
+    for (const t of ["wheel", "mousedown", "keydown", "touchstart"]) s.removeEventListener(t, this.stop);
+  }
+}
+
+export const keepTop = ViewPlugin.fromClass(KeepTop);

@@ -103,7 +103,7 @@ class Sticky {
     // place over the scroller (below any top panel), leaving the scrollbar free
     const s = v.scrollDOM;
     this.dom.style.top = `${s.offsetTop}px`;
-    this.dom.style.right = `${s.offsetWidth - s.clientWidth}px`;
+    this.dom.style.right = `${v.dom.clientWidth - (s.offsetLeft + s.clientWidth)}px`;
     const gutters = v.dom.querySelector<HTMLElement>(".cm-gutters");
     const gw = gutters?.offsetWidth ?? 0;
     const firstLine = v.contentDOM.querySelector<HTMLElement>(".cm-line");

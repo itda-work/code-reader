@@ -126,6 +126,12 @@ func (a *App) Inlays() settings.Inlays { return a.core.Inlays() }
 // SetInlays remembers which inlays are drawn.
 func (a *App) SetInlays(in settings.Inlays) (settings.Inlays, error) { return a.core.SetInlays(in) }
 
+// View returns which reading aids are on.
+func (a *App) View() settings.View { return a.core.View() }
+
+// SetView remembers which reading aids are on.
+func (a *App) SetView(v settings.View) (settings.View, error) { return a.core.SetView(v) }
+
 // Search starts a text search; results come as search:results and search:done events.
 func (a *App) Search(o search.Options) (int, error) { return a.core.Search(o) }
 

@@ -76,6 +76,8 @@ export function wailsBackend(): Backend {
     },
     inlays: () => app.Inlays(),
     setInlays: (v) => app.SetInlays(v),
+    view: () => app.View(),
+    setView: (v) => app.SetView(v),
     search: (o) => app.Search(o),
     cancelSearch: () => app.CancelSearch(),
     onSearchResults: (cb) => w.runtime!.EventsOn("search:results", (d: any) => cb({ ...d, matches: d.matches ?? [] })),

@@ -2,6 +2,8 @@
 # Typography regression: draw spikes/0a-typography/sample.rs on the real code
 # surface (built screen + real Go core via tools/harness) in an off-screen
 # WKWebView at 1x and 2x, measure with the step 0 a method and compare.
+# Measured twice, both gated: doc comments as written, and doc comments
+# typeset (only the code lines, cut out and stacked); the minimap is on.
 # Output goes to a new folder .scratch/typo/<run>/ (never deleted).
 #   zsh tools/typo/run.sh [run-name]
 set -eu
@@ -29,15 +31,20 @@ done
 
 specs=()
 refs=()
+docs=()
 for s in 1 2; do
   mkdir -p $OUT/${s}x
   $OUT/drive "${URL}?harness=1" $ROOT/tools/typo/steps.json -scale $s -size 1180x1980 -out $OUT/${s}x > $OUT/${s}x/drive.json
-  $PY -c "import json,sys; d=json.load(open(sys.argv[1])); json.dump(d['saved']['geometry'], open(sys.argv[2],'w'))" \
-    $OUT/${s}x/drive.json $OUT/${s}x/geometry.json
+  $PY -c "import json,sys; d=json.load(open(sys.argv[1])); json.dump(d['saved']['geometry'], open(sys.argv[2],'w')); json.dump(d['saved']['geometryDoc'], open(sys.argv[3],'w'))" \
+    $OUT/${s}x/drive.json $OUT/${s}x/geometry.json $OUT/${s}x/geometry-doc.json
   specs+=("$OUT/${s}x/surface.png:$OUT/${s}x/geometry.json:$s")
+  docs+=("$OUT/${s}x/surface-doc.png:$OUT/${s}x/geometry-doc.json:$s")
   refs+=("$OUT/${s}x/surface-guides.png:$OUT/${s}x/geometry.json:$s")
 done
 echo "== with indent guides (reference, not gated)"
 $PY $ROOT/tools/typo/measure.py --report-only $OUT/result-guides.json $ROOT/spikes/0a-typography/sample.rs $refs
-echo "== glyphs only (gated)"
-$PY $ROOT/tools/typo/measure.py $OUT/result.json $ROOT/spikes/0a-typography/sample.rs $specs
+echo "== glyphs only, doc comments as written, minimap on (gated)"
+$PY $ROOT/tools/typo/measure.py $OUT/result.json $ROOT/spikes/0a-typography/sample.rs $specs && plain=0 || plain=$?
+echo "== glyphs only, doc comments typeset (code lines only), minimap on (gated)"
+$PY $ROOT/tools/typo/measure.py $OUT/result-doc.json $ROOT/spikes/0a-typography/sample.rs $docs && doc=0 || doc=$?
+[[ $plain == 0 && $doc == 0 ]]

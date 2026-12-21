@@ -2,11 +2,16 @@
   // Holds the one CodeMirror view. The editor stays mounted; the parent shows
   // panels over it for states without text.
   import { onDestroy, onMount } from "svelte";
-  import type { EditorView } from "@codemirror/view";
-  import type { FileData } from "../lib/bridge/types";
+  import { EditorView } from "@codemirror/view";
+  import type { FileData, ViewSettings } from "../lib/bridge/types";
+  import { hasLineOver, isProseFile } from "../lib/prose";
+  import { DocLinks, type LinkAsk } from "../lib/doclinks";
+  import { setPeek, type PeekHost } from "../lib/cm/peek";
+  import type { Location } from "../lib/bridge/types";
   import { eagerLanguage, languageFor } from "../lib/cm/langs";
   import {
-    clearTarget, language, lineCol, makeState, makeView, offsetOf, openFind, replaceDoc, reveal, scrollToLine, topLine,
+    clearTarget, language, lineCol, makeState, makeView, offsetOf, openFind, replaceDoc, reveal, scrollToLine, setAids, topLine,
+    type Aids,
   } from "../lib/cm/editor";
   import type { Spot } from "../lib/nav";
   import type { Shown } from "../lib/inlays";
@@ -22,8 +27,16 @@
     onviewport?: (first: number, last: number) => void;
     /** A use count at the end of a line was clicked: the declaration's name is at `at`. */
     onuses?: (at: Spot) => void;
+    /** A code link in a typeset doc comment was clicked (its place is inside the folder). */
+    onlink?: (to: Location) => void;
+    /** Asks where a code link in a doc comment goes. */
+    linkAsk?: LinkAsk;
   }
-  let { onlanguage, onnavclick, oncontext, onviewport, onuses }: Props = $props();
+  let { onlanguage, onnavclick, oncontext, onviewport, onuses, onlink, linkAsk }: Props = $props();
+  const links = new DocLinks();
+  $effect(() => {
+    links.ask = linkAsk ?? null;
+  });
 
   let viewTimer: ReturnType<typeof setTimeout> | undefined;
   /** Tell the parent what is on screen, once scrolling pauses. */
@@ -36,6 +49,12 @@
   }
 
   let host: HTMLDivElement;
+  /** Which reading aids are on (app settings). */
+  let aidsOn: ViewSettings = { wrap: true, minimap: true, docTypeset: true };
+  const docLang = (path: string) => /\.(rs|py|pyi|pyw)$/i.test(path);
+  const aidsFor = (path: string, text: string): Aids => ({
+    wrap: aidsOn.wrap && isProseFile(path) && !hasLineOver(text), minimap: aidsOn.minimap, doc: aidsOn.docTypeset && docLang(path),
+  });
   let view: EditorView | null = null;
   let shownPath = "";
   let seq = 0;
@@ -48,10 +67,20 @@
 
   onMount(() => {
     view = makeView(host);
+    links.view = view;
     const dom = view.contentDOM;
     view.scrollDOM.addEventListener("scroll", () => viewportLater(), { passive: true });
     new ResizeObserver(() => viewportLater()).observe(view.scrollDOM);
     dom.addEventListener("mousedown", (e) => {
+      if ((e.target as HTMLElement).closest(".cm-peek")) return; // the peek handles its own clicks
+      if (e.button === 0) {
+        const to = DocLinks.target(e.target as HTMLElement);
+        if (to) {
+          e.preventDefault();
+          onlink?.(to);
+          return;
+        }
+      }
       const uses = (e.target as HTMLElement).closest<HTMLElement>(".cm-inlay-uses");
       if (uses && e.button === 0) {
         e.preventDefault();
@@ -66,6 +95,7 @@
     });
     dom.addEventListener("blur", () => setTimeout(dropStaleSelection, 0));
     dom.addEventListener("contextmenu", (e) => {
+      if ((e.target as HTMLElement).closest(".cm-doc-block, .cm-peek")) return; // prose and the peek: the page's own menu (copy)
       const at = spotAt(e.clientX, e.clientY);
       if (!at || !view) return;
       e.preventDefault();
@@ -110,7 +140,8 @@
     const my = ++seq;
     shownPath = file.path;
     const eager = eagerLanguage(file.path);
-    view.setState(makeState(file.content, eager?.support ?? null));
+    links.reset(file.path, false); // the new state draws its blocks anew
+    view.setState(makeState(file.content, eager?.support ?? null, aidsFor(file.path, file.content), links));
     scrollToLine(view, line);
     onlanguage?.(eager?.name ?? "");
     if (!eager) {
@@ -134,7 +165,52 @@
   export function reload(file: FileData) {
     if (!view || file.path !== shownPath) return show(file);
     replaceDoc(view, file.content);
+    links.reset();
     viewportLater(0);
+  }
+
+  /** Switch reading aids; the line at the top stays where it is. */
+  export function setView(v: ViewSettings) {
+    aidsOn = { ...v };
+    if (!view || !shownPath) return;
+    view.dispatch({ effects: setAids(aidsFor(shownPath, view.state.doc.toString())) });
+    viewportLater(0);
+  }
+
+  let peekHost: PeekHost | null = null;
+
+  /** Open a peek under 1-based line (one at a time); the line and what is above it stay. */
+  export function openPeek(line: number, host: PeekHost) {
+    if (!view) return;
+    const s = view.scrollDOM;
+    const gutter = view.dom.querySelector<HTMLElement>(".cm-gutters")?.offsetWidth ?? 0;
+    host.dom.style.maxWidth = `${Math.max(240, s.clientWidth - gutter - 28)}px`;
+    peekHost = host;
+    // The peek opens under the caret line, and that line and those above stay
+    // where they are. If the caret line is not on screen (scrolled past
+    // since the caret was put there), bring it to the top first, so the
+    // peek opens where the reader sees it instead of pushing the screen.
+    const b = view.lineBlockAt(view.state.doc.line(line).from);
+    const top = s.scrollTop - view.documentPadding.top;
+    const shown = b.top >= top - 1 && b.bottom <= top + s.clientHeight + 1;
+    view.dispatch({
+      effects: shown ? setPeek.of({ line, host }) : [setPeek.of({ line, host }), EditorView.scrollIntoView(b.from, { y: "start" })],
+    });
+  }
+
+  export function closePeek() {
+    if (!view || !peekHost) return;
+    peekHost = null;
+    view.dispatch({ effects: setPeek.of(null) });
+  }
+
+  /** Ask again where the code links in doc comments go (trust or the server's state changed). */
+  export function refreshLinks() {
+    links.reset();
+  }
+
+  export function linkStats() {
+    return { asked: links.asked };
   }
 
   /** First and last line on screen (1-based). */
@@ -169,6 +245,8 @@
     if (!view) return;
     seq++;
     shownPath = "";
+    peekHost = null;
+    links.reset("", false);
     view.setState(makeState("", null));
   }
 
