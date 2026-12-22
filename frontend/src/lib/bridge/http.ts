@@ -1,5 +1,5 @@
 // Test transport: the real Go core behind tools/harness, over HTTP + SSE.
-import type { Backend, LangChanged, LangStatus, ModProgress, SearchDone, SearchResults } from "./types";
+import type { Backend, ChatEvent, CheckedPlace, LangChanged, LangStatus, ModProgress, SearchDone, SearchResults } from "./types";
 
 // Calls per method, for the size and end-to-end tests (window.__calls).
 const calls: Record<string, number> = {};
@@ -31,6 +31,7 @@ export function httpBackend(): Backend {
   const doneListeners = new Set<(d: SearchDone) => void>();
   const modListeners = new Set<(p: ModProgress) => void>();
   const gitListeners = new Set<() => void>();
+  const chatListeners = new Set<(e: ChatEvent) => void>();
   let source: EventSource | null = null;
   const ensure = () => {
     if (source) return;
@@ -44,6 +45,7 @@ export function httpBackend(): Backend {
       if (msg.name === "git:changed") gitListeners.forEach((cb) => cb());
       if (msg.name === "search:results") resultListeners.forEach((cb) => cb({ ...msg.data, matches: msg.data.matches ?? [] }));
       if (msg.name === "search:done") doneListeners.forEach((cb) => cb(msg.data));
+      if (msg.name === "chat") chatListeners.forEach((cb) => cb(msg.data));
     };
   };
   const on = <T>(set: Set<(v: T) => void>) => (cb: (v: T) => void) => {
@@ -120,5 +122,15 @@ export function httpBackend(): Backend {
     cancelSearch: () => call("CancelSearch"),
     onSearchResults: on(resultListeners),
     onSearchDone: on(doneListeners),
+    chatState: () => call("ChatState"),
+    chatAsk: (q) => call("ChatAsk", q),
+    chatAttach: (q) => call("ChatAttach", q),
+    chatStop: () => call("ChatStop"),
+    chatNew: () => call("ChatNew"),
+    chatResume: () => call("ChatResume"),
+    onChat: on(chatListeners),
+    checkPlaces: async (p) => (await call<CheckedPlace[]>("CheckPlaces", p)) ?? [],
+    chatPanel: () => call("ChatPanel"),
+    setChatPanel: (p) => call("SetChatPanel", p),
   };
 }

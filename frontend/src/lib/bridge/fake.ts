@@ -80,6 +80,20 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true): 
     cancelSearch: async () => {},
     onSearchResults() { return () => {}; },
     onSearchDone() { return () => {}; },
+    chatState: async () => ({ turn: 0, going: false, resumed: false, earlier: null }),
+    chatAsk: async () => { throw new Error("no Claude Code here"); },
+    chatAttach: async (q) => ({ path: q.path, secret: false, visible: q.visible, selected: q.selection, bytes: 0, cut: false }),
+    chatStop: async () => {},
+    chatNew: async () => ({ turn: 0, going: false, resumed: false, earlier: null }),
+    chatResume: async () => { throw new Error("no conversation"); },
+    onChat() { return () => {}; },
+    checkPlaces: async (ps) => ps.map((p) => {
+      const n = map.get(p.path)?.split("\n").length ?? 0;
+      const reason = !n ? "file" as const : p.from < 1 || p.to > n || p.from > p.to ? "lines" as const : "" as const;
+      return { ...p, ok: !reason, rel: reason ? "" : p.path, reason };
+    }),
+    chatPanel: async () => ({ open: false, width: 400, noticed: false }),
+    setChatPanel: async (p) => p,
     change(p, content) {
       if (content === null) map.delete(p); else map.set(p, content);
       listeners.forEach((cb) => cb(p));

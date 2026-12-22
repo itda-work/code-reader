@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/itda-work/code-reader/internal/author"
+	"github.com/itda-work/code-reader/internal/chat"
 	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/repo"
@@ -90,6 +91,7 @@ type Core struct {
 	repo   *repo.Repo
 	lsp    *lsp.Manager
 	who    *author.Reader
+	chat   *chat.Chat
 	typo   TypographyInfo
 	chosen []string // real paths of the folders the user named in this run
 
@@ -174,10 +176,14 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 		Interval: c.opts.TreeInterval,
 	})
 	who := author.New(author.Options{Repo: r, Trust: c.trust, OnChange: c.emitGitChanged})
+	talk := c.newChat(r)
 	c.mu.Lock()
-	old, oldLSP, oldWho := c.repo, c.lsp, c.who
-	c.repo, c.lsp, c.who = r, m, who
+	old, oldLSP, oldWho, oldChat := c.repo, c.lsp, c.who, c.chat
+	c.repo, c.lsp, c.who, c.chat = r, m, who, talk
 	c.mu.Unlock()
+	if oldChat != nil {
+		oldChat.Close()
+	}
 	if oldWho != nil {
 		oldWho.Close()
 	}
@@ -256,10 +262,14 @@ func (c *Core) WatchFile(rel, hash string) error {
 	return nil
 }
 
-// Close stops watching, stops the language servers and closes the repository.
+// Close stops watching, ends the conversation, stops the language servers and
+// closes the repository.
 func (c *Core) Close() {
 	c.watcher.Stop()
 	c.CancelSearch()
+	if ch, err := c.conversation(); err == nil {
+		ch.Close()
+	}
 	if w := c.authors(); w != nil {
 		w.Close()
 	}

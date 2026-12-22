@@ -1,6 +1,6 @@
 // Language by file name. Rust and Python are bundled; every other language in
 // @codemirror/language-data is loaded on first use as its own chunk.
-import { LanguageDescription, LanguageSupport } from "@codemirror/language";
+import { type Language, LanguageDescription, LanguageSupport } from "@codemirror/language";
 import { rust } from "@codemirror/lang-rust";
 import { python } from "@codemirror/lang-python";
 
@@ -24,6 +24,14 @@ let data: Promise<LanguageDescription[]> | null = null;
 function languages(): Promise<LanguageDescription[]> {
   data ??= import("@codemirror/language-data").then((m) => m.languages);
   return data;
+}
+
+/** Find a language by the name a code fence gives it ("rust", "py", "sh"). */
+export async function languageNamed(name: string): Promise<Language | null> {
+  if (/^(rust|rs)$/i.test(name)) return rust().language;
+  if (/^(python|py)$/i.test(name)) return python().language;
+  const desc = LanguageDescription.matchLanguageName(await languages(), name, false);
+  return desc ? (await desc.load()).language : null;
 }
 
 /** Find the language for a file name; loads its parser when needed. */

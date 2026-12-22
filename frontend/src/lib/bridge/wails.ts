@@ -87,5 +87,15 @@ export function wailsBackend(): Backend {
     cancelSearch: () => app.CancelSearch(),
     onSearchResults: (cb) => w.runtime!.EventsOn("search:results", (d: any) => cb({ ...d, matches: d.matches ?? [] })),
     onSearchDone: (cb) => w.runtime!.EventsOn("search:done", cb),
+    chatState: () => app.ChatState(),
+    chatAsk: (q) => app.ChatAsk(q),
+    chatAttach: (q) => app.ChatAttach(q),
+    chatStop: () => app.ChatStop(),
+    chatNew: () => app.ChatNew(),
+    chatResume: () => app.ChatResume(),
+    onChat: (cb) => w.runtime!.EventsOn("chat", cb),
+    checkPlaces: async (p) => (await app.CheckPlaces(p)) ?? [],
+    chatPanel: () => app.ChatPanel(),
+    setChatPanel: (p) => app.SetChatPanel(p),
   };
 }

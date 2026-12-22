@@ -524,6 +524,22 @@ func TestFinderExcludeThroughLink(t *testing.T) {
 	if p, ok := f.Look(filepath.Join(link, "bin", "ty")); ok {
 		t.Errorf("absolute path through the link picked: %q", p)
 	}
+	// a folder link in the opened folder that leads out of it
+	if err := os.Symlink(other, filepath.Join(repo, "tools")); err != nil {
+		t.Fatal(err)
+	}
+	via := filepath.Join(repo, "tools")
+	if !isExec(filepath.Join(via, "ty")) || f.inside(via) || f.inside(filepath.Join(via, "ty")) {
+		t.Fatal("control: the link does not lead to a program outside")
+	}
+	for _, d := range []string{via, filepath.Join(link, "tools")} {
+		if p, ok := f.Look(filepath.Join(d, "ty")); ok {
+			t.Errorf("absolute path through a link of the folder picked: %q", p)
+		}
+		if p, ok := (Finder{PathEnv: d, Exclude: link, Only: true}).Look("ty"); ok {
+			t.Errorf("PATH through a link of the folder picked: %q", p)
+		}
+	}
 	// positive control: the old comparison
 	old := func(p string) bool { return under(resolve(p), filepath.Clean(f.Exclude)) }
 	if old(filepath.Join(repoBin, "ty")) {

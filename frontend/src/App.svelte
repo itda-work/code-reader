@@ -18,13 +18,15 @@
   import TitleBar from "./components/TitleBar.svelte";
   import SearchPanel from "./components/SearchPanel.svelte";
   import RelationPanel from "./components/RelationPanel.svelte";
+  import ChatPanel, { type Context as ChatContext } from "./components/ChatPanel.svelte";
+  import { Conversation } from "./lib/chat.svelte";
   import {
     answerKey, centre, needed, ROOT, select as selectNode, showMore, toggle as toggleNode, type GraphView, type RelKind, type VNode,
   } from "./lib/graph";
   import { scrollToLine } from "./lib/cm/editor";
   import { foldable, foldEffect, foldedRanges } from "@codemirror/language";
   import { AuthorController, declRanges, declsIn, OverlayController, stillThere, symbolPath, type Shown } from "./lib/inlays";
-  import type { Inlays, ModProgress, RelAnswer, RelNode, RelSide, SearchOptions, ViewSettings } from "./lib/bridge/types";
+  import type { ChatPanelState, Inlays, ModProgress, RelAnswer, RelNode, RelSide, SearchOptions, ViewSettings } from "./lib/bridge/types";
   import { hasLineOver, isProseFile, WRAP_MAX } from "./lib/prose";
   import type { LinkAnswer } from "./lib/doclinks";
   import { PeekBox } from "./lib/peek";
@@ -161,6 +163,40 @@
   let searchInit = $state<SearchOptions>({ query: "", caseSensitive: false, word: false, regexp: false });
   let searchRef = $state<SearchPanel>();
 
+  // the conversation (⌃⌥C)
+  const chat = new Conversation(backend, (p) => {
+    // a place an answer names, checked just now: its lines get the jump's mark
+    jumpTo({ path: p.rel, start: { line: p.from, col: 0 }, end: { line: p.to, col: Number.MAX_SAFE_INTEGER } });
+  });
+  let chatSet = $state<ChatPanelState>({ open: false, width: 400, noticed: false });
+  let chatRef = $state<ChatPanel>();
+  let shownLines = $state<{ first: number; last: number } | null>(null);
+  let selected = $state<ChatContext["selection"]>(null);
+  const chatOpen = $derived(chatSet.open && !!repo);
+  const chatContext = $derived<ChatContext>({
+    path: file?.path ?? "", hash: file?.hash ?? "",
+    visible: file?.kind === "text" && shownLines ? { from: shownLines.first, to: shownLines.last } : null,
+    selection: file?.kind === "text" ? selected : null,
+  });
+
+  function keepChat(to: Partial<ChatPanelState>, save = true) {
+    chatSet = { ...chatSet, ...to };
+    if (save) backend.setChatPanel({ ...chatSet }).catch((e) => say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`));
+  }
+
+  function toggleChat(open = !chatSet.open) {
+    if (!repo) return;
+    if (open !== chatSet.open) keepChat({ open });
+    if (open) tick().then(() => chatRef?.focus());
+    else code.focus();
+  }
+
+  /** ⌥⏎ and the menu: ask about the selection, from the menu about the clicked line when nothing is selected. */
+  function askAbout(at?: Spot) {
+    if (at) code.selectLineAt(at);
+    toggleChat(true);
+  }
+
   const fileLang = $derived<Lang>(file?.kind === "text" ? langOf(file.path) : "");
   const curLang = $derived(fileLang ? langs[fileLang] : undefined);
   const crumbs = $derived(fileOutline?.state === "final" ? symbolPath(fileOutline.symbols, readLine) : []);
@@ -170,6 +206,7 @@
   /** Lines first..last are on screen: ask what is missing for them. */
   function onViewport(first: number, last: number) {
     readLine = code.readingLine();
+    shownLines = { first, last };
     if (!fileLang || !file || trustInfo?.trusted === false || !settledState(curLang)) return;
     const syms = fileOutline?.state === "final" ? fileOutline.symbols : null;
     overlays.visible(first, last, syms ? declsIn(syms, first, last) : [], {
@@ -893,6 +930,7 @@
       { label: "모듈 관계 그림", keys: "⌃⌥M", action: () => openModules(), disabled: !ok },
       { label: "개요", keys: "⌘F12", action: openOutline, disabled: !ok },
       { label: "심볼 찾기", keys: "⌥⌘O", action: openSymbols },
+      { label: "이 코드에 대해 묻기", keys: "⌥⏎", action: () => askAbout(at) },
     ];
   }
 
@@ -933,6 +971,9 @@
       fileOutline = null;
       trustDismissed = false;
       langs = {};
+      shownLines = null;
+      selected = null;
+      chat.reset();
       setTitle();
       refreshTrust();
       refreshLangs();
@@ -1060,8 +1101,18 @@
       e.stopPropagation();
       return;
     }
-    if (e.ctrlKey) return;
     const overlay = quick || picker !== null || menu !== null;
+    const inChat = !!(document.activeElement as HTMLElement | null)?.closest(".chat");
+    if (repo && !overlay && e.altKey && !e.metaKey && !e.shiftKey && ((e.ctrlKey && e.code === "KeyC") || (!e.ctrlKey && e.key === "Enter" && !inChat))) {
+      // ⌃⌥C opens and closes the conversation, ⌥⏎ opens it with the selection
+      if (e.ctrlKey) toggleChat();
+      else askAbout();
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (e.ctrlKey) return;
+    if (inChat && e.altKey && !e.metaKey) return; // letters typed with ⌥
     // Esc closes the peek first, wherever the focus is; the next Esc the relation picture
     if (peek && e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && !overlay) {
       closePeek();
@@ -1133,6 +1184,7 @@
     const offChanged = backend.onLangChanged(onLangChanged);
     const offGit = backend.onGitChanged(askAuthors);
     const offModules = backend.onModules(onModules);
+    const offChat = backend.onChat((e) => chat.take(e));
     const onFocus = () => {
       if (repo) refreshList();
     };
@@ -1165,6 +1217,7 @@
       inlays = await backend.inlays().catch(() => inlays);
       viewSet = await backend.view().catch(() => viewSet);
       code.setView(viewSet);
+      chatSet = await backend.chatPanel().catch(() => chatSet);
       if (info.initialRepo) await openRepo(info.initialRepo);
       else {
         const cur = await backend.currentRepo();
@@ -1318,6 +1371,13 @@
           for (const k of Object.keys(v) as (keyof ViewSettings)[]) if (viewSet[k] !== v[k]) await toggleView(k);
           return { ...viewSet };
         },
+        chat: () => ({
+          open: chatOpen, set: { ...chatSet }, state: { ...chat.state }, draft: chat.draft, error: chat.error, busy: chat.busy,
+          turns: chat.turns.map((t) => ({
+            id: t.id, text: t.text, phase: t.phase, stopped: t.stopped, problem: t.problem?.code ?? null, attached: $state.snapshot(t.attached),
+            items: t.items.map((i) => (i.kind === "text" ? { text: i.view.text, drawn: i.view.dom.textContent } : { ...i.call })),
+          })),
+        }),
         links: () => code.linkStats(),
         lineText: (n: number) => code.editor()?.state.doc.line(n).text ?? null,
         minimap: () => ({ ...minimapStats, box: (() => { const b = document.querySelector<HTMLElement>(".cm-minimap-box"); return b ? { first: Number(b.dataset.first), last: Number(b.dataset.last), top: parseFloat(b.style.top), height: parseFloat(b.style.height) } : null; })(), scrollTop: code.editor()?.scrollDOM.scrollTop ?? 0 }),
@@ -1403,6 +1463,7 @@
       offLang();
       offChanged();
       offModules();
+      offChat();
       offGit();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVis);
@@ -1415,7 +1476,8 @@
 
 <svelte:window onkeydowncapture={onkey} />
 
-<div class={["app", { "no-sidebar": !sidebar || !repo, "with-titlebar": backend.titleBar }]} bind:this={root}>
+<div class={["app", { "no-sidebar": !sidebar || !repo, "with-titlebar": backend.titleBar, "with-chat": chatOpen }]} bind:this={root}
+  style:--chat-width={`${chatSet.width}px`}>
   {#if backend.titleBar}
     <div class="titlebar-row">
       <TitleBar repo={repo?.name ?? ""} path={file?.path ?? ""} {fullscreen} active={windowActive}
@@ -1459,6 +1521,7 @@
           onviewport={onViewport} onuses={(at) => showList("references", at)}
           {linkAsk} onlink={(to) => jumpTo(to)}
           onnavclick={(at) => goDefinition(at, true)}
+          onselect={(s) => (selected = s)}
           oncontext={(at, x, y) => (menu = { x, y, at })} />
       </div>
     </div>
@@ -1538,6 +1601,14 @@
       <section class="panel"><h2>보통 파일이 아닙니다</h2><p>{file.path}</p><p class="dim">폴더, 파이프, 장치 파일은 열지 않습니다.</p></section>
     {/if}
   </main>
+
+  {#if chatOpen}
+    <aside class="talk">
+      <ChatPanel bind:this={chatRef} {backend} {chat} context={chatContext} noticed={chatSet.noticed}
+        onnoticed={() => keepChat({ noticed: true })} onclose={() => toggleChat(false)}
+        onresize={(dx, done) => keepChat({ width: Math.round(Math.min(Math.max(280, chatSet.width + dx), Math.max(280, root.clientWidth * 0.6))) }, done)} />
+    </aside>
+  {/if}
 
   <footer class="status">
     <span class="nav">
@@ -1658,6 +1729,26 @@
   }
   .app.no-sidebar {
     grid-template-columns: 0 1fr;
+  }
+  /* The conversation is a third column only while it is open. */
+  .app.with-chat {
+    grid-template-columns: 260px minmax(0, 1fr) min(var(--chat-width), 60vw);
+  }
+  .app.with-chat.no-sidebar {
+    grid-template-columns: 0 minmax(0, 1fr) min(var(--chat-width), 60vw);
+  }
+  .with-chat .titlebar-row,
+  .with-chat .status {
+    grid-column: 1 / 4;
+  }
+  .talk {
+    grid-row: 1;
+    grid-column: 3;
+    min-width: 0;
+    min-height: 0;
+  }
+  .with-titlebar .talk {
+    grid-row: 2;
   }
   /* The real window: the app's title band on top, everything else below it. */
   .app.with-titlebar {

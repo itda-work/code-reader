@@ -5,15 +5,15 @@
 // Pictures show their alt text and address; external links show their text
 // and address and cannot be followed.
 import { parser as mdParser, GFM } from "@lezer/markdown";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { highlightCode } from "@lezer/highlight";
 import { rustLanguage } from "@codemirror/lang-rust";
 import { codePath, fenceIsRust, linkKind, pyInline, pyParagraphs, sourceAt, visibleRustLines, type DocBlock } from "../doctext";
 import { highlight } from "./theme";
 
-const md = mdParser.configure(GFM);
+export const md = mdParser.configure(GFM);
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
@@ -33,9 +33,15 @@ export function rustCode(code: string): HTMLElement {
   return pre;
 }
 
-class Md {
+/** Markdown as nodes. The conversation's answers are drawn by a subclass (lib/answer.ts). */
+export class Md {
   refs = new Map<string, string>();
   constructor(readonly src: string, readonly block: DocBlock) {}
+
+  /** Running text, already without marks. */
+  put(s: string, into: HTMLElement) {
+    into.append(document.createTextNode(s));
+  }
 
   text(n: SyntaxNode | { from: number; to: number }) {
     return this.src.slice(n.from, n.to);
@@ -44,7 +50,13 @@ class Md {
   render(): HTMLElement {
     const tree = md.parse(this.src);
     const root = el("div", "cm-doc-prose");
-    // link definitions first: [x]: dest
+    this.define(tree);
+    for (let c = tree.topNode.firstChild; c; c = c.nextSibling) this.blockNode(c, root);
+    return root;
+  }
+
+  /** Takes in the link definitions: [x]: dest */
+  define(tree: Tree) {
     tree.iterate({
       enter: (n) => {
         if (n.name !== "LinkReference") return;
@@ -53,11 +65,9 @@ class Md {
         return false;
       },
     });
-    for (let c = tree.topNode.firstChild; c; c = c.nextSibling) this.blockNode(c, root);
-    return root;
   }
 
-  blockNode(n: SyntaxNode, into: HTMLElement) {
+  blockNode(n: SyntaxNode, into: HTMLElement): void {
     switch (n.name) {
       case "Paragraph":
         return void into.append(this.inline(n, el("p")));
@@ -131,7 +141,7 @@ class Md {
       if (end > at) {
         let s = this.src.slice(at, end).replace(/\n[ \t]*(?:>[ \t]?)*/g, " ");
         if (/^(ATX|Setext)Heading/.test(n.name)) s = s.replace(/^#+[ \t]*|[ \t]+#+[ \t]*$/g, "").replace(/\n[=-]+\s*$/, "");
-        if (s) into.append(document.createTextNode(s));
+        if (s) this.put(s, into);
       }
       at = Math.max(at, end);
     };
@@ -147,7 +157,7 @@ class Md {
     return into;
   }
 
-  inlineNode(c: SyntaxNode, into: HTMLElement) {
+  inlineNode(c: SyntaxNode, into: HTMLElement): void {
     switch (c.name) {
       case "HeaderMark": case "QuoteMark": case "EmphasisMark": case "StrikethroughMark": case "CodeMark": case "LinkMark": case "TableDelimiter":
         return;

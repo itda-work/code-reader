@@ -7,6 +7,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/itda-work/code-reader/internal/author"
+	"github.com/itda-work/code-reader/internal/chat"
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/repo"
@@ -167,6 +168,37 @@ func (a *App) Search(o search.Options) (int, error) { return a.core.Search(o) }
 
 // CancelSearch stops the running text search.
 func (a *App) CancelSearch() { a.core.CancelSearch() }
+
+// ChatState returns what the conversation about the open folder is at.
+func (a *App) ChatState() (chat.State, error) { return a.core.ChatState() }
+
+// ChatAsk sends a question; the answer comes as chat events.
+func (a *App) ChatAsk(q chat.Question) (chat.Asked, error) { return a.core.ChatAsk(q) }
+
+// ChatAttach tells what would go along with a question, without sending it.
+func (a *App) ChatAttach(q chat.Question) (chat.Attached, error) { return a.core.ChatAttach(q) }
+
+// ChatStop ends the answer being given.
+func (a *App) ChatStop() { a.core.ChatStop() }
+
+// ChatNew ends the conversation; the next question starts a new one.
+func (a *App) ChatNew() (chat.State, error) { return a.core.ChatNew() }
+
+// ChatResume goes on with the folder's last conversation.
+func (a *App) ChatResume() (chat.State, error) { return a.core.ChatResume() }
+
+// CheckPlaces looks up places an answer names.
+func (a *App) CheckPlaces(places []chat.Place) ([]chat.Checked, error) {
+	return a.core.CheckPlaces(places)
+}
+
+// ChatPanel returns how the conversation panel was left.
+func (a *App) ChatPanel() settings.ChatPanel { return a.core.ChatPanel() }
+
+// SetChatPanel remembers how the conversation panel is left.
+func (a *App) SetChatPanel(p settings.ChatPanel) (settings.ChatPanel, error) {
+	return a.core.SetChatPanel(p)
+}
 
 // SetTitle sets the window title.
 func (a *App) SetTitle(title string) { runtime.WindowSetTitle(a.ctx, title) }

@@ -78,8 +78,32 @@ type View struct {
 	DocTypeset bool `json:"docTypeset"` // doc comments drawn as prose
 }
 
+// Chat says how the user's Claude Code is run. Only the app's settings file
+// says so: neither the screen nor an opened repository can.
+type Chat struct {
+	Command  string `json:"command,omitempty"` // absolute path; "": the one found in the usual places
+	Model    string `json:"model,omitempty"`   // "": Claude Code's own default
+	Language string `json:"language"`          // of the answers
+}
+
+// ChatPanel is how the conversation panel was left.
+type ChatPanel struct {
+	Open    bool `json:"open"`
+	Width   int  `json:"width"`   // CSS px
+	Noticed bool `json:"noticed"` // the user has seen where questions go
+}
+
+// The panel's width.
+const (
+	DefaultChatWidth = 400
+	MinChatWidth     = 280
+	MaxChatWidth     = 1200
+)
+
 // Settings is the whole file.
 type Settings struct {
+	Chat            Chat                      `json:"chat"`
+	ChatPanel       ChatPanel                 `json:"chatPanel"`
 	Version         int                       `json:"version"`
 	Typography      Typography                `json:"typography"`
 	RecentRepos     []string                  `json:"recentRepos"`
@@ -91,8 +115,24 @@ type Settings struct {
 // Default returns settings for a first run.
 func Default() Settings {
 	return Settings{Version: 1, Typography: DefaultTypography(), RecentRepos: []string{},
-		Inlays: Inlays{UseCounts: true, InferredTypes: true, LastAuthor: true},
-		View:   View{Wrap: true, Minimap: true, DocTypeset: true}}
+		Inlays:    Inlays{UseCounts: true, InferredTypes: true, LastAuthor: true},
+		View:      View{Wrap: true, Minimap: true, DocTypeset: true},
+		Chat:      Chat{Language: "한국어"},
+		ChatPanel: ChatPanel{Width: DefaultChatWidth}}
+}
+
+// SetChatPanel saves how the conversation panel is left. A settings file that
+// does not parse is left alone (the error is returned).
+func (s *Store) SetChatPanel(p ChatPanel) (ChatPanel, error) {
+	p.Width = min(max(p.Width, MinChatWidth), MaxChatWidth)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.loadLocked()
+	if err != nil {
+		return p, err
+	}
+	st.ChatPanel = p
+	return p, s.saveLocked(st)
 }
 
 // SetView saves which reading aids are on. A settings file that does not
@@ -188,6 +228,10 @@ func fillDefaults(st *Settings) {
 	if t.HangulFallback == "" {
 		t.HangulFallback = d.HangulFallback
 	}
+	if st.Chat.Language == "" {
+		st.Chat.Language = Default().Chat.Language
+	}
+	st.ChatPanel.Width = min(max(st.ChatPanel.Width, MinChatWidth), MaxChatWidth)
 	if st.RecentRepos == nil {
 		st.RecentRepos = []string{}
 	}

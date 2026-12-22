@@ -40,6 +40,10 @@
     align-items: center;
     gap: 10px;
   }
+  .line button {
+    flex: none; /* the sentence wraps, the buttons do not */
+    white-space: nowrap;
+  }
   .grow {
     flex: 1;
   }

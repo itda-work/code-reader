@@ -1,0 +1,57 @@
+package chat
+
+import "strings"
+
+// What can go wrong, each with one thing to do. The app starts no login and
+// no installation; the user does both in a terminal.
+
+func notInstalled(command string) *Problem {
+	if command != "" {
+		return &Problem{Code: "notInstalled", Message: "앱 설정에 적힌 Claude Code를 쓸 수 없습니다: " + short(command),
+			Todo: "설정 파일의 chat.command에 실행 파일의 절대 경로를 적거나 비우세요. 연 폴더 안의 것은 쓰지 않습니다."}
+	}
+	return &Problem{Code: "notInstalled", Message: "이 기기에서 Claude Code를 찾지 못했습니다.",
+		Todo: "code.claude.com/docs/en/setup 의 방법으로 설치하고 다시 보내세요."}
+}
+
+func tooOld(version string) *Problem {
+	return &Problem{Code: "tooOld", Message: "Claude Code " + version + "에는 읽기만 하게 막는 옵션이 다 있지 않습니다. " + MinVersion + "부터 됩니다.",
+		Todo: "터미널에서 claude update를 실행하고 다시 보내세요."}
+}
+
+func mismatch(what []string) *Problem {
+	return &Problem{Code: "mismatch", Message: "대화가 기대한 모습이 아니어서 끝냈습니다: " + short(strings.Join(what, ", ")),
+		Todo: "기기의 관리 설정이 도구나 플러그인을 더했을 수 있습니다. 설정을 관리하는 사람에게 확인하세요."}
+}
+
+func died(s *session) *Problem {
+	p := &Problem{Code: "died", Message: "Claude Code가 끝났습니다.", Todo: "다시 보내면 이어서 묻습니다. 되풀이되면 터미널에서 claude가 실행되는지 확인하세요."}
+	if lines := strings.Split(s.err.String(), "\n"); lines[len(lines)-1] != "" {
+		p.Message = "Claude Code가 끝났습니다: " + short(lines[len(lines)-1])
+	}
+	return p
+}
+
+// failed turns Claude Code's own report of a failed request into a Problem.
+// why is the message with the kind of failure, nil if there was none.
+func failed(why *message, result message) *Problem {
+	text := result.Result
+	if text == "" {
+		text = strings.Join(result.Errors, " ")
+	}
+	text = short(text)
+	kind, api := "", ""
+	if why != nil {
+		kind, api = why.Error, why.APIError
+	}
+	switch {
+	case kind == "authentication_failed" || kind == "oauth_org_not_allowed":
+		return &Problem{Code: "login", Message: "Claude Code에 로그인되어 있지 않습니다. (" + text + ")",
+			Todo: "터미널에서 claude를 실행해 로그인한 뒤 다시 보내세요."}
+	case kind == "rate_limit" || kind == "billing_error":
+		return &Problem{Code: "limit", Message: "사용 한도에 닿았습니다. (" + text + ")", Todo: "한도가 풀린 뒤 다시 보내세요."}
+	case api == "connection_failed":
+		return &Problem{Code: "network", Message: "Anthropic에 연결하지 못했습니다. (" + text + ")", Todo: "네트워크를 확인하고 다시 보내세요."}
+	}
+	return &Problem{Code: "service", Message: "답을 받지 못했습니다. (" + text + ")", Todo: "잠시 뒤 다시 보내세요."}
+}

@@ -25,6 +25,7 @@ try() { # <name> <dev|release> <drive options…>
   local name=$1 build=$2 vpid hpid port= url=; shift 2
   local out=$OUT/$name
   mkdir -p $out/data
+  : > $out/vite.log > $out/harness.log # there before the first look at them
   node $ROOT/tools/e2e/dev_server.mjs $ROOT/frontend $out > $out/vite.log 2>&1 &
   vpid=$!
   for i in {1..200}; do port=$(sed -n 's/^port //p' $out/vite.log); [[ -n $port ]] && break; sleep 0.05; done

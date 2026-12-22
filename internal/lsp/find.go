@@ -36,7 +36,7 @@ func (f Finder) Dirs() []string {
 			return
 		}
 		d = filepath.Clean(d)
-		if seen[d] || f.inside(d) {
+		if seen[d] || f.through(d) {
 			return
 		}
 		seen[d] = true
@@ -79,6 +79,20 @@ func (f Finder) inside(p string) bool {
 	return under(resolve(p), resolve(f.Exclude))
 }
 
+// through reports whether p is inside the opened folder or its path, as
+// written, passes through it. A link in the opened folder is the folder's too,
+// wherever it leads now: the folder could turn it to another program.
+func (f Finder) through(p string) bool {
+	for p = filepath.Clean(p); ; p = filepath.Dir(p) {
+		if f.inside(p) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
+}
+
 func resolve(p string) string {
 	if real, err := filepath.EvalSymlinks(p); err == nil {
 		return real
@@ -93,7 +107,8 @@ func under(p, dir string) bool {
 // Look returns the absolute path of the first executable named name.
 func (f Finder) Look(name string) (string, bool) {
 	if filepath.IsAbs(name) {
-		if isExec(name) && !f.inside(name) {
+		name = filepath.Clean(name)
+		if isExec(name) && !f.through(name) {
 			return name, true
 		}
 		return "", false

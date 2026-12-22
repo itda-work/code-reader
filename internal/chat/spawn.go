@@ -1,0 +1,163 @@
+package chat
+
+import (
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// launch says which program to start for which folder. It carries no options:
+// those are added by spawn, all of them, every time.
+type launch struct {
+	bin      string   // absolute path of the user's Claude Code
+	path     []string // folders for PATH, none of them inside the opened folder
+	root     string   // the opened folder
+	model    string   // "" for Claude Code's own default
+	language string   // of the answers
+	resume   string   // session to go on with, "" for a new one
+	version  bool     // only ask for the version; the opened folder is not used
+}
+
+var (
+	modelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
+	sessionID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+)
+
+var (
+	errModel   = errors.New("chat: not a model name")
+	errSession = errors.New("chat: not a session id")
+)
+
+// tools are the only tools of a session, all of them reading.
+var tools = []string{"Glob", "Grep", "Read"}
+
+// sessionSettings are given with --settings, the one settings source left.
+// Without it Claude Code puts the branch and the last commit titles into every
+// conversation, unasked, also for folders the user has not trusted.
+const sessionSettings = `{"includeGitInstructions":false}`
+
+// options are the arguments of a session. Leaving one out can make Claude Code
+// run what the opened folder names (hooks, MCP servers) without asking; see
+// docs/reports/0b-headless-readonly.md and 2b-chat-session.md for each.
+func options(l launch) ([]string, error) {
+	if l.version {
+		return []string{"--version"}, nil
+	}
+	args := []string{
+		"-p", "--verbose",
+		"--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
+		"--tools", strings.Join(tools, ","),
+		"--strict-mcp-config",
+		"--permission-mode", "dontAsk", "--permission-prompts", "none",
+		"--allowedTools", strings.Join(tools, " "),
+		"--setting-sources", "",
+		"--restricted",
+		"--disable-slash-commands",
+		"--settings", sessionSettings,
+		"--append-system-prompt", systemPrompt(l.language),
+	}
+	args = append(append(args, "--disallowedTools"), denyRules()...)
+	if l.model != "" {
+		if !modelName.MatchString(l.model) {
+			return nil, errModel
+		}
+		args = append(args, "--model", l.model)
+	}
+	if l.resume != "" {
+		if !sessionID.MatchString(l.resume) {
+			return nil, errSession
+		}
+		args = append(args, "--resume", l.resume)
+	}
+	return args, nil
+}
+
+// environment is all a session gets. ANTHROPIC_* and CLAUDE* are left out, so
+// the login is the one Claude Code itself keeps. The git settings hold for any
+// git that Claude Code runs by itself in the opened folder.
+func environment(path []string) []string {
+	env := []string{
+		"PATH=" + strings.Join(path, ":"),
+		"TERM=dumb",
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null",
+	}
+	for _, k := range []string{"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		} else if k == "LANG" {
+			env = append(env, "LANG=en_US.UTF-8") // an app started from Finder has none
+		}
+	}
+	return env
+}
+
+// process is a running Claude Code.
+type process struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	exited chan struct{} // closed by reap
+}
+
+// spawn is the only place in the app that starts Claude Code (gitlist starts
+// git, lsp/spawn.go the language servers). It puts on every option and the
+// whole environment itself; a caller can neither add nor leave out any.
+//
+// The program gets a process group of its own, so that kill ends it together
+// with everything it started.
+func spawn(l launch, stderr io.Writer) (*process, error) {
+	args, err := options(l)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(l.bin, args...)
+	cmd.Dir = l.root
+	if l.version {
+		cmd.Dir = "/"
+	}
+	cmd.Env = environment(l.path)
+	cmd.Stderr = stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &process{cmd: cmd, stdin: stdin, stdout: stdout, exited: make(chan struct{})}, nil
+}
+
+// reap waits for the end. Whoever reads stdout calls it, once, after the last byte.
+func (p *process) reap() {
+	p.cmd.Wait()
+	close(p.exited)
+}
+
+// kill ends the whole process group. Closing the input is not enough: Claude
+// Code finishes the answer it is giving first.
+func (p *process) kill() {
+	pid := p.cmd.Process.Pid
+	p.stdin.Close()
+	syscall.Kill(-pid, syscall.SIGTERM)
+	select {
+	case <-p.exited:
+	case <-time.After(time.Second):
+	}
+	syscall.Kill(-pid, syscall.SIGKILL) // also for children that outlived it
+	select {
+	case <-p.exited:
+	case <-time.After(2 * time.Second):
+	}
+}

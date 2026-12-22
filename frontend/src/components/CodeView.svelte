@@ -32,8 +32,24 @@
     onlink?: (to: Location) => void;
     /** Asks where a code link in a doc comment goes. */
     linkAsk?: LinkAsk;
+    /** The selection changed (null: nothing is selected). */
+    onselect?: (s: { from: number; fromCol: number; to: number; toCol: number } | null) => void;
   }
-  let { onlanguage, onnavclick, oncontext, onviewport, onuses, onlink, linkAsk }: Props = $props();
+  let { onlanguage, onnavclick, oncontext, onviewport, onuses, onlink, linkAsk, onselect }: Props = $props();
+  const watchSelection = EditorView.updateListener.of((u) => {
+    if (u.selectionSet || u.docChanged) tellSelection();
+  });
+  let toldSelection = "";
+  function tellSelection() {
+    if (!view) return;
+    const s = view.state.selection.main;
+    const a = lineCol(view, s.from), b = lineCol(view, s.to);
+    const now = s.empty ? null : { from: a.line, fromCol: a.col, to: b.line, toCol: b.col };
+    const said = JSON.stringify(now);
+    if (said === toldSelection) return;
+    toldSelection = said;
+    onselect?.(now);
+  }
   const links = new DocLinks();
   $effect(() => {
     links.ask = linkAsk ?? null;
@@ -100,9 +116,10 @@
       const at = spotAt(e.clientX, e.clientY);
       if (!at || !view) return;
       e.preventDefault();
-      // the menu acts on the clicked place
+      // the menu acts on the clicked place, or on the selection it is in
       const off = offsetOf(view, at.line, at.col);
-      view.dispatch({ selection: { anchor: off } });
+      const sel = view.state.selection.main;
+      if (sel.empty || off < sel.from || off > sel.to) view.dispatch({ selection: { anchor: off } });
       oncontext?.(at, e.clientX, e.clientY);
     });
     const hover = (e: KeyboardEvent | MouseEvent) => view?.dom.classList.toggle("cm-nav-hover", e.metaKey);
@@ -143,7 +160,8 @@
     const eager = eagerLanguage(file.path);
     newText();
     links.reset(file.path, false); // the new state draws its blocks anew
-    view.setState(makeState(file.content, eager?.support ?? null, aidsFor(file.path, file.content), links));
+    view.setState(makeState(file.content, eager?.support ?? null, aidsFor(file.path, file.content), links, watchSelection));
+    tellSelection();
     scrollToLine(view, line);
     onlanguage?.(eager?.name ?? "");
     if (!eager) {
@@ -270,6 +288,14 @@
     newText();
     links.reset("", false);
     view.setState(makeState("", null));
+    tellSelection();
+  }
+
+  /** Select the whole line of a place, unless something is selected already. */
+  export function selectLineAt(at: Spot) {
+    if (!view || !view.state.selection.main.empty) return;
+    const l = view.state.doc.lineAt(offsetOf(view, at.line, at.col));
+    view.dispatch({ selection: { anchor: l.from, head: l.to } });
   }
 
   export function currentLine(): number {

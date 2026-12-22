@@ -97,15 +97,16 @@ func TestStartsProgramsFinder(t *testing.T) {
 	}
 }
 
-// Only two places in the app start other programs: internal/gitlist (git) and
-// internal/lsp/spawn.go (language servers, after the trust check). Test files
-// and tools/ (test-only programs) are not app code.
-func TestOnlyTwoPlacesStartPrograms(t *testing.T) {
+// Only three places in the app start other programs: internal/gitlist (git),
+// internal/lsp/spawn.go (language servers, after the trust check) and
+// internal/chat/spawn.go (the user's Claude Code). Test files and tools/
+// (test-only programs) are not app code.
+func TestOnlyThreePlacesStartPrograms(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"internal/gitlist/gitlist.go": true, "internal/lsp/spawn.go": true}
+	allowed := map[string]bool{"internal/gitlist/gitlist.go": true, "internal/lsp/spawn.go": true, "internal/chat/spawn.go": true}
 	var found, checked []string
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -145,7 +146,7 @@ func TestOnlyTwoPlacesStartPrograms(t *testing.T) {
 		return nil
 	})
 	t.Logf("checked %d files; found: %v", len(checked), found)
-	if !slices.Contains(checked, "app.go") || !slices.Contains(checked, "internal/lsp/server.go") {
+	if !slices.Contains(checked, "app.go") || !slices.Contains(checked, "internal/lsp/server.go") || !slices.Contains(checked, "internal/chat/chat.go") {
 		t.Errorf("the walk missed app code: %v", checked)
 	}
 }

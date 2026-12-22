@@ -19,7 +19,9 @@
 
 - 연 저장소는 신뢰하지 않는다. git은 `internal/gitlist`에서만 부르고, 방어 옵션과 환경을 붙이는 `gitlist.Command`로만 만든다. git 객체(작성자, 이력)는 `internal/gitlist/history.go`의 `runHistory`로만 읽고, 그 함수가 신뢰를 확인한다. 쓸 수 있는 git 명령은 `checkArgs`에 적힌 것뿐이다.
 - 화면에 닿는 파일 내용은 `repo.Read`에서만 나온다. 목록에는 연 폴더 안에 실제로 있다고 확인한 이름만 넣는다.
-- 언어 서버는 `internal/lsp/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 신뢰(`internal/trust`)를 확인한다. 앱 코드에서 다른 프로그램을 띄우는 곳은 `gitlist`와 이곳 둘뿐이다. 띄울 명령은 앱 설정에서만 정한다.
+- 언어 서버는 `internal/lsp/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 신뢰(`internal/trust`)를 확인한다. 띄울 명령은 앱 설정에서만 정한다.
+- Claude Code는 `internal/chat/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 읽기만 하게 하는 옵션과 환경을 모두 붙인다. 질문은 초기화 이벤트가 기대와 맞을 때만 보낸다. 대화로 넘기지 않는 파일의 목록은 `internal/chat/secret.go` 하나다.
+- 앱 코드에서 다른 프로그램을 띄우는 곳은 `gitlist`, `lsp/spawn.go`, `chat/spawn.go` 셋뿐이다.
 - 웹뷰 안의 스크립트는 바인딩을 모두 부를 수 있다고 본다. 신뢰 켜기와 폴더 고르기는 코어가 웹뷰 밖의 시스템 창으로 묻고, `OpenRepo`는 사용자가 고른 폴더만 연다. 내용 보안 정책은 `internal/webpolicy`에만 적는다.
 - 저장소의 글과 AI의 답은 DOM 노드로만 그린다. `innerHTML`류를 쓰지 않는다(`nohtml.test.ts`가 지킨다).
 - 언어 서버의 답은 후보다. 답에 든 경로는 `repo.Locate`로 확인한 것만 열고, 밖이면 어디인지만 보인다.

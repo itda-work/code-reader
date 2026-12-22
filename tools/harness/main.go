@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/itda-work/code-reader/internal/author"
+	"github.com/itda-work/code-reader/internal/chat"
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/gitlist"
@@ -267,6 +268,38 @@ func main() {
 				return map[string]int64{"asked": asked, "fromMemory": mem}, nil
 			}
 			return map[string]int64{}, nil
+		case "ChatState":
+			return c.ChatState()
+		case "ChatAsk", "ChatAttach":
+			var q chat.Question
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &q)
+			}
+			if method == "ChatAsk" {
+				return c.ChatAsk(q)
+			}
+			return c.ChatAttach(q)
+		case "ChatStop":
+			c.ChatStop()
+			return nil, nil
+		case "ChatNew":
+			return c.ChatNew()
+		case "ChatResume":
+			return c.ChatResume()
+		case "CheckPlaces":
+			var places []chat.Place
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &places)
+			}
+			return c.CheckPlaces(places)
+		case "ChatPanel":
+			return c.ChatPanel(), nil
+		case "SetChatPanel":
+			var p settings.ChatPanel
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &p)
+			}
+			return c.SetChatPanel(p)
 		case "SetTitle":
 			title.Lock()
 			title.v = str(0)

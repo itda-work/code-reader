@@ -339,6 +339,88 @@ export interface TrustInfo {
   consequences: string[];
 }
 
+// The conversation (internal/chat).
+export interface LineRange {
+  from: number;
+  to: number;
+}
+
+/** What a question is about. It names places; the core reads the text itself. */
+export interface Question {
+  text: string;
+  /** the file on screen, "" for none */
+  path: string;
+  /** its content on screen */
+  hash: string;
+  visible: LineRange | null;
+  /** columns in UTF-16 units from 0 */
+  selection: { from: number; fromCol: number; to: number; toCol: number } | null;
+}
+
+export interface Attached {
+  path: string;
+  /** on the list of secret files: nothing goes along */
+  secret: boolean;
+  visible: LineRange | null;
+  selected: LineRange | null;
+  bytes: number;
+  cut: boolean;
+}
+
+export interface ToolCall {
+  name: string;
+  target: string;
+  state: "running" | "done" | "denied" | "failed";
+  note: string;
+}
+
+export interface ChatProblem {
+  code: string;
+  message: string;
+  todo: string;
+  sent: boolean;
+}
+
+export interface ChatEvent {
+  turn: number;
+  kind: "starting" | "asked" | "add" | "text" | "tool" | "retry" | "end";
+  item: number;
+  text?: string;
+  tool?: ToolCall;
+  attempt?: number;
+  max?: number;
+  stopped?: boolean;
+  problem?: ChatProblem;
+}
+
+export interface ChatState {
+  turn: number;
+  going: boolean;
+  resumed: boolean;
+  /** when the folder's last conversation was, if it is still to be chosen */
+  earlier: string | null;
+}
+
+/** A place an answer names. */
+export interface Place {
+  path: string;
+  from: number;
+  to: number;
+}
+
+export interface CheckedPlace extends Place {
+  ok: boolean;
+  /** the path to open it by */
+  rel: string;
+  reason: "" | "file" | "lines";
+}
+
+export interface ChatPanelState {
+  open: boolean;
+  width: number;
+  noticed: boolean;
+}
+
 export interface Backend {
   readonly kind: string;
   /**
@@ -403,4 +485,17 @@ export interface Backend {
   cancelSearch(): Promise<void>;
   onSearchResults(cb: (r: SearchResults) => void): () => void;
   onSearchDone(cb: (d: SearchDone) => void): () => void;
+
+  chatState(): Promise<ChatState>;
+  /** Send a question; the answer comes through onChat, possibly before this returns. */
+  chatAsk(q: Question): Promise<{ turn: number; attached: Attached }>;
+  /** What would go along with a question; nothing is sent. */
+  chatAttach(q: Question): Promise<Attached>;
+  chatStop(): Promise<void>;
+  chatNew(): Promise<ChatState>;
+  chatResume(): Promise<ChatState>;
+  onChat(cb: (e: ChatEvent) => void): () => void;
+  checkPlaces(places: Place[]): Promise<CheckedPlace[]>;
+  chatPanel(): Promise<ChatPanelState>;
+  setChatPanel(p: ChatPanelState): Promise<ChatPanelState>;
 }

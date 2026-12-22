@@ -94,8 +94,8 @@ function baseExtensions(): Extension[] {
   ];
 }
 
-export function makeState(doc: string, lang: Extension | null, aids: Aids = noAids, links: LinkResolver | null = null): EditorState {
-  return EditorState.create({ doc, extensions: [baseExtensions(), language.of(lang ?? []), aidExtensions(aids, links)] });
+export function makeState(doc: string, lang: Extension | null, aids: Aids = noAids, links: LinkResolver | null = null, more: Extension = []): EditorState {
+  return EditorState.create({ doc, extensions: [baseExtensions(), language.of(lang ?? []), aidExtensions(aids, links), more] });
 }
 
 export function makeView(parent: HTMLElement): EditorView {
