@@ -19,6 +19,14 @@
   "save": "untrusted"
  },
  {
+  "label": "the folded band says it too, on one line",
+  "eval": "const s = document.querySelector('[data-testid=trust-band] .line > span'); __t.ok(s.textContent.includes('git 이력을 읽어 마지막 작성자를 보입니다'), s.textContent); const r = document.createRange(); r.selectNodeContents(s); const rows = new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; __t.ok(rows === 1, rows + ' lines'); const k = document.querySelector('[data-testid=trust-band] .link').getBoundingClientRect(), b = document.querySelector('[data-testid=trust-on]').getBoundingClientRect(); return { rows, bandHeight: s.closest('.band').offsetHeight, spare: Math.round(b.left - k.right) }",
+  "save": "bandLine"
+ },
+ {
+  "snapshot": "e2e-1e-0-band-folded.png"
+ },
+ {
   "label": "the band says what is read",
   "eval": "document.querySelector('[data-testid=trust-band] .link').click(); await __t.sleep(100); const t = document.querySelector('[data-testid=trust-band]').textContent; __t.ok(t.includes('git: 이력(작성자, 커밋)을 읽습니다'), t); return true"
  },
@@ -112,6 +120,28 @@
   "wait": "__t.who()[19] === '김하나'",
   "timeout": 3000,
   "save": "msAfterReset"
+ },
+ {
+  "label": "a line is only taken out",
+  "sh": "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); assert sys.argv[2] in s; open(p,'w').write(s.replace(sys.argv[2], sys.argv[3], 1))\" \"$E2E_REPO/src/lib.rs\" '        self.n += step;\n' ''"
+ },
+ {
+  "label": "not committed either, and only there",
+  "wait": "(() => { const w = __t.who(); return w[12] === '커밋 안 됨' && w[3] === '김하나' && w[7] === '김하나' && w[18] === '김하나' && w[23] === '김하나'; })()",
+  "timeout": 8000,
+  "save": "msLineTakenOut"
+ },
+ {
+  "snapshot": "e2e-1e-5-line-taken-out.png"
+ },
+ {
+  "label": "the line is put back",
+  "sh": "env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C \"$E2E_REPO\" -c user.name=\"Choi Dan\" -c user.email=dan@example.com checkout -q -- src/lib.rs"
+ },
+ {
+  "label": "the name is back",
+  "wait": "__t.who()[12] === 'Bora Lim' && __t.who()[19] === '김하나'",
+  "timeout": 8000
  },
  {
   "label": "switch off",

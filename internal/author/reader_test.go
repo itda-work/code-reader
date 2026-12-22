@@ -164,7 +164,83 @@ func twoAuthors(t *testing.T) string {
 var both = [][2]int{{1, 3}, {5, 7}}
 
 // Test 5: the answers are right.
+// Lines only taken out: a declaration they were inside is not committed, one
+// they were next to is as it was.
+func TestLinesTakenOut(t *testing.T) {
+	const old = `// about one
+fn one() {
+    1
+    11
+}
+// about two
+fn two() {
+    2
+}
+
+impl T {
+    fn m() {
+        3
+        33
+    }
+
+    fn n() {
+        3
+        33
+    }
+}
+`
+	const twice = "class A:\n    x = 1\n    def get(self):\n        return 1\n    def get(self):\n        return 2\n        # end\n"
+	for _, c := range []struct {
+		name, old, out string // out is taken out of old, once
+		ranges         [][2]int
+		want           string
+	}{
+		{"nothing (control)", old, "", [][2]int{{2, 5}, {7, 9}, {11, 21}, {12, 15}, {17, 20}}, "2:Ann 7:Ann 11:Ann 12:Ann 17:Ann"},
+		{"one in the middle", old, "    1\n", [][2]int{{2, 4}, {6, 8}, {10, 20}}, "2:+ 6:Ann 10:Ann"},
+		{"the last before the brace", old, "    11\n", [][2]int{{2, 4}, {6, 8}}, "2:+ 6:Ann"},
+		{"just above the first line", old, "// about one\n", [][2]int{{1, 4}, {6, 8}}, "1:Ann 6:Ann"},
+		{"just below one, just above the other", old, "// about two\n", [][2]int{{2, 5}, {6, 8}}, "2:Ann 6:Ann"},
+		{"the first of two neighbours", old, "fn one() {\n    1\n    11\n}\n", [][2]int{{3, 5}, {7, 17}}, "3:Ann 7:Ann"},
+		{"the second of two neighbours", old, "fn two() {\n    2\n}\n", [][2]int{{2, 5}, {8, 18}}, "2:Ann 8:Ann"},
+		{"inside a method", old, "        3\n", [][2]int{{2, 5}, {11, 20}, {12, 14}, {16, 19}}, "2:Ann 11:+ 12:+ 16:Ann"},
+		{"a whole method", old, "    fn m() {\n        3\n        33\n    }\n\n", [][2]int{{7, 9}, {11, 16}, {12, 15}}, "7:Ann 11:+ 12:Ann"},
+		{"the last method", old, "\n    fn n() {\n        3\n        33\n    }\n", [][2]int{{11, 16}, {12, 15}}, "11:+ 12:Ann"},
+		// the two first lines read the same, so the text alone could also say
+		// that the body went and the second first line with it
+		{"the first of two that begin alike", twice, "    def get(self):\n        return 1\n", [][2]int{{1, 5}, {3, 5}}, "1:+ 3:Ann"},
+		{"the body of one of them", twice, "        return 2\n", [][2]int{{1, 6}, {3, 4}, {5, 6}}, "1:+ 3:Ann 5:+"},
+	} {
+		for _, eol := range []string{"\n", "\r\n"} {
+			dir := newRepo(t)
+			put(t, dir, "a.rs", c.old)
+			commit(t, dir, "Ann", 0, "one")
+			e := reader(t, dir, true)
+			put(t, dir, "a.rs", strings.ReplaceAll(strings.Replace(c.old, c.out, "", 1), "\n", eol))
+			e.want(fmt.Sprintf("%s %q", c.name, eol), "final "+c.want, e.ask("a.rs", c.ranges...))
+		}
+	}
+	// past the limits of the comparison nothing is said, lines missing or not
+	b := gitlist.Blamed{Commits: []gitlist.Commit{{Hash: strings.Repeat("a", 40), Author: "Ann"}}, Lines: make([]gitlist.Line, 9)}
+	if got := decide(b, []int{0, 3, Unknown, 8}, []Decl{{Line: 1, End: 4}}); len(got) != 0 {
+		t.Errorf("not compared: %+v", got)
+	}
+}
+
 func TestAnswers(t *testing.T) {
+	t.Run("a long name, a long subject", func(t *testing.T) {
+		dir := newRepo(t)
+		put(t, dir, "a.rs", twoFns)
+		commit(t, dir, strings.Repeat("n", 100), 0, strings.Repeat("s", 72))
+		put(t, dir, "b.rs", twoFns)
+		commit(t, dir, "Ann", 0, strings.Repeat("s", 73))
+		e := reader(t, dir, true)
+		if i := e.ask("a.rs", both...).Items[0]; i.Name != strings.Repeat("n", 23)+"…" || i.Subject != strings.Repeat("s", 72) {
+			t.Errorf("%+v", i)
+		}
+		if i := e.ask("b.rs", both...).Items[0]; i.Subject != strings.Repeat("s", 71)+"…" {
+			t.Errorf("%+v", i)
+		}
+	})
 	t.Run("two authors, tooltip", func(t *testing.T) {
 		e := reader(t, twoAuthors(t), true)
 		a := e.ask("a.rs", both...)
@@ -183,8 +259,7 @@ func TestAnswers(t *testing.T) {
 		put(t, dir, "a.rs", strings.Replace(text, "    1\n", "    one\n", 1))
 		e.want("a line changed", "final 1:+ 5:Bo", e.ask("a.rs", both...))
 		put(t, dir, "a.rs", strings.Replace(text, "    22\n", "", 1))
-		// what is left of two() is Ann's; a line taken out leaves no line to mark
-		e.want("a line taken out", "final 1:Ann 5:Ann", e.ask("a.rs", [2]int{1, 3}, [2]int{5, 6}))
+		e.want("a line taken out", "final 1:Ann 5:+", e.ask("a.rs", [2]int{1, 3}, [2]int{5, 6}))
 		put(t, dir, "a.rs", strings.Replace(text, "fn two", "fn new() {\n    3\n}\n\nfn two", 1))
 		e.want("a function put between", "final 1:Ann 5:+ 9:Bo", e.ask("a.rs", [2]int{1, 3}, [2]int{5, 7}, [2]int{9, 11}))
 		put(t, dir, "a.rs", strings.ReplaceAll(text, "\n", "\r\n"))

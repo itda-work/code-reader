@@ -207,11 +207,11 @@ func TestClean(t *testing.T) {
 		// a family emoji is not cut in the middle
 		strings.Repeat("a", 21) + "👩\u200d👩\u200d👧bcdef": strings.Repeat("a", 21) + "…",
 	} {
-		got := Clean(in)
+		got := Clean(in, maxName)
 		if got != want {
 			t.Errorf("Clean(%q) = %q, want %q", in, got, want)
 		}
-		if n := len([]rune(got)); n > maxText {
+		if n := len([]rune(got)); n > maxName {
 			t.Errorf("Clean(%q): %d characters", in, n)
 		}
 	}

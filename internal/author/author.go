@@ -402,10 +402,34 @@ func split(s string) [][]byte {
 	return bytes.Split([]byte(strings.TrimSuffix(s, "\n")), []byte{'\n'})
 }
 
+// cut reports whether the commit has lines inside the declaration that the
+// screen does not: between its lines from..to-1 (0-based), all of them paired.
+// Lines missing just before or after it are not its own. Where the text allows
+// the missing lines to be the ones just before it as well (two declarations that
+// begin alike, the first taken out), they are taken to be those.
+func cut(lines []gitlist.Line, at []int, from, to int) bool {
+	text := func(i int) []byte { return bytes.TrimSuffix(lines[i].Text, []byte{'\r'}) }
+	for j := from + 1; j < to; j++ {
+		if at[j] == at[j-1]+1 {
+			continue
+		}
+		s, e := at[j-1]+1, at[j] // missing: s..e-1
+		i := j - 1               // the line on screen above them
+		for i >= from && at[i] == s-1 && bytes.Equal(text(s-1), text(e-1)) {
+			s, e, i = s-1, e-1, i-1
+		}
+		if i >= from {
+			return true
+		}
+	}
+	return false
+}
+
 // decide names the last author of each declaration. at[i] is where line i+1 of
-// the text on screen is in the commit (Match). A declaration with a line that
-// was not compared, or whose last commit is the edge of a shallow clone, is
-// left out.
+// the text on screen is in the commit (Match). A declaration with a line the
+// commit does not have, or without one it has there, is not committed. One with
+// a line that was not compared, or whose last commit is the edge of a shallow
+// clone, is left out.
 func decide(b gitlist.Blamed, at []int, decls []Decl) []Item {
 	items := []Item{}
 	for _, d := range decls {
@@ -429,16 +453,17 @@ func decide(b gitlist.Blamed, at []int, decls []Decl) []Item {
 		if unknown {
 			continue
 		}
+		fresh = fresh || cut(b.Lines, at, d.Line-1, min(d.End, len(at)))
 		it := Item{Line: d.Line, Col: d.Col, Uncommitted: fresh}
 		if !fresh {
 			c := b.Commits[last]
-			it.Name = Clean(c.Author)
+			it.Name = Clean(c.Author, maxName)
 			if it.Name == "" || (c.Boundary && b.Shallow) {
 				continue
 			}
 			it.Commit = c.Hash[:8]
 			it.Date = time.Unix(c.Time, 0).Format("2006-01-02")
-			it.Subject = Clean(c.Subject)
+			it.Subject = Clean(c.Subject, maxSubject)
 		}
 		items = append(items, it)
 	}

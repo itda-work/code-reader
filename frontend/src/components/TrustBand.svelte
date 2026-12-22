@@ -13,7 +13,7 @@
 
 <div class="band" role="region" aria-label="폴더 신뢰" data-testid="trust-band">
   <div class="line">
-    <span>이 폴더를 신뢰하면 언어 서버로 정의, 사용처, 구현을 찾습니다. 신뢰하지 않아도 읽기는 그대로 됩니다.</span>
+    <span>신뢰하면 언어 서버로 정의, 사용처, 구현을 찾고 git 이력을 읽어 마지막 작성자를 보입니다. 신뢰하지 않아도 읽기는 그대로 됩니다.</span>
     <button class="link" onclick={() => (open = !open)}>{open ? "접기" : "무엇이 실행되나요?"}</button>
     <span class="grow"></span>
     <button class="primary" onclick={ontrust} data-testid="trust-on">신뢰하고 켜기</button>

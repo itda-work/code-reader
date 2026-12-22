@@ -61,6 +61,11 @@ wait("untrusted, shown", "__cr.lsp().langs.rust === 'untrusted' && __cr.state().
 ev("nothing before trust, and no git for history",
    "await __t.sleep(1500); const o = __cr.overlays(); __t.ok(o.authors.length === 0 && o.authorNote === '', 'authors before trust'); "
    "__t.ok(await __t.starts() === 0 && __t.asks() === 0, 'git before trust'); return { authors: o.authors.length, starts: await __t.starts() }", "untrusted")
+ev("the folded band says it too, on one line",
+   "const s = document.querySelector('[data-testid=trust-band] .line > span'); __t.ok(s.textContent.includes('git 이력을 읽어 마지막 작성자를 보입니다'), s.textContent); "
+   "const r = document.createRange(); r.selectNodeContents(s); const rows = new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; __t.ok(rows === 1, rows + ' lines'); "
+   "const k = document.querySelector('[data-testid=trust-band] .link').getBoundingClientRect(), b = document.querySelector('[data-testid=trust-on]').getBoundingClientRect(); return { rows, bandHeight: s.closest('.band').offsetHeight, spare: Math.round(b.left - k.right) }", "bandLine")
+snap("e2e-1e-0-band-folded.png")
 ev("the band says what is read",
    "document.querySelector('[data-testid=trust-band] .link').click(); await __t.sleep(100); const t = document.querySelector('[data-testid=trust-band]').textContent; "
    "__t.ok(t.includes('git: 이력(작성자, 커밋)을 읽습니다'), t); return true")
@@ -100,6 +105,12 @@ sh("committed outside the app", GIT + "commit -qam 'plus one'")
 wait("the name follows the commit", "__t.who()[19] === 'Choi Dan'", 3000, "msAfterCommit")
 sh("reset outside the app", GIT + "reset -q --hard HEAD~1")
 wait("and the reset", "__t.who()[19] === '김하나'", 3000, "msAfterReset")
+sh("a line is only taken out", edit("        self.n += step;\n", ""))
+wait("not committed either, and only there",
+     "(() => { const w = __t.who(); return w[12] === '커밋 안 됨' && w[3] === '김하나' && w[7] === '김하나' && w[18] === '김하나' && w[23] === '김하나'; })()", 8000, "msLineTakenOut")
+snap("e2e-1e-5-line-taken-out.png")
+sh("the line is put back", GIT + "checkout -q -- src/lib.rs")
+wait("the name is back", "__t.who()[12] === 'Bora Lim' && __t.who()[19] === '김하나'", 8000)
 
 ev("switch off", "document.querySelector('[data-testid=toggle-author]').click(); return true")
 wait("names gone, counts stay", "__cr.overlays().authors.length === 0 && __cr.overlays().uses.length > 0", 3000)

@@ -5,8 +5,12 @@ import (
 	"unicode"
 )
 
-// maxText is how many characters of a name or a subject are shown.
-const maxText = 24
+// How many characters are shown of a name (at the end of a code line) and of a
+// commit's subject (in the tooltip).
+const (
+	maxName    = 24
+	maxSubject = 72
+)
 
 const (
 	zwnj = '\u200c'
@@ -15,8 +19,8 @@ const (
 
 // Clean makes text a repository chose fit to show on one line: control
 // characters and direction marks are taken out, runs of space become one
-// space, and what is longer than maxText characters is cut with "…".
-func Clean(s string) string {
+// space, and what is longer than limit characters is cut with "…".
+func Clean(s string, limit int) string {
 	var b strings.Builder
 	space := false
 	for _, r := range strings.ToValidUTF8(s, "\ufffd") {
@@ -39,10 +43,10 @@ func Clean(s string) string {
 	if len(strings.Trim(b.String(), string([]rune{zwj, zwnj}))) == 0 {
 		return ""
 	}
-	if len(rs) <= maxText {
+	if len(rs) <= limit {
 		return string(rs)
 	}
-	cut := maxText - 1
+	cut := limit - 1
 	// not inside a character made of several code points
 	for cut > 1 && (joins(rs[cut]) || rs[cut-1] == zwj) {
 		cut--
