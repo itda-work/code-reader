@@ -144,6 +144,46 @@
   "timeout": 8000
  },
  {
+  "label": "a Python file",
+  "eval": "await __cr.open('box.py'); return true"
+ },
+ {
+  "label": "its names",
+  "wait": "(() => { const w = __t.who(); return w[1] === '김하나' && w[2] === '김하나' && w[7] === '김하나'; })()",
+  "timeout": 30000
+ },
+ {
+  "label": "a method's last line is taken out",
+  "sh": "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); assert sys.argv[2] in s; open(p,'w').write(s.replace(sys.argv[2], '', 1))\" \"$E2E_REPO/box.py\" '        return n\n'"
+ },
+ {
+  "label": "the method and its class are not committed, the function after them is",
+  "wait": "(() => { const w = __t.who(); return w[1] === '커밋 안 됨' && w[2] === '커밋 안 됨' && w[6] === '김하나'; })()",
+  "timeout": 8000,
+  "save": "msPythonEnd"
+ },
+ {
+  "snapshot": "e2e-1e-6-python-end.png"
+ },
+ {
+  "label": "the line is put back",
+  "sh": "env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C \"$E2E_REPO\" -c user.name=\"Choi Dan\" -c user.email=dan@example.com checkout -q -- box.py"
+ },
+ {
+  "label": "the names are back",
+  "wait": "__t.who()[1] === '김하나' && __t.who()[2] === '김하나'",
+  "timeout": 8000
+ },
+ {
+  "label": "back to the Rust file",
+  "eval": "await __cr.open('src/lib.rs'); return true"
+ },
+ {
+  "label": "its names again",
+  "wait": "__cr.overlays().authors.length === 6 && __cr.overlays().uses.length > 0",
+  "timeout": 8000
+ },
+ {
   "label": "switch off",
   "eval": "document.querySelector('[data-testid=toggle-author]').click(); return true"
  },

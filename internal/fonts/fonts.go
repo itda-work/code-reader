@@ -1,8 +1,9 @@
 // Package fonts finds the code font file and serves it to the web view.
 //
 // Search order: the path in settings, the font folder inside a PyCharm app
-// bundle (a few common install places), then the system monospace font. The
-// font file is never copied into the repository or the app.
+// bundle (a few common install places), the user's and then the machine's font
+// folder, and last the system monospace font. The font file is never copied
+// into the repository or the app.
 package fonts
 
 import (
@@ -17,8 +18,24 @@ import (
 // from the same origin as the page.
 const Route = "/__font/code"
 
-// PyCharmFontFile is the file name of the reference font in PyCharm's runtime.
-const PyCharmFontFile = "DroidSansMonoSlashed.ttf"
+// FontFile is the file name of the reference font: the one in PyCharm's
+// runtime, and the one looked for in the font folders.
+const FontFile = "DroidSansMonoSlashed.ttf"
+
+// Candidate is a place to look for the font; Source goes into Choice.
+type Candidate struct{ Path, Source string }
+
+// Candidates lists every place looked at after the settings, in order. home is
+// the user's home folder.
+func Candidates(home string) []Candidate {
+	var out []Candidate
+	for _, p := range pyCharmFonts(home) {
+		out = append(out, Candidate{p, "pycharm"})
+	}
+	return append(out,
+		Candidate{filepath.Join(home, "Library/Fonts", FontFile), "user"},
+		Candidate{filepath.Join("/Library/Fonts", FontFile), "machine"})
+}
 
 // SystemFamily is the CSS family used when no font file is found.
 const SystemFamily = "Menlo"
@@ -27,17 +44,16 @@ const SystemFamily = "Menlo"
 type Choice struct {
 	Family   string `json:"family"`   // family the screen should use
 	URL      string `json:"url"`      // where to load it from, "" for a system font
-	Source   string `json:"source"`   // "settings", "pycharm" or "system"
+	Source   string `json:"source"`   // "settings", "pycharm", "user" or "machine" (font folders), or "system"
 	Fallback bool   `json:"fallback"` // the reference font was not found
 	Wanted   string `json:"wanted"`   // the family the profile asked for
 	File     string `json:"file"`     // base name of the served file, "" for system
 	path     string
 }
 
-// PyCharmCandidates lists where a PyCharm bundle's font folder usually is.
-// home is the user's home folder.
-func PyCharmCandidates(home string) []string {
-	const inBundle = "Contents/jbr/Contents/Home/lib/fonts/" + PyCharmFontFile
+// pyCharmFonts lists where a PyCharm bundle's font folder usually is.
+func pyCharmFonts(home string) []string {
+	const inBundle = "Contents/jbr/Contents/Home/lib/fonts/" + FontFile
 	names := []string{"PyCharm.app", "PyCharm CE.app", "PyCharm Professional Edition.app", "PyCharm Community Edition.app"}
 	var out []string
 	for _, base := range []string{"/Applications", filepath.Join(home, "Applications")} {
@@ -63,15 +79,15 @@ func PyCharmCandidates(home string) []string {
 
 // Locate picks the font. wanted is the family the profile names; settingsPath
 // is the optional file from settings; candidates are tried after it.
-func Locate(wanted, settingsPath string, candidates []string) Choice {
+func Locate(wanted, settingsPath string, candidates []Candidate) Choice {
 	if settingsPath != "" && isFile(settingsPath) {
 		return Choice{Family: wanted, Wanted: wanted, URL: Route, Source: "settings",
 			File: filepath.Base(settingsPath), path: settingsPath}
 	}
-	for _, p := range candidates {
-		if isFile(p) {
-			return Choice{Family: wanted, Wanted: wanted, URL: Route, Source: "pycharm",
-				File: filepath.Base(p), path: p}
+	for _, c := range candidates {
+		if isFile(c.Path) {
+			return Choice{Family: wanted, Wanted: wanted, URL: Route, Source: c.Source,
+				File: filepath.Base(c.Path), path: c.Path}
 		}
 	}
 	return Choice{Family: SystemFamily, Wanted: wanted, Source: "system", Fallback: true}

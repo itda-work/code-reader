@@ -42,6 +42,7 @@ pub fn unused() {}
 RS
 }
 printf 'pub fn far() -> u32 {\n    crate::helper()\n}\n' > $D/src/other.rs
+printf 'class Box:\n    def size(self):\n        n = 1\n        return n\n\n\ndef after():\n    return 2\n' > $D/box.py
 lib 1 1
 $G add -A
 as '김하나' hana@example.com 1700000000 '처음 만듦'

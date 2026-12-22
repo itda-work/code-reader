@@ -115,19 +115,8 @@ __t.ok(location.href === href, 'the page did not go anywhere');
 return document.querySelectorAll('.cm-doc-ext, .cm-doc-img, .cm-doc-url').length;
 """, "pressed")
 count("count-1.txt")
-ev("positive control: the same comment as HTML through innerHTML", r"""
-const raw = [__cr.lineText(3), __cr.lineText(4)].map((l) => l.replace(/^\/\/! ?/, '')).join('\n');
-const html = raw.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img alt="$1" src="$2">').replace(/\[([^\]]*)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
-const div = document.createElement('div');
-div.style.cssText = 'position:fixed;left:0;top:0;width:200px;height:200px;opacity:0.01';
-div.innerHTML = html;
-document.body.append(div);
-await __t.sleep(1500);
-const made = { img: div.querySelectorAll('img').length, iframe: div.querySelectorAll('iframe').length, a: div.querySelectorAll('a').length, html };
-div.remove();
-return made;
-""", "control")
-count("count-2.txt")
+# The positive control (the same comment as HTML does make requests) needs a
+# page without the content security policy: reading_control.json, run after this.
 
 # ---- B. the reading line, raw on touch, copy, search, back/forward ----
 ev("reading line at the top: pub fn first (right after the jump and once the blocks are drawn)", r"""

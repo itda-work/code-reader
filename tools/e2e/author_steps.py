@@ -112,7 +112,18 @@ snap("e2e-1e-5-line-taken-out.png")
 sh("the line is put back", GIT + "checkout -q -- src/lib.rs")
 wait("the name is back", "__t.who()[12] === 'Bora Lim' && __t.who()[19] === '김하나'", 8000)
 
-ev("switch off", "document.querySelector('[data-testid=toggle-author]').click(); return true")
+ev("a Python file", "await __cr.open('box.py'); return true")
+wait("its names", "(() => { const w = __t.who(); return w[1] === '김하나' && w[2] === '김하나' && w[7] === '김하나'; })()", 30000)
+sh("a method's last line is taken out", "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); assert sys.argv[2] in s; open(p,'w').write(s.replace(sys.argv[2], '', 1))\" \"$E2E_REPO/box.py\" '        return n\n'")
+wait("the method and its class are not committed, the function after them is",
+     "(() => { const w = __t.who(); return w[1] === '커밋 안 됨' && w[2] === '커밋 안 됨' && w[6] === '김하나'; })()", 8000, "msPythonEnd")
+snap("e2e-1e-6-python-end.png")
+sh("the line is put back", GIT + "checkout -q -- box.py")
+wait("the names are back", "__t.who()[1] === '김하나' && __t.who()[2] === '김하나'", 8000)
+ev("back to the Rust file", "await __cr.open('src/lib.rs'); return true")
+wait("its names again", "__cr.overlays().authors.length === 6 && __cr.overlays().uses.length > 0", 8000)
+
+ev("switch off","document.querySelector('[data-testid=toggle-author]').click(); return true")
 wait("names gone, counts stay", "__cr.overlays().authors.length === 0 && __cr.overlays().uses.length > 0", 3000)
 ev("remembered; no git while off, whatever happens",
    "await __t.sleep(200); const r = await (await fetch('/api/Inlays', { method: 'POST', body: '[]' })).json(); __t.ok(r.value.lastAuthor === false && r.value.useCounts === true, JSON.stringify(r)); "

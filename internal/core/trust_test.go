@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/lsp"
 )
 
@@ -209,9 +210,11 @@ func canaries(canary string) []string {
 	return out
 }
 
+// newTrustCore's user says yes to every question (confirm_test.go has the others).
 func newTrustCore(t *testing.T) (*Core, string) {
 	data := filepath.Join(t.TempDir(), "data")
-	c := New(Options{Name: "reader", DataDir: data, FontCandidates: []string{}, TreeInterval: 200 * time.Millisecond})
+	c := New(Options{Name: "reader", DataDir: data, FontCandidates: []fonts.Candidate{}, TreeInterval: 200 * time.Millisecond,
+		ConfirmTrust: func(q TrustQuestion) (string, error) { return q.Yes, nil }})
 	t.Cleanup(c.Close)
 	return c, data
 }
@@ -228,7 +231,7 @@ func TestUntrustedThenTrusted(t *testing.T) {
 	before := treeHash(t, dir)
 
 	c, data := newTrustCore(t)
-	if _, err := c.OpenRepo(dir); err != nil {
+	if _, err := pickAndOpen(t, c, dir); err != nil {
 		t.Fatal(err)
 	}
 	// Test 4: open, view Rust and Python files, ask.
@@ -413,7 +416,7 @@ func TestNoNetwork(t *testing.T) {
 	}
 
 	c, _ := newTrustCore(t)
-	c.OpenRepo(dir)
+	pickAndOpen(t, c, dir)
 	c.SetTrust(true)
 	c.WatchFile("src/lib.rs", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

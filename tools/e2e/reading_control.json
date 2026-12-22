@@ -1,0 +1,34 @@
+[
+ {
+  "label": "ready, without the content security policy",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 20000
+ },
+ {
+  "label": "open src/lib.rs",
+  "eval": "await __cr.open('src/lib.rs'); return true"
+ },
+ {
+  "label": "typeset",
+  "wait": "document.querySelectorAll('.cm-doc-block').length >= 3",
+  "timeout": 5000
+ },
+ {
+  "label": "drawing the comment and pressing its links asks nothing even without the policy",
+  "eval": "const n = document.querySelectorAll('.cm-doc-ext, .cm-doc-img, .cm-doc-url'); if (!n.length) throw new Error('nothing to press'); for (const e of n) for (const t of ['mousedown', 'mouseup', 'click']) e.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0 })); await new Promise((r) => setTimeout(r, 1000)); return n.length",
+  "save": "pressed"
+ },
+ {
+  "label": "requests so far -> count-1b.txt",
+  "sh": "wc -l < \"$E2E_OUT/requests.txt\" | tr -d \" \" > \"$E2E_OUT/count-1b.txt\""
+ },
+ {
+  "label": "positive control: the same comment as HTML through innerHTML",
+  "eval": "\nconst raw = [__cr.lineText(3), __cr.lineText(4)].map((l) => l.replace(/^\\/\\/! ?/, '')).join('\\n');\nconst html = raw.replace(/!\\[([^\\]]*)\\]\\(([^)]+)\\)/g, '<img alt=\"$1\" src=\"$2\">').replace(/\\[([^\\]]*)\\]\\(([^)]+)\\)/g, '<a href=\"$2\">$1</a>');\nconst div = document.createElement('div');\ndiv.style.cssText = 'position:fixed;left:0;top:0;width:200px;height:200px;opacity:0.01';\ndiv.innerHTML = html;\ndocument.body.append(div);\nawait new Promise((r) => setTimeout(r, 1500));\nconst made = { img: div.querySelectorAll('img').length, iframe: div.querySelectorAll('iframe').length, a: div.querySelectorAll('a').length, html };\ndiv.remove();\nreturn made;\n",
+  "save": "control"
+ },
+ {
+  "label": "requests so far -> count-2.txt",
+  "sh": "wc -l < \"$E2E_OUT/requests.txt\" | tr -d \" \" > \"$E2E_OUT/count-2.txt\""
+ }
+]

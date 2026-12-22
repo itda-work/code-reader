@@ -28,13 +28,26 @@ for i in {1..100}; do
   sleep 0.05
 done
 [[ -n $URL ]] || { cat $OUT/harness.log; exit 1; }
+# Without the reference font there is nothing to compare: say so.
+python3 - $URL <<'PY' || exit 2
+import json, sys, urllib.request
+r = urllib.request.urlopen(urllib.request.Request(sys.argv[1] + "api/Typography", data=b"[]", method="POST"))
+f = json.load(r)["value"]["font"]
+if f["fallback"]:
+    print(f"typo: FAIL: the reference font ({f['wanted']}, DroidSansMonoSlashed.ttf) was not found in the app settings, PyCharm, ~/Library/Fonts or /Library/Fonts; {f['family']} would be measured instead")
+    sys.exit(1)
+print(f"font: {f['file']} from {f['source']}")
+PY
 
 specs=()
 refs=()
 docs=()
 for s in 1 2; do
   mkdir -p $OUT/${s}x
-  $OUT/drive "${URL}?harness=1" $ROOT/tools/typo/steps.json -scale $s -size 1180x1980 -out $OUT/${s}x > $OUT/${s}x/drive.json
+  $OUT/drive "${URL}?harness=1" $ROOT/tools/typo/steps.json -scale $s -size 1180x1980 -out $OUT/${s}x > $OUT/${s}x/drive.json || {
+    echo "typo: FAIL: the screen at ${s}x: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("error"))' $OUT/${s}x/drive.json)"
+    exit 1
+  }
   $PY -c "import json,sys; d=json.load(open(sys.argv[1])); json.dump(d['saved']['geometry'], open(sys.argv[2],'w')); json.dump(d['saved']['geometryDoc'], open(sys.argv[3],'w'))" \
     $OUT/${s}x/drive.json $OUT/${s}x/geometry.json $OUT/${s}x/geometry-doc.json
   specs+=("$OUT/${s}x/surface.png:$OUT/${s}x/geometry.json:$s")

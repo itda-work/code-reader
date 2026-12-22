@@ -218,7 +218,7 @@ func (r *Reader) Ask(ctx context.Context, path, hash string, decls []Decl) Answe
 		return fail(err)
 	}
 	ans.State = Final
-	ans.Items = decide(t.b, Match(texts(t.b), split(f.Content)), decls)
+	ans.Items = decide(t.b, Match(texts(t.b), split(f.Content)), decls, noClosingLine(path))
 	return ans
 }
 
@@ -404,9 +404,10 @@ func split(s string) [][]byte {
 
 // cut reports whether the commit has lines inside the declaration that the
 // screen does not: between its lines from..to-1 (0-based), all of them paired.
-// Lines missing just before or after it are not its own. Where the text allows
-// the missing lines to be the ones just before it as well (two declarations that
-// begin alike, the first taken out), they are taken to be those.
+// Lines missing just before or after it are not its own (but see cutEnd).
+// Where the text allows the missing lines to be the ones just before it as well
+// (two declarations that begin alike, the first taken out), they are taken to
+// be those.
 func cut(lines []gitlist.Line, at []int, from, to int) bool {
 	text := func(i int) []byte { return bytes.TrimSuffix(lines[i].Text, []byte{'\r'}) }
 	for j := from + 1; j < to; j++ {
@@ -425,12 +426,52 @@ func cut(lines []gitlist.Line, at []int, from, to int) bool {
 	return false
 }
 
-// decide names the last author of each declaration. at[i] is where line i+1 of
-// the text on screen is in the commit (Match). A declaration with a line the
-// commit does not have, or without one it has there, is not committed. One with
-// a line that was not compared, or whose last commit is the edge of a shallow
-// clone, is left out.
-func decide(b gitlist.Blamed, at []int, decls []Decl) []Item {
+// noClosingLine tells the languages whose declarations simply stop: nothing
+// like a closing brace marks the end.
+func noClosingLine(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".py", ".pyi":
+		return true
+	}
+	return false
+}
+
+// cutEnd is cut for the end of a declaration without a closing line (from..to-1
+// on screen, all paired): whether the commit goes on, after its last line, with
+// a line of its own that the screen does not have. The first line there that is
+// not empty decides: missing on screen, and indented deeper than the first line
+// of the declaration. Indents that do not begin alike (tabs, spaces) say no.
+func cutEnd(lines []gitlist.Line, at []int, from, to int) bool {
+	k := to // the next line on screen that may be line j of the commit
+	for j := at[to-1] + 1; j < len(lines); j++ {
+		for k < len(at) && at[k] == Uncommitted {
+			k++
+		}
+		if k < len(at) && at[k] == Unknown {
+			return false
+		}
+		shown := k < len(at) && at[k] == j
+		if shown {
+			k++
+		}
+		if len(bytes.TrimSpace(lines[j].Text)) == 0 {
+			continue
+		}
+		own, first := indent(lines[j].Text), indent(lines[at[from]].Text)
+		return !shown && len(own) > len(first) && bytes.HasPrefix(own, first)
+	}
+	return false
+}
+
+func indent(line []byte) []byte { return line[:len(line)-len(bytes.TrimLeft(line, " \t"))] }
+
+// decide names the last author of each declaration of a file; open tells that
+// its language has no closing line. at[i] is where line i+1 of the text on
+// screen is in the commit (Match). A declaration with a line the commit does
+// not have, or without one it has there, is not committed. One with a line that
+// was not compared, or whose last commit is the edge of a shallow clone, is
+// left out.
+func decide(b gitlist.Blamed, at []int, decls []Decl, open bool) []Item {
 	items := []Item{}
 	for _, d := range decls {
 		if d.Line < 1 || d.End < d.Line || d.Line > len(at) {
@@ -453,7 +494,8 @@ func decide(b gitlist.Blamed, at []int, decls []Decl) []Item {
 		if unknown {
 			continue
 		}
-		fresh = fresh || cut(b.Lines, at, d.Line-1, min(d.End, len(at)))
+		from, to := d.Line-1, min(d.End, len(at))
+		fresh = fresh || cut(b.Lines, at, from, to) || open && cutEnd(b.Lines, at, from, to)
 		it := Item{Line: d.Line, Col: d.Col, Uncommitted: fresh}
 		if !fresh {
 			c := b.Commits[last]

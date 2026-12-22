@@ -8,6 +8,13 @@
 //
 //	harness -dist frontend/dist -data .scratch/data-x [-addr 127.0.0.1:0] [repo]
 //
+// Every answer carries the app's content security policy (-csp off takes it
+// away, for positive controls). Nobody says yes to trusting a folder unless
+// -confirm yes is given; ConfirmStats tells how often the question came.
+// -wails <Wails' source folder> serves the page through Wails' own asset
+// server, with its scripts and window.go, for webdrive -scheme wails.
+// -vite <url> takes the page from a vite server instead of -dist.
+//
 // It prints "listening http://..." on stdout once ready.
 package main
 
@@ -90,9 +97,19 @@ func main() {
 	data := flag.String("data", "", "settings folder (required; keep it under .scratch/)")
 	name := flag.String("name", "code-reader", "app name")
 	verbose := flag.Bool("v", false, "log calls and events to stderr")
-	noPyCharm := flag.Bool("no-pycharm-font", false, "do not look for the font in PyCharm (to see the fallback state)")
+	noFont := flag.Bool("no-font-file", os.Getenv("HARNESS_NO_FONT") != "", "do not look for the reference font (to see the fallback state); also with HARNESS_NO_FONT=1")
+	pick := flag.String("pick", "", "the folder the user picks in the folder dialog; empty: cancelled")
 	modPar := flag.Int("modpar", 0, "files asked at once while making the module index (0: the default)")
+	who := &user{}
+	flag.StringVar(&who.answer, "confirm", "no", "the answer when asked whether to trust a folder: yes, no, close, error, or none for a shell that cannot ask")
+	csp := flag.String("csp", "on", "content security policy: on (the app's), off, or the text of another one")
+	wailsDir := flag.String("wails", "", "serve the page through Wails' asset server; the Wails module's folder")
+	vite := flag.String("vite", "", "take the page from this vite server instead of -dist")
 	flag.Parse()
+	confirm, err := who.confirm()
+	if err != nil {
+		log.Fatal(err)
+	}
 	if *modPar > 0 {
 		lsp.ModParallel = *modPar
 	}
@@ -100,11 +117,12 @@ func main() {
 	if *data == "" {
 		log.Fatal("-data is required")
 	}
-	var cands []string // nil: the usual PyCharm locations
-	if *noPyCharm {
-		cands = []string{}
+	var cands []fonts.Candidate // nil: the usual places
+	if *noFont {
+		cands = []fonts.Candidate{}
 	}
-	c := core.New(core.Options{Name: *name, DataDir: *data, Args: flag.Args(), FontCandidates: cands})
+	c := core.New(core.Options{Name: *name, DataDir: *data, Args: flag.Args(), FontCandidates: cands, ConfirmTrust: confirm,
+		PickFolder: func() (string, error) { return *pick, nil }})
 	h := &hub{subs: map[chan []byte]struct{}{}}
 	c.SetEmitter(h)
 
@@ -128,7 +146,7 @@ func main() {
 		case "OpenRepo":
 			return c.OpenRepo(str(0))
 		case "PickRepo":
-			return "", nil
+			return c.PickRepo()
 		case "CurrentRepo":
 			return c.CurrentRepo(), nil
 		case "RecentRepos":
@@ -147,6 +165,9 @@ func main() {
 				json.Unmarshal(args[0], &on)
 			}
 			return c.SetTrust(on)
+		case "ConfirmStats":
+			// for the tests: how often the user was asked, and what was shown
+			return who.stats(), nil
 		case "Languages":
 			return c.Languages(), nil
 		case "Definition", "References", "Implementation":
@@ -282,13 +303,30 @@ func main() {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"value": v})
 	})
-	static := http.FileServer(http.Dir(*dist))
+	mux.HandleFunc("POST /__bridge", bridge(call))
+	page := http.FileServer(http.Dir(*dist))
+	if *vite != "" {
+		if page, err = proxy(*vite); err != nil {
+			log.Fatal(err)
+		}
+	}
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".html") || r.URL.Path == "/" {
 			w.Header().Set("Cache-Control", "no-store")
 		}
-		static.ServeHTTP(w, r)
+		page.ServeHTTP(w, r)
 	}))
+	// the same two layers, in the same order, as main.go
+	mw := func(next http.Handler) http.Handler { return policy(*csp)(fonts.Middleware(c.FontChoice)(next)) }
+	handler := mw(mux)
+	if *wailsDir != "" {
+		if *vite != "" {
+			*dist = ""
+		}
+		if handler, err = wailsServer(*wailsDir, *dist, mux, mw); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -296,5 +334,5 @@ func main() {
 	}
 	fmt.Printf("listening http://%s/\n", ln.Addr())
 	os.Stdout.Sync()
-	log.Fatal(http.Serve(ln, fonts.Middleware(c.FontChoice)(mux)))
+	log.Fatal(http.Serve(ln, handler))
 }

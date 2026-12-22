@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -20,8 +21,32 @@ type App struct {
 	core *core.Core
 }
 
-// NewApp wraps a core.
-func NewApp(c *core.Core) *App { return &App{core: c} }
+// confirmTrust asks in a system dialog, outside the web view. It is not
+// exported, so it is not bound: the screen cannot call it.
+//
+// Esc is tied to No. Wails gives a button one key only, and with No as the
+// default button (Return) Esc would do nothing and the keyboard focus would
+// start on Yes; so there is no default button and Return does nothing.
+func (a *App) confirmTrust(q core.TrustQuestion) (string, error) {
+	if a.ctx == nil {
+		return "", errors.New("the window is not up yet")
+	}
+	return runtime.MessageDialog(a.ctx, runtime.MessageDialogOptions{
+		Type:         runtime.QuestionDialog,
+		Title:        q.Title,
+		Message:      q.Message,
+		Buttons:      []string{q.Yes, q.No},
+		CancelButton: q.No,
+	})
+}
+
+// pickFolder shows the system's folder dialog. Not exported, so not bound.
+func (a *App) pickFolder() (string, error) {
+	if a.ctx == nil {
+		return "", errors.New("the window is not up yet")
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "Open folder"})
+}
 
 type emitter struct{ ctx context.Context }
 
@@ -40,13 +65,11 @@ func (a *App) Info() core.AppInfo { return a.core.Info() }
 // Typography returns the typography profile and the font actually found.
 func (a *App) Typography() core.TypographyInfo { return a.core.Typography() }
 
-// OpenRepo opens a folder as the root.
+// OpenRepo opens a folder the user chose as the root.
 func (a *App) OpenRepo(path string) (core.RepoInfo, error) { return a.core.OpenRepo(path) }
 
 // PickRepo asks for a folder with the system dialog. "" means cancelled.
-func (a *App) PickRepo() (string, error) {
-	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "Open folder"})
-}
+func (a *App) PickRepo() (string, error) { return a.core.PickRepo() }
 
 // CurrentRepo returns the open repository, or null.
 func (a *App) CurrentRepo() *core.RepoInfo { return a.core.CurrentRepo() }
@@ -66,7 +89,8 @@ func (a *App) WatchFile(path, hash string) error { return a.core.WatchFile(path,
 // Trust returns whether the open folder is trusted.
 func (a *App) Trust() (core.TrustInfo, error) { return a.core.Trust() }
 
-// SetTrust trusts the open folder or takes the trust back.
+// SetTrust trusts the open folder, if the user says yes in the system dialog
+// (confirmTrust), or takes the trust back at once.
 func (a *App) SetTrust(on bool) (core.TrustInfo, error) { return a.core.SetTrust(on) }
 
 // Languages returns the language servers' states.

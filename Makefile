@@ -31,12 +31,14 @@ dev: deps
 build: deps
 	mkdir -p $(SCRATCH)/build-$(STAMP)
 	TMPDIR=$(SCRATCH)/build-$(STAMP) $(WAILS) build -trimpath
+	zsh tools/e2e/release_policy.sh build/bin/code-reader.app/Contents/MacOS/code-reader policy-$(STAMP)
 	@echo "built: build/bin/code-reader.app"
 
 test: deps
 	mkdir -p $(SCRATCH)/test-$(STAMP)/tmp $(SCRATCH)/test-$(STAMP)/data
 	test -e frontend/dist/.gitkeep || $(NPM) run build
 	TMPDIR=$(SCRATCH)/test-$(STAMP)/tmp CODE_READER_DATA_DIR=$(SCRATCH)/test-$(STAMP)/data go test ./...
+	TMPDIR=$(SCRATCH)/test-$(STAMP)/tmp go test -tags dev ./internal/webpolicy
 	TMPDIR=$(SCRATCH)/test-$(STAMP)/tmp $(NPM) test
 
 typo: frontend
@@ -52,6 +54,8 @@ e2e: frontend
 	zsh tools/e2e/modules.sh modules-$(STAMP)
 	zsh tools/e2e/reading.sh reading-$(STAMP)
 	zsh tools/e2e/author.sh author-$(STAMP)
+	zsh tools/e2e/lock.sh lock-$(STAMP)
+	zsh tools/e2e/dev.sh dev-$(STAMP)
 
 size: frontend
 	zsh tools/size/run.sh size-$(STAMP)

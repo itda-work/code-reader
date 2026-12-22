@@ -16,6 +16,9 @@ $G add -A
 $G -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
 python3 -c "import json,sys; s=json.load(open(sys.argv[1])); [x.update(eval=x['eval'].replace('SIZE_REPO', json.dumps(sys.argv[2]))) for x in s if 'eval' in x]; json.dump(s, open(sys.argv[3],'w'))" \
   $ROOT/tools/size/steps.json $REPO $OUT/steps.json
+# The steps start from the empty state and time the opening; the app opens only
+# folders the user chose, so the repository is in the recent list.
+printf '{"version":1,"recentRepos":["%s"]}\n' $REPO > $OUT/data/settings.json
 # Go side alone: time to list the files through the core
 go build -o $OUT/harness $ROOT/tools/harness
 swiftc -O -module-cache-path $OUT/mc -o $OUT/drive $ROOT/tools/webdrive/drive.swift

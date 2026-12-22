@@ -9,6 +9,7 @@ import (
 	"embed"
 	"encoding/json"
 	"log"
+	"net/http"
 	"os"
 
 	"github.com/wailsapp/wails/v2"
@@ -20,6 +21,7 @@ import (
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/settings"
+	"github.com/itda-work/code-reader/internal/webpolicy"
 )
 
 //go:embed all:frontend/dist
@@ -60,8 +62,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	c := core.New(core.Options{Name: name, DataDir: dataDir, Args: os.Args[1:]})
-	app := NewApp(c)
+	app := &App{}
+	c := core.New(core.Options{Name: name, DataDir: dataDir, Args: os.Args[1:], ConfirmTrust: app.confirmTrust, PickFolder: app.pickFolder})
+	app.core = c
 
 	// The standard menus. The Edit menu is what makes ⌘C (copy) work in the
 	// web view; the screen sees every other shortcut first.
@@ -79,8 +82,10 @@ func main() {
 		BackgroundColour: background,
 		Menu:             appMenu,
 		AssetServer: &assetserver.Options{
-			Assets:     assets,
-			Middleware: fonts.Middleware(c.FontChoice),
+			Assets: assets,
+			Middleware: func(next http.Handler) http.Handler {
+				return webpolicy.Middleware(fonts.Middleware(c.FontChoice)(next))
+			},
 		},
 		OnStartup:  app.startup,
 		OnShutdown: app.shutdown,

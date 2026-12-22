@@ -4,6 +4,18 @@
 // its own web view) and does not take focus (the process never activates).
 //
 //   drive <url> <steps.json> [-scale 1|2] [-size 1180x1980] [-out <dir>]
+//         [-scheme wails] [-host <name>] [-allow-violations]
+//
+// -scheme wails (or DRIVE_SCHEME=wails) loads the page the way the app does:
+// at wails://wails/ through a scheme handler, which passes every request on to
+// the server of <url>. With -host the page is at wails://<host>:<port of url>/,
+// as under `wails dev`. If the server put Wails' own scripts in the page
+// (harness -wails), their messages go to its /__bridge, answers come back with
+// evaluateJavaScript, and events are read from /api/events, as in the app.
+//
+// Breaches of the page's content security policy are listed in the result
+// ("violations"), and the run fails if there is one, unless
+// -allow-violations says the test makes them itself.
 //
 // steps.json is an array; each step is one of
 //   {"eval": "<async function body>", "save": "name"}   run JS (may await); "return x" saves x
@@ -28,6 +40,9 @@ var scale: CGFloat = 2
 var size = NSSize(width: 1180, height: 1980)
 var outDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 var positional: [String] = []
+var scheme = ProcessInfo.processInfo.environment["DRIVE_SCHEME"] ?? "http"
+var pageHost: String?
+var allowViolations = false
 while !argv.isEmpty {
     let a = argv.removeFirst()
     switch a {
@@ -36,11 +51,32 @@ while !argv.isEmpty {
         let p = argv.removeFirst().split(separator: "x").compactMap { Double($0) }
         size = NSSize(width: p[0], height: p[1])
     case "-out": outDir = URL(fileURLWithPath: argv.removeFirst(), isDirectory: true)
+    case "-scheme": scheme = argv.removeFirst()
+    case "-host": pageHost = argv.removeFirst()
+    case "-allow-violations": allowViolations = true
     default: positional.append(a)
     }
 }
-if positional.count != 2 { fail("usage: drive <url> <steps.json> [-scale N] [-size WxH] [-out dir]") }
-let url: URL = URL(string: positional[0]) ?? { fail("bad url") }()
+if positional.count != 2 { fail("usage: drive <url> <steps.json> [-scale N] [-size WxH] [-out dir] [-scheme wails] [-host name] [-allow-violations]") }
+if scheme != "http" && scheme != "wails" { fail("unknown scheme \(scheme)") }
+/// The server, always over http; the page's own address may differ (-scheme).
+let server: URLComponents = URLComponents(string: positional[0]) ?? { fail("bad url") }()
+let url: URL = {
+    var u = server
+    if scheme == "wails" {
+        u.scheme = "wails"
+        u.host = pageHost ?? "wails"
+        if pageHost == nil { u.port = nil }
+    }
+    return u.url ?? { fail("bad url") }()
+}()
+func serverURL(_ path: String, _ query: String? = nil) -> URL {
+    var u = server
+    u.percentEncodedPath = path
+    u.percentEncodedQuery = query
+    u.fragment = nil
+    return u.url!
+}
 let steps: [[String: Any]] = {
     guard let data = FileManager.default.contents(atPath: positional[1]),
           let v = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
@@ -69,7 +105,121 @@ func callScale(_ web: WKWebView, _ s: CGFloat) {
     unsafeBitCast(method_getImplementation(m), to: Fn.self)(web, sel, s)
 }
 
+/// Answers wails:// requests from the http server, piece by piece (so that a
+/// stream of events arrives as it is sent).
+final class SchemeProxy: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
+    private var tasks: [Int: WKURLSchemeTask] = [:]
+    private lazy var session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.urlCache = nil
+        c.timeoutIntervalForRequest = 3600
+        c.httpMaximumConnectionsPerHost = 32
+        return URLSession(configuration: c, delegate: self, delegateQueue: .main)
+    }()
+
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        let from = URLComponents(url: task.request.url!, resolvingAgainstBaseURL: false)!
+        var req = URLRequest(url: serverURL(from.percentEncodedPath, from.percentEncodedQuery))
+        req.httpMethod = task.request.httpMethod
+        for (k, v) in task.request.allHTTPHeaderFields ?? [:] { req.setValue(v, forHTTPHeaderField: k) }
+        req.httpBody = task.request.httpBody
+        if req.httpBody == nil, let s = task.request.httpBodyStream { req.httpBodyStream = s }
+        let t = session.dataTask(with: req)
+        tasks[t.taskIdentifier] = task
+        t.resume()
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        for (id, t) in tasks where t === task {
+            tasks[id] = nil
+            session.getAllTasks { all in all.first { $0.taskIdentifier == id }?.cancel() }
+        }
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let t = tasks[dataTask.taskIdentifier], let r = response as? HTTPURLResponse {
+            var h: [String: String] = [:]
+            for (k, v) in r.allHeaderFields { h["\(k)"] = "\(v)" }
+            t.didReceive(HTTPURLResponse(url: t.request.url!, statusCode: r.statusCode, httpVersion: "HTTP/1.1", headerFields: h)!)
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        tasks[dataTask.taskIdentifier]?.didReceive(data)
+    }
+
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let t = tasks.removeValue(forKey: task.taskIdentifier) else { return }
+        if let e = error { t.didFailWithError(e) } else { t.didFinish() }
+    }
+}
+
+/// What Wails does on the app's side of its scripts, as in the
+/// darwin/WailsContext.m and frontend.go of its source.
+final class WailsBridge: NSObject, WKScriptMessageHandler, URLSessionDataDelegate {
+    weak var web: WKWebView?
+    private var buffer = Data()
+    private lazy var events = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: .main)
+
+    /// A Go string as a JavaScript string literal.
+    private func literal(_ s: String) -> String {
+        let a = String(data: try! JSONSerialization.data(withJSONObject: [s]), encoding: .utf8)!
+        return String(a.dropFirst().dropLast())
+    }
+
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Wails refuses other frames and pages that are not its own
+        guard message.frameInfo.isMainFrame, let from = message.frameInfo.request.url,
+              from.scheme == url.scheme, from.host == url.host, from.port == url.port,
+              let body = message.body as? String else { return }
+        var req = URLRequest(url: serverURL("/__bridge"), timeoutInterval: 3600)
+        req.httpMethod = "POST"
+        req.httpBody = Data(body.utf8)
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let d = data, !d.isEmpty, let s = String(data: d, encoding: .utf8) else { return }
+            DispatchQueue.main.async { self.web?.evaluateJavaScript("window.wails.Callback(\(self.literal(s)));", completionHandler: nil) }
+        }.resume()
+    }
+
+    func listen() {
+        var req = URLRequest(url: serverURL("/api/events"), timeoutInterval: 3600)
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        events.dataTask(with: req).resume()
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        buffer.append(data)
+        while let end = buffer.range(of: Data("\n\n".utf8)) {
+            let part = String(data: buffer.subdata(in: buffer.startIndex..<end.lowerBound), encoding: .utf8) ?? ""
+            buffer.removeSubrange(buffer.startIndex..<end.upperBound)
+            guard part.hasPrefix("data: "),
+                  let e = try? JSONSerialization.jsonObject(with: Data(part.dropFirst(6).utf8)) as? [String: Any],
+                  let out = try? JSONSerialization.data(withJSONObject: ["name": e["name"]!, "data": [e["data"]!]]) else { continue }
+            web?.evaluateJavaScript("window.wails && window.wails.EventsNotify(\(literal(String(data: out, encoding: .utf8)!)));", completionHandler: nil)
+        }
+    }
+}
+
+/// Collects breaches of the content security policy, from a world of its own:
+/// the page sees neither the listener nor the message handler.
+final class Violations: NSObject, WKScriptMessageHandler {
+    static let world = WKContentWorld.world(name: "drive")
+    static let script = """
+    document.addEventListener('securitypolicyviolation', (e) => window.webkit.messageHandlers.violation.postMessage({
+      directive: e.effectiveDirective, blocked: e.blockedURI, source: e.sourceFile, line: e.lineNumber, sample: e.sample }), true);
+    """
+    var list: [[String: Any]] = []
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let v = message.body as? [String: Any] { list.append(v) }
+    }
+}
+
 final class Driver: NSObject, WKNavigationDelegate {
+    let violations = Violations()
+    let proxy = SchemeProxy()
+    let bridge = WailsBridge()
     let web: WKWebView
     let window: NSWindow
     var index = 0
@@ -84,6 +234,13 @@ final class Driver: NSObject, WKNavigationDelegate {
         callBool(prefs, "_setHiddenPageDOMTimerThrottlingEnabled:", false)
         callBool(prefs, "_setHiddenPageDOMTimerThrottlingAutoIncreases:", false)
         callBool(prefs, "_setPageVisibilityBasedProcessSuppressionEnabled:", false)
+        conf.userContentController.addUserScript(WKUserScript(source: Violations.script, injectionTime: .atDocumentStart,
+                                                              forMainFrameOnly: false, in: Violations.world))
+        conf.userContentController.add(violations, contentWorld: Violations.world, name: "violation")
+        if scheme == "wails" {
+            conf.setURLSchemeHandler(proxy, forURLScheme: "wails")
+            conf.userContentController.add(bridge, name: "external")
+        }
         web = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: conf)
         window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -30000, y: -30000), size: size),
                           styleMask: [.borderless], backing: .buffered, defer: false)
@@ -105,23 +262,36 @@ final class Driver: NSObject, WKNavigationDelegate {
     }
 
     func start() {
+        if scheme == "wails" {
+            bridge.web = web
+            bridge.listen()
+        }
         web.load(URLRequest(url: url))
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if index == 0 && results.isEmpty { run() }
+        if !loaded { loaded = true; run() }
     }
 
+    // Only the first load has to succeed. A later one that fails (a test that
+    // tries to leave the page) leaves the page as it was.
+    var loaded = false
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        fail("load failed: \(error)")
+        if !loaded { fail("load failed: \(error)") }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        fail("load failed: \(error)")
+        if !loaded { fail("load failed: \(error)") }
     }
 
-    func finish(ok: Bool, error: String? = nil) {
-        var out: [String: Any] = ["ok": ok, "steps": results, "saved": saved,
+    func finish(ok passed: Bool, error: String? = nil) {
+        var ok = passed, error = error
+        if ok && !allowViolations && !violations.list.isEmpty {
+            ok = false
+            error = "\(violations.list.count) breach(es) of the content security policy, first: \(violations.list[0])"
+        }
+        var out: [String: Any] = ["ok": ok, "steps": results, "saved": saved, "violations": violations.list, "url": url.absoluteString,
                                   "elapsedMs": Int(Date().timeIntervalSince(started) * 1000)]
         if let e = error { out["error"] = e }
         let data = try! JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])

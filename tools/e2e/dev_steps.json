@@ -1,0 +1,63 @@
+[
+ {
+  "label": "the screen comes up from vite",
+  "wait": "document.body.dataset.ready === '1' && document.querySelector('.tree .row[data-path=\"app.py\"]')",
+  "timeout": 30000
+ },
+ {
+  "label": "let vite finish preparing packages (it may load the page again)",
+  "sleep": 2500
+ },
+ {
+  "label": "open a file",
+  "wait": "document.body.dataset.ready === '1' && (document.querySelector('.cm-line') || document.querySelector('.tree .row[data-path=\"app.py\"]')?.click())",
+  "timeout": 15000
+ },
+ {
+  "label": "page",
+  "eval": "window.__mark = 1; return { href: location.href, styled: getComputedStyle(document.querySelector('.cm-editor')).display }",
+  "save": "page"
+ },
+ {
+  "label": "a hot update",
+  "sh": "echo update >> \"$E2E_OUT/cmd\""
+ },
+ {
+  "label": "time for the page to ask for the changed module (dev_server.mjs logs it)",
+  "sleep": 1500
+ },
+ {
+  "label": "without loading the page again",
+  "eval": "return window.__mark === 1",
+  "save": "kept"
+ },
+ {
+  "label": "a full reload",
+  "sh": "echo reload >> \"$E2E_OUT/cmd\""
+ },
+ {
+  "label": "the page was loaded again",
+  "wait": "window.__mark === undefined && document.body.dataset.ready === '1'",
+  "timeout": 5000,
+  "optional": true,
+  "save": "reloadMs"
+ },
+ {
+  "label": "mark again",
+  "eval": "window.__mark = 1; await new Promise((r) => setTimeout(r, 500)); return 1"
+ },
+ {
+  "label": "vite stops and comes back",
+  "sh": "echo restart >> \"$E2E_OUT/cmd\""
+ },
+ {
+  "label": "the page came back by itself",
+  "wait": "window.__mark === undefined && document.body.dataset.ready === '1'",
+  "timeout": 9000,
+  "optional": true,
+  "save": "restartMs"
+ },
+ {
+  "snapshot": "dev.png"
+ }
+]

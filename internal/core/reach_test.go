@@ -21,7 +21,7 @@ func buildCanary(canary, name string) string {
 func trustAndSettle(t *testing.T, dir, file string) (*Core, lsp.Status) {
 	t.Helper()
 	c, _ := newTrustCore(t)
-	if _, err := c.OpenRepo(dir); err != nil {
+	if _, err := pickAndOpen(t, c, dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.SetTrust(true); err != nil {

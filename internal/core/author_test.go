@@ -47,7 +47,7 @@ func TestLastAuthors(t *testing.T) {
 	}
 	ev := &eventLog{}
 	c.SetEmitter(ev)
-	c.OpenRepo(dir)
+	pickAndOpen(t, c, dir)
 	ask := func() author.Answer {
 		f, err := c.ReadFile("notes.rs")
 		if err != nil {

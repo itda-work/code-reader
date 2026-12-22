@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/repo"
 )
 
@@ -35,7 +36,7 @@ func TestCoreFlow(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "main.rs"), []byte("fn main() {}\n"), 0o644)
 
-	c := New(Options{Name: "reader", DataDir: data, Args: []string{"-flag", dir}, FontCandidates: []string{},
+	c := New(Options{Name: "reader", DataDir: data, Args: []string{"-flag", dir}, FontCandidates: []fonts.Candidate{},
 		WatchInterval: 20 * time.Millisecond})
 	defer c.Close()
 	ev := &events{}

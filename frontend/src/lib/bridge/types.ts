@@ -24,7 +24,8 @@ export interface TypographyProfile {
 export interface FontChoice {
   family: string;
   url: string;
-  source: "settings" | "pycharm" | "system";
+  /** Where the file was found; user and machine are the font folders. */
+  source: "settings" | "pycharm" | "user" | "machine" | "system";
   fallback: boolean;
   wanted: string;
   file: string;

@@ -333,8 +333,24 @@
     langs = next;
   }
 
+  // Trusting asks in a system dialog first (the core does). One click, one
+  // question: a second click before the dialog is up is not a request.
+  let trustAsking = false;
+
   async function setTrust(on: boolean) {
-    trustInfo = await backend.setTrust(on);
+    if (on) {
+      if (trustAsking) return;
+      trustAsking = true;
+    }
+    try {
+      trustInfo = await backend.setTrust(on);
+    } catch (e) {
+      say(`신뢰를 바꾸지 못했습니다: ${(e as Error).message ?? e}`);
+      return;
+    } finally {
+      if (on) trustAsking = false;
+    }
+    if (on && !trustInfo.trusted) return; // cancelled: the band stays as it was
     code?.refreshLinks();
     trustForAuthors();
     notice = "";

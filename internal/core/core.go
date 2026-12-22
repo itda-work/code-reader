@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/itda-work/code-reader/internal/author"
@@ -61,13 +62,15 @@ type TypographyInfo struct {
 
 // Options configure a Core.
 type Options struct {
-	Name           string   // app name shown on screen
-	DataDir        string   // settings folder
-	Args           []string // command-line arguments after the program name
-	FontCandidates []string // nil means the PyCharm locations for this user
+	Name           string            // app name shown on screen
+	DataDir        string            // settings folder
+	Args           []string          // command-line arguments after the program name
+	FontCandidates []fonts.Candidate // nil means the usual places for this user
 	WatchInterval  time.Duration
 	TreeInterval   time.Duration // how often language-relevant files are checked for changes
 	Finder         *lsp.Finder   // nil: look for language servers in the usual places
+	ConfirmTrust   ConfirmTrust  // asks the user before a folder is trusted; nil: no folder can be trusted
+	PickFolder     PickFolder    // the folder dialog; nil: nothing can be picked
 }
 
 // Core holds the open repository and settings.
@@ -81,12 +84,14 @@ type Core struct {
 	trust   *trust.Store
 	dataDir string
 	opts    Options
+	asking  atomic.Bool // the user is being asked whether to trust a folder
 
-	mu   sync.Mutex
-	repo *repo.Repo
-	lsp  *lsp.Manager
-	who  *author.Reader
-	typo TypographyInfo
+	mu     sync.Mutex
+	repo   *repo.Repo
+	lsp    *lsp.Manager
+	who    *author.Reader
+	typo   TypographyInfo
+	chosen []string // real paths of the folders the user named in this run
 
 	searchID   int
 	searchStop context.CancelFunc
@@ -102,7 +107,7 @@ func New(o Options) *Core {
 	cands := o.FontCandidates
 	if cands == nil {
 		home, _ := os.UserHomeDir()
-		cands = fonts.PyCharmCandidates(home)
+		cands = fonts.Candidates(home)
 	}
 	c.typo = TypographyInfo{
 		Profile: st.Typography,
@@ -111,6 +116,7 @@ func New(o Options) *Core {
 	for _, a := range o.Args {
 		if a != "" && a[0] != '-' {
 			c.initial = a
+			c.chosen = append(c.chosen, realPath(a))
 			break
 		}
 	}
@@ -144,16 +150,20 @@ func (c *Core) Typography() TypographyInfo {
 	return c.typo
 }
 
-// OpenRepo opens dir as the root and remembers it in the recent list.
+// OpenRepo opens dir as the root and remembers it in the recent list. Only a
+// folder the user chose is opened (mayOpen); any other gives ErrNotChosen.
 func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
-	if len(dir) > 1 && dir[0] == '~' && dir[1] == '/' {
-		if home, err := os.UserHomeDir(); err == nil {
-			dir = filepath.Join(home, dir[2:])
-		}
+	real := realPath(dir)
+	if !c.mayOpen(real) {
+		return RepoInfo{}, ErrNotChosen
 	}
-	r, err := repo.Open(dir)
+	r, err := repo.Open(real)
 	if err != nil {
 		return RepoInfo{}, err
+	}
+	if r.Path() != real { // a link was put there just now
+		r.Close()
+		return RepoInfo{}, ErrNotChosen
 	}
 	c.watcher.Stop()
 	c.CancelSearch()
@@ -340,10 +350,31 @@ func (c *Core) Trust() (TrustInfo, error) {
 
 // SetTrust trusts the open folder or takes the trust back (which stops its
 // language servers and drops what was read of its history).
+//
+// Trusting asks the user first (Options.ConfirmTrust) and waits for the
+// answer; anything but yes leaves the folder as it was and is not an error.
+// So a call from a script on the screen can only make the question appear.
+// Taking trust back, and a folder already trusted, ask nothing.
 func (c *Core) SetTrust(on bool) (TrustInfo, error) {
-	m := c.manager()
-	if m == nil {
+	c.mu.Lock()
+	m, r := c.lsp, c.repo
+	c.mu.Unlock()
+	if m == nil || r == nil {
 		return TrustInfo{}, ErrNoRepo
+	}
+	if on {
+		if m.Trusted() {
+			return c.Trust()
+		}
+		yes, err := c.askTrust(r.Path())
+		if err != nil {
+			return TrustInfo{}, err
+		}
+		// The answer is for the folder that was shown: if another one was
+		// opened meanwhile, or the path now leads elsewhere, it is dropped.
+		if !yes || c.manager() != m || !sameFolder(r.Path()) {
+			return c.Trust()
+		}
 	}
 	err := m.SetTrust(on)
 	if w := c.authors(); w != nil && !on {

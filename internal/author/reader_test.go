@@ -221,8 +221,74 @@ impl T {
 	}
 	// past the limits of the comparison nothing is said, lines missing or not
 	b := gitlist.Blamed{Commits: []gitlist.Commit{{Hash: strings.Repeat("a", 40), Author: "Ann"}}, Lines: make([]gitlist.Line, 9)}
-	if got := decide(b, []int{0, 3, Unknown, 8}, []Decl{{Line: 1, End: 4}}); len(got) != 0 {
+	if got := decide(b, []int{0, 3, Unknown, 8}, []Decl{{Line: 1, End: 4}}, false); len(got) != 0 {
 		t.Errorf("not compared: %+v", got)
+	}
+}
+
+// Python declarations have no closing line: what went from their end is just
+// after the last line left. Lines missing there are theirs when the first one
+// is indented deeper than the declaration.
+func TestPythonEndTakenOut(t *testing.T) {
+	const old = `def one():
+    a = 1
+
+    return a
+
+
+class A:
+    def m(self):
+        x = 1
+        return x
+
+    def n(self):
+        return 2
+
+
+print(one())
+
+
+def last():
+    y = 1
+    return y
+`
+	const tabs = "def one():\n\ta = 1\n\treturn a\n\n\ndef two():\n\treturn 2\n"
+	const mixed = "class A:\n\tdef m(self):\n\t\tx = 1\n        return x\n\n\tz = 1\n"
+	all := [][2]int{{1, 4}, {7, 13}, {8, 10}, {12, 13}, {19, 21}}
+	for _, c := range []struct {
+		name, old, out string // out is taken out of old, once
+		ranges         [][2]int
+		want           string
+		rust           string // the same text as a Rust file; "" when it is the same
+	}{
+		{"nothing (control)", old, "", all, "1:Ann 7:Ann 8:Ann 12:Ann 19:Ann", ""},
+		{"a function's last line", old, "    return a\n", [][2]int{{1, 2}, {6, 12}, {18, 20}}, "1:+ 6:Ann 18:Ann", "1:Ann 6:Ann 18:Ann"},
+		{"with the empty line before it", old, "\n    return a\n", [][2]int{{1, 2}, {5, 11}}, "1:+ 5:Ann", "1:Ann 5:Ann"},
+		{"a method's last line, in the middle of the class", old, "        return x\n", [][2]int{{1, 4}, {7, 12}, {8, 9}, {11, 12}}, "1:Ann 7:+ 8:+ 11:Ann", "1:Ann 7:+ 8:Ann 11:Ann"},
+		{"the last method's only line", old, "        return 2\n", [][2]int{{7, 12}, {8, 10}, {12, 12}}, "7:+ 8:Ann 12:+", "7:Ann 8:Ann 12:Ann"},
+		{"the last method whole", old, "    def n(self):\n        return 2\n", [][2]int{{7, 10}, {8, 10}}, "7:+ 8:Ann", "7:Ann 8:Ann"},
+		{"a statement after the class", old, "print(one())\n", [][2]int{{7, 13}, {12, 13}, {18, 20}}, "7:Ann 12:Ann 18:Ann", ""},
+		{"the neighbour after it, whole", old, "class A:\n    def m(self):\n        x = 1\n        return x\n\n    def n(self):\n        return 2\n\n\n", [][2]int{{1, 4}, {10, 12}}, "1:Ann 10:Ann", ""},
+		{"at the end of the file", old, "    return y\n", [][2]int{{1, 4}, {19, 20}}, "1:Ann 19:+", "1:Ann 19:Ann"},
+		{"the last function whole", old, "\n\ndef last():\n    y = 1\n    return y\n", [][2]int{{7, 13}, {12, 13}}, "7:Ann 12:Ann", ""},
+		{"tabs", tabs, "\treturn a\n", [][2]int{{1, 2}, {5, 6}}, "1:+ 5:Ann", "1:Ann 5:Ann"},
+		{"tabs and spaces that cannot be compared", mixed, "        return x\n", [][2]int{{2, 3}}, "2:Ann", ""},
+	} {
+		for _, eol := range []string{"\n", "\r\n"} {
+			dir := newRepo(t)
+			put(t, dir, "a.py", c.old)
+			put(t, dir, "a.rs", c.old)
+			commit(t, dir, "Ann", 0, "one")
+			e := reader(t, dir, true)
+			now := strings.ReplaceAll(strings.Replace(c.old, c.out, "", 1), "\n", eol)
+			put(t, dir, "a.py", now)
+			put(t, dir, "a.rs", now)
+			e.want(fmt.Sprintf("%s %q", c.name, eol), "final "+c.want, e.ask("a.py", c.ranges...))
+			if c.rust == "" {
+				c.rust = c.want
+			}
+			e.want(fmt.Sprintf("%s %q, a Rust file", c.name, eol), "final "+c.rust, e.ask("a.rs", c.ranges...))
+		}
 	}
 }
 

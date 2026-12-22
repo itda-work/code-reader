@@ -29,7 +29,7 @@ $G -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
 
 go build -o $OUT/harness $ROOT/tools/harness
 swiftc -O -module-cache-path $OUT/mc -o $OUT/drive $ROOT/tools/webdrive/drive.swift
-$OUT/harness -v -dist $ROOT/frontend/dist -data $OUT/data $E2E_REPO > $OUT/harness.log 2>&1 &
+$OUT/harness -v -confirm yes -dist $ROOT/frontend/dist -data $OUT/data $E2E_REPO > $OUT/harness.log 2>&1 &
 HPID=$!
 trap 'kill $HPID $CPID 2>/dev/null || true' EXIT
 export E2E_HPID=$HPID
@@ -40,6 +40,18 @@ done
 $OUT/drive "${URL}?harness=1&port=$PORT" ${READING_STEPS:-$ROOT/tools/e2e/reading_steps.json} -scale 2 -size 1280x800 -out $OUT > $OUT/result.json && ok=1 || ok=0
 KIDS=($(awk '{print $2}' $OUT/servers-running.txt 2>/dev/null) $(ps -axo ppid=,pid= | awk -v p=$HPID '$1==p {print $2}'))
 echo "language server processes before kill -9 of the harness: ${KIDS[*]:-none}"
+kill -9 $HPID 2>/dev/null || true
+wait $HPID 2>/dev/null || true
+# The control, on a page without the content security policy (which would stop
+# the requests by itself) and in a folder nobody trusts.
+mkdir -p $OUT/data-control
+$OUT/harness -csp off -dist $ROOT/frontend/dist -data $OUT/data-control $E2E_REPO > $OUT/harness-control.log 2>&1 &
+HPID=$!
+URL=
+for i in {1..100}; do
+  URL=$(sed -n 's/^listening //p' $OUT/harness-control.log); [[ -n $URL ]] && break; sleep 0.05
+done
+$OUT/drive "${URL}?harness=1" $ROOT/tools/e2e/reading_control.json -scale 2 -size 1280x800 -out $OUT > $OUT/result-control.json || { echo "E2E FAIL: the control run"; ok=0; }
 kill -9 $HPID 2>/dev/null || true
 wait $HPID 2>/dev/null || true
 kill $CPID 2>/dev/null || true
@@ -57,12 +69,14 @@ for k in $KIDS; do ps -p $k > /dev/null 2>&1 && left=$((left+1)); done
 echo "of ${#KIDS} language server processes, left 2s after kill -9: $left"
 [[ $left == 0 ]] || ok=0
 # nothing loaded: no request before or after pressing the links and pictures
-# of the typeset comment, and the same comment as HTML (the positive control)
-# does make requests to the counter
-if [[ -f $OUT/count-0.txt ]]; then
-  c0=$(<$OUT/count-0.txt) c1=$(<$OUT/count-1.txt) c2=$(<$OUT/count-2.txt)
-  echo "requests: before pressing $c0, after pressing $c1, after the innerHTML control $c2"
-  [[ $c0 == 0 && $c1 == 0 && $c2 -gt 0 ]] || { echo "E2E FAIL: request counts"; ok=0; }
+# of the typeset comment, none either without the policy, and the same comment
+# as HTML (the positive control) does make requests to the counter
+if [[ -f $OUT/count-0.txt && -f $OUT/count-2.txt ]]; then
+  c0=$(<$OUT/count-0.txt) c1=$(<$OUT/count-1.txt) c1b=$(<$OUT/count-1b.txt) c2=$(<$OUT/count-2.txt)
+  echo "requests: before pressing $c0, after pressing $c1, the same without the policy $c1b, after the innerHTML control $c2"
+  [[ $c0 == 0 && $c1 == 0 && $c1b == 0 && $c2 -gt 0 ]] || { echo "E2E FAIL: request counts"; ok=0; }
+else
+  echo "E2E FAIL: no request counts"; ok=0
 fi
 # the peek did not show the outside file, which can be read (positive control)
 if [[ -f $OUT/outside-read.txt ]]; then
