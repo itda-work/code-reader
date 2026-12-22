@@ -5,6 +5,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/itda-work/code-reader/internal/author"
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/repo"
@@ -119,6 +120,11 @@ func (a *App) InlayTypes(path string, from, to int) (lsp.HintAnswer, error) {
 
 // Semantic returns the semantic marks of path.
 func (a *App) Semantic(path string) (lsp.MarkAnswer, error) { return a.core.Semantic(path) }
+
+// LastAuthors tells who last changed each of the given declarations of path.
+func (a *App) LastAuthors(path, hash string, decls []author.Decl) (author.Answer, error) {
+	return a.core.LastAuthors(path, hash, decls)
+}
 
 // Inlays returns which inlays are drawn.
 func (a *App) Inlays() settings.Inlays { return a.core.Inlays() }

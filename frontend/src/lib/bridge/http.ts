@@ -30,6 +30,7 @@ export function httpBackend(): Backend {
   const resultListeners = new Set<(r: SearchResults) => void>();
   const doneListeners = new Set<(d: SearchDone) => void>();
   const modListeners = new Set<(p: ModProgress) => void>();
+  const gitListeners = new Set<() => void>();
   let source: EventSource | null = null;
   const ensure = () => {
     if (source) return;
@@ -40,6 +41,7 @@ export function httpBackend(): Backend {
       if (msg.name === "lsp:status") langListeners.forEach((cb) => cb(msg.data));
       if (msg.name === "lsp:changed") changeListeners.forEach((cb) => cb(msg.data));
       if (msg.name === "lsp:modules") modListeners.forEach((cb) => cb(msg.data));
+      if (msg.name === "git:changed") gitListeners.forEach((cb) => cb());
       if (msg.name === "search:results") resultListeners.forEach((cb) => cb({ ...msg.data, matches: msg.data.matches ?? [] }));
       if (msg.name === "search:done") doneListeners.forEach((cb) => cb(msg.data));
     };
@@ -105,6 +107,11 @@ export function httpBackend(): Backend {
       const a = await call<any>("Semantic", p);
       return { ...a, marks: a.marks ?? [] };
     },
+    lastAuthors: async (p, h, decls) => {
+      const a = await call<any>("LastAuthors", p, h, decls);
+      return { ...a, items: a.items ?? [] };
+    },
+    onGitChanged: on(gitListeners),
     inlays: () => call("Inlays"),
     setInlays: (v) => call("SetInlays", v),
     view: () => call("View"),

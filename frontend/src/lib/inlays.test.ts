@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { CountAnswer, HintAnswer, Location, MarkAnswer, Position, SymbolItem } from "./bridge/types";
-import { BLOCK, declsIn, fnv32a, lineOf, OverlayController, previewParts, stillThere, symbolPath, type Shown } from "./inlays";
+import type { AuthorAnswer, CountAnswer, Decl, HintAnswer, Location, MarkAnswer, Position, SymbolItem } from "./bridge/types";
+import { AuthorController, BLOCK, declRanges, declsIn, fnv32a, lineOf, OverlayController, previewParts, stillThere, symbolPath, type Shown } from "./inlays";
 
 const loc = (sl: number, sc: number, el: number): Location => ({ path: "a.rs", start: { line: sl, col: sc }, end: { line: el, col: 0 } });
 const sym = (name: string, kind: string, sl: number, el: number, children?: SymbolItem[]): SymbolItem =>
@@ -140,6 +140,117 @@ describe("OverlayController", () => {
     c.visible(1, 30, declsIn(outline, 1, 30), { counts: false, types: false, marks: true });
     await f.flush();
     expect(f.log).toEqual(["marks"]);
+  });
+});
+
+describe("declRanges", () => {
+  it("gives every counted declaration with its last line", () => {
+    expect(declRanges(outline).map((d) => [d.line, d.end])).toEqual([[3, 5], [9, 11], [14, 18], [22, 24], [27, 39]]); // ends at column 0
+    const s = sym("f", "function", 2, 4);
+    s.location.end.col = 1;
+    expect(declRanges([s])).toEqual([{ line: 2, col: 4, end: 4 }]);
+  });
+});
+
+describe("AuthorController", () => {
+  const decls: Decl[] = [{ line: 1, col: 3, end: 2 }];
+  /** Questions wait until answered by hand, in any order. */
+  function setup() {
+    const waiting: { path: string; hash: string; answer: (name: string, over?: Partial<AuthorAnswer>) => void; fail: () => void }[] = [];
+    const drawn: string[] = [];
+    const notes: string[] = [];
+    const c = new AuthorController({
+      lastAuthors: (path, hash) => new Promise<AuthorAnswer>((res, rej) => waiting.push({
+        path, hash, fail: () => rej(new Error("x")),
+        answer: (name, over) => res({ state: "final", hash, items: [{ line: 1, col: 3, name }], ...over }),
+      })),
+    }, (items, note) => { drawn.push(items.map((i) => i.name).join()); notes.push(note); });
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    return { c, waiting, drawn, notes, tick, last: () => drawn[drawn.length - 1] };
+  }
+
+  it("drops an answer for another file, for other content, and for an earlier HEAD", async () => {
+    const t = setup();
+    t.c.setText("a.rs", "h1");
+    t.c.ask(decls);
+    t.waiting[0].answer("Ann");
+    await t.tick();
+    expect(t.last()).toBe("Ann"); // control: in time, it is used
+    t.c.ask(decls);
+    t.c.setText("b.rs", "h2");
+    t.waiting[1].answer("Late");
+    await t.tick();
+    expect(t.last()).toBe("");
+    t.c.ask(decls);
+    t.c.setText("b.rs", "h3");
+    t.waiting[2].answer("Late");
+    await t.tick();
+    expect(t.last()).toBe("");
+    // HEAD moved: asked again; the first answer comes after the second
+    t.c.ask(decls);
+    t.c.ask(decls);
+    t.waiting[4].answer("New");
+    await t.tick();
+    t.waiting[3].answer("Old");
+    await t.tick();
+    expect(t.last()).toBe("New");
+    expect(t.drawn.includes("Late") || t.drawn.includes("Old")).toBe(false);
+  });
+
+  it("keeps the names while HEAD's answer is on its way, and drops them with forget()", async () => {
+    const t = setup();
+    t.c.setText("a.rs", "h1");
+    t.c.ask(decls);
+    t.waiting[0].answer("Ann");
+    await t.tick();
+    const n = t.drawn.length;
+    t.c.ask(decls);
+    await t.tick();
+    expect(t.drawn.length).toBe(n);
+    t.c.forget();
+    expect(t.last()).toBe("");
+    t.waiting[1].answer("Late");
+    await t.tick();
+    expect(t.last()).toBe("");
+  });
+
+  it("says why only when history could not be read", async () => {
+    const t = setup();
+    t.c.setText("a.rs", "h1");
+    for (const state of ["none", "untrusted", "stale", "canceled"] as const) {
+      t.c.ask(decls);
+      t.waiting[t.waiting.length - 1].answer("x", { state, reason: "까닭" });
+      await t.tick();
+      expect([t.last(), t.notes[t.notes.length - 1]]).toEqual(["", ""]);
+    }
+    t.c.ask(decls);
+    t.waiting[t.waiting.length - 1].answer("x", { state: "failed", reason: "까닭" });
+    await t.tick();
+    expect([t.last(), t.notes[t.notes.length - 1]]).toEqual(["", "까닭"]);
+    t.c.ask(decls);
+    t.waiting[t.waiting.length - 1].fail();
+    await t.tick();
+    expect(t.notes[t.notes.length - 1]).not.toBe("");
+  });
+
+  it("asks nothing without a file", () => {
+    const t = setup();
+    t.c.ask(decls);
+    expect(t.c.asked).toBe(0);
+  });
+
+  it("is not waited for by the counts", async () => {
+    const f = fakeAsker();
+    const t = setup();
+    let shown: Shown | null = null;
+    const o = new OverlayController(f.asker, (s) => (shown = s));
+    o.setFile("a.rs");
+    t.c.setText("a.rs", "h1");
+    t.c.ask(decls); // never answered
+    o.visible(1, 30, declsIn(outline, 1, 30), all);
+    await f.flush();
+    expect(shown!.counts.size).toBe(5);
+    expect(t.last()).toBe("");
   });
 });
 

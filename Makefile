@@ -51,6 +51,7 @@ e2e: frontend
 	zsh tools/e2e/relations.sh relations-$(STAMP)
 	zsh tools/e2e/modules.sh modules-$(STAMP)
 	zsh tools/e2e/reading.sh reading-$(STAMP)
+	zsh tools/e2e/author.sh author-$(STAMP)
 
 size: frontend
 	zsh tools/size/run.sh size-$(STAMP)

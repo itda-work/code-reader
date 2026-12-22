@@ -4,13 +4,18 @@
 //
 // Policy today (the #16 recommendation): ask once per folder, remember the
 // answer by the folder's real path, let the user take it back. Until a folder
-// is trusted no language server is started for it; the language server
-// package checks Trusted immediately before starting a process.
+// is trusted no language server is started for it and no git object is read;
+// the language server package checks Trusted immediately before starting a
+// process.
 //
-// Trusting a folder means its build scripts, proc macros and the tools it
-// names may run on this machine when a language server analyses it. The app
-// and the language servers still do not write to the folder and do not reach
-// the network (see internal/lsp for how).
+// Trusting a folder means two things. Its build scripts, proc macros and the
+// tools it names may run on this machine when a language server analyses it.
+// And its git history is read (internal/gitlist checks Trusted immediately
+// before starting git for it), wherever the repository says its objects are,
+// also outside the folder; reading history does not run the filters, diff or
+// signature programs the repository names. The app and the language servers
+// still do not write to the folder and do not reach the network (see
+// internal/lsp and internal/gitlist for how).
 package trust
 
 import (
@@ -30,15 +35,16 @@ const FileName = "trust.json"
 // Policy names the policy in force, for the screen and the report.
 const Policy = "ask-once-per-folder"
 
-// Consequences lists, in the words shown on the trust band, what may run once
-// a folder is trusted. Kept here so the policy and its description change
-// together.
+// Consequences lists, in the words shown on the trust band, what may run and
+// what is read once a folder is trusted. Kept here so the policy and its
+// description change together.
 func Consequences() []string {
 	return []string{
 		"Rust: 빌드 스크립트(build.rs)와 proc macro가 이 기기에서 컴파일되어 실행됩니다.",
 		"Rust: 연 폴더 밖이라도 cargo가 닿는 곳의 빌드 스크립트와 proc macro도 실행됩니다. 경로 의존성(path = \"../다른-크레이트\")과, 연 폴더를 품은 상위 워크스페이스의 다른 구성원이 그렇습니다.",
 		"Rust: 저장소의 .cargo/config.toml이 cargo에 주는 설정(환경 변수, 링커 등)이 적용될 수 있습니다. 컴파일러와 컴파일러 래퍼는 앱이 정한 것으로 덮어씁니다.",
 		"Python: 언어 서버가 저장소의 설정 파일(pyproject.toml, ty.toml)을 읽습니다.",
+		"git: 이력(작성자, 커밋)을 읽습니다. 저장소가 다른 git 폴더를 가리키면 연 폴더 밖의 이력도 읽습니다. 저장소가 지정한 필터나 diff 프로그램은 실행하지 않습니다.",
 		"앱과 언어 서버는 저장소에 쓰지 않고 네트워크로 나가지 않습니다. 빌드 산출물은 앱 캐시 폴더에 둡니다. 실행된 저장소 코드가 스스로 하는 일까지 막지는 못합니다.",
 	}
 }

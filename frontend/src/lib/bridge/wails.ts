@@ -74,6 +74,11 @@ export function wailsBackend(): Backend {
       const a = await app.Semantic(p);
       return { ...a, marks: a.marks ?? [] };
     },
+    lastAuthors: async (p, h, decls) => {
+      const a = await app.LastAuthors(p, h, decls);
+      return { ...a, items: a.items ?? [] };
+    },
+    onGitChanged: (cb) => w.runtime!.EventsOn("git:changed", () => cb()),
     inlays: () => app.Inlays(),
     setInlays: (v) => app.SetInlays(v),
     view: () => app.View(),

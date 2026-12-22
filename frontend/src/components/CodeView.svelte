@@ -3,7 +3,7 @@
   // panels over it for states without text.
   import { onDestroy, onMount } from "svelte";
   import { EditorView } from "@codemirror/view";
-  import type { FileData, ViewSettings } from "../lib/bridge/types";
+  import type { FileData, Hint, LastAuthor, ViewSettings } from "../lib/bridge/types";
   import { hasLineOver, isProseFile } from "../lib/prose";
   import { DocLinks, type LinkAsk } from "../lib/doclinks";
   import { setPeek, type PeekHost } from "../lib/cm/peek";
@@ -141,6 +141,7 @@
     const my = ++seq;
     shownPath = file.path;
     const eager = eagerLanguage(file.path);
+    newText();
     links.reset(file.path, false); // the new state draws its blocks anew
     view.setState(makeState(file.content, eager?.support ?? null, aidsFor(file.path, file.content), links));
     scrollToLine(view, line);
@@ -165,6 +166,7 @@
   /** Same file, new content from disk: keep the reading line. */
   export function reload(file: FileData) {
     if (!view || file.path !== shownPath) return show(file);
+    if (view.state.doc.toString() !== file.content) newText();
     replaceDoc(view, file.content);
     links.reset();
     viewportLater(0);
@@ -235,13 +237,29 @@
     return Math.min(n, view.state.doc.lines);
   }
 
+  // What line ends show now. Counts and types come together, authors on their
+  // own; whichever comes is drawn with what the other gave for this text.
+  let drawn: { counts: Map<string, number>; hints: Hint[]; authors: LastAuthor[] } = { counts: new Map(), hints: [], authors: [] };
+  function newText() {
+    drawn = { counts: new Map(), hints: [], authors: [] };
+  }
+  function ends(v: EditorView) {
+    const doc = v.state.doc;
+    return setLineEnds.of(lineEnds(drawn.counts, drawn.hints, (n) => (n >= 1 && n <= doc.lines ? doc.line(n).text : ""), drawn.authors));
+  }
+
   /** Draw counts, inferred types and marks (each list replaces the one before). */
   export function paint(shown: Shown, on: { counts: boolean; types: boolean }) {
     if (!view) return;
-    const doc = view.state.doc;
-    const ends = lineEnds(on.counts ? shown.counts : new Map(), on.types ? shown.hints : [],
-      (n) => (n >= 1 && n <= doc.lines ? doc.line(n).text : ""));
-    view.dispatch({ effects: [setLineEnds.of(ends), setMarks.of(shown.marks)] });
+    drawn = { ...drawn, counts: on.counts ? shown.counts : new Map(), hints: on.types ? shown.hints : [] };
+    view.dispatch({ effects: [ends(view), setMarks.of(shown.marks)] });
+  }
+
+  /** Draw last authors, leaving everything else as it is. */
+  export function paintAuthors(authors: LastAuthor[]) {
+    if (!view || (!authors.length && !drawn.authors.length)) return;
+    drawn = { ...drawn, authors };
+    view.dispatch({ effects: ends(view) });
   }
 
   export function clear() {
@@ -249,6 +267,7 @@
     seq++;
     shownPath = "";
     peekHost = null;
+    newText();
     links.reset("", false);
     view.setState(makeState("", null));
   }

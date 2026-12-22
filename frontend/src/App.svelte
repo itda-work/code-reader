@@ -23,7 +23,7 @@
   } from "./lib/graph";
   import { scrollToLine } from "./lib/cm/editor";
   import { foldable, foldEffect, foldedRanges } from "@codemirror/language";
-  import { declsIn, OverlayController, stillThere, symbolPath, type Shown } from "./lib/inlays";
+  import { AuthorController, declRanges, declsIn, OverlayController, stillThere, symbolPath, type Shown } from "./lib/inlays";
   import type { Inlays, ModProgress, RelAnswer, RelNode, RelSide, SearchOptions, ViewSettings } from "./lib/bridge/types";
   import { hasLineOver, isProseFile, WRAP_MAX } from "./lib/prose";
   import type { LinkAnswer } from "./lib/doclinks";
@@ -99,8 +99,9 @@
   let langDetail = $state(false);
 
   // line-end hints, semantic marks, and the symbol path after the file path
-  let inlays = $state<Inlays>({ useCounts: true, inferredTypes: true });
+  let inlays = $state<Inlays>({ useCounts: true, inferredTypes: true, lastAuthor: true });
   let fileOutline = $state<SymbolAnswer | null>(null);
+  let outlineHash = ""; // the content fileOutline is for
   // reading aids: wrapping prose files, the minimap, doc comments as prose
   let viewSet = $state<ViewSettings>({ wrap: true, minimap: true, docTypeset: true });
   let readLine = $state(1);
@@ -109,6 +110,25 @@
     lastShown = s;
     code?.paint(s, { counts: inlays.useCounts, types: inlays.inferredTypes });
   });
+
+  // last authors: asked and drawn apart from the rest, so nothing waits for git
+  let authorNote = $state("");
+  const authors = new AuthorController(backend, (items, note) => {
+    authorNote = note;
+    code?.paintAuthors(items);
+  });
+
+  /** Ask who last changed the declarations of the file on screen, if that is known to be askable. */
+  function askAuthors() {
+    if (!inlays.lastAuthor || !fileLang || !file || trustInfo?.trusted !== true) return;
+    if (fileOutline?.state !== "final" || outlineHash !== file.hash) return; // asked once the outline is here
+    authors.ask(declRanges(fileOutline.symbols));
+  }
+
+  /** The text on screen is now f's. */
+  function authorsFor(f: FileData | null) {
+    authors.setText(f?.kind === "text" ? f.path : "", f?.kind === "text" ? f.hash : "");
+  }
 
   // relation pictures (⌃⌥H calls, ⌃H types)
   interface RelStart {
@@ -166,19 +186,24 @@
   async function loadFileOutline() {
     if (!file || !fileLang || trustInfo?.trusted === false) return;
     const path = file.path;
+    const hash = file.hash;
     const my = ++outlineSeq;
     const a = await backend.outline(path).catch(() => null);
     if (my !== outlineSeq || file?.path !== path) return;
     fileOutline = a;
+    outlineHash = hash;
     refreshOverlays();
+    askAuthors();
   }
 
   async function toggleInlay(k: keyof Inlays) {
     inlays = { ...inlays, [k]: !inlays[k] };
     code?.paint(lastShown, { counts: inlays.useCounts, types: inlays.inferredTypes });
     refreshOverlays();
+    if (k === "lastAuthor" && !inlays.lastAuthor) authors.forget();
     try {
       inlays = await backend.setInlays(inlays);
+      if (k === "lastAuthor") askAuthors(); // after saving: switching off makes the core drop its work
     } catch (e) {
       say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`);
     }
@@ -293,6 +318,12 @@
       trustInfo = null;
     }
     code?.refreshLinks();
+    trustForAuthors();
+  }
+
+  function trustForAuthors() {
+    if (trustInfo?.trusted) askAuthors();
+    else authors.forget();
   }
 
   async function refreshLangs() {
@@ -305,6 +336,7 @@
   async function setTrust(on: boolean) {
     trustInfo = await backend.setTrust(on);
     code?.refreshLinks();
+    trustForAuthors();
     notice = "";
     await refreshLangs();
     if (on && file?.kind === "text") backend.watchFile(file.path, file.hash).catch(() => {}); // starts the server for this file
@@ -881,6 +913,7 @@
       relStart = null;
       relAnswers.clear();
       overlays.setFile("");
+      authorsFor(null);
       fileOutline = null;
       trustDismissed = false;
       langs = {};
@@ -942,6 +975,7 @@
     const prev = file;
     const newFile = prev?.path !== f.path;
     file = f;
+    authorsFor(f);
     if (newFile) {
       closePeek(false);
       overlays.setFile(f.kind === "text" ? path : "");
@@ -992,6 +1026,7 @@
     peek?.changed(new Set([path]));
     const wasText = file.kind === "text";
     file = f;
+    authorsFor(f);
     reloadedAt = Date.now();
     // the hints were for the old text; the server hears of the change through
     // lsp:changed, and the outline is asked again
@@ -1080,6 +1115,7 @@
     const off = backend.onFileChanged(onDiskChange);
     const offLang = backend.onLangStatus(onLangStatus);
     const offChanged = backend.onLangChanged(onLangChanged);
+    const offGit = backend.onGitChanged(askAuthors);
     const offModules = backend.onModules(onModules);
     const onFocus = () => {
       if (repo) refreshList();
@@ -1252,6 +1288,9 @@
             // what is drawn
             uses: [...(v?.dom.querySelectorAll<HTMLElement>(".cm-inlay-uses") ?? [])].map((e) => ({ line: Number(e.dataset.line), text: e.textContent })),
             types: texts(".cm-inlay-type"),
+            authors: [...(v?.dom.querySelectorAll<HTMLElement>(".cm-inlay-author") ?? [])].map((e) => ({ line: Number(e.dataset.line), text: e.textContent, title: e.title, whole: e.parentElement?.textContent ?? "" })),
+            authorNote,
+            authorsAsked: authors.asked,
             mutable: texts(".cm-sem-mutable"),
             self: texts(".cm-sem-self"),
             sticky: [...(v?.dom.querySelectorAll<HTMLElement>(".cm-sticky-row") ?? [])].map((e) => ({ line: Number(e.dataset.line), text: e.querySelector(".cm-sticky-code")?.textContent ?? "" })),
@@ -1348,6 +1387,7 @@
       offLang();
       offChanged();
       offModules();
+      offGit();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("focus", onActive);
@@ -1523,6 +1563,9 @@
           title="선언 줄 끝의 사용처 수 보이기/감추기" onclick={() => toggleInlay("useCounts")}>사용처 수</button>
         <button class={["icon", "switch", { off: !inlays.inferredTypes }]} aria-pressed={inlays.inferredTypes} data-testid="toggle-types"
           title="타입을 적지 않은 변수의 추론된 타입 보이기/감추기" onclick={() => toggleInlay("inferredTypes")}>추론 타입</button>
+        <button class={["icon", "switch", { off: !inlays.lastAuthor }]} aria-pressed={inlays.lastAuthor} data-testid="toggle-author"
+          title="선언 줄 끝의 마지막 작성자 보이기/감추기 (신뢰한 폴더의 git 이력)" onclick={() => toggleInlay("lastAuthor")}>마지막 작성자</button>
+        {#if authorNote}<span class="warn author-note" data-testid="author-note" title={authorNote}>⚠ {authorNote}</span>{/if}
       </span>
     {/if}
     {#if repo && (fileLang || trustInfo?.trusted)}
@@ -1830,6 +1873,12 @@
   }
   .switch {
     color: var(--fg);
+  }
+  .author-note {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .switch.off {
     color: var(--dim);

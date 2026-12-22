@@ -1,0 +1,170 @@
+[
+ {
+  "label": "ready with the repository from the command line",
+  "wait": "document.body.dataset.ready === '1' && __cr.state().repo === 'repo' && __cr.state().listing > 0",
+  "timeout": 20000
+ },
+ {
+  "label": "helpers; open src/lib.rs",
+  "eval": "\nwindow.__t = {\n  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),\n  ok: (c, m) => { if (!c) throw new Error(m); },\n  // name shown on each line: { 3: '김하나', ... }\n  who: () => Object.fromEntries(__cr.overlays().authors.map((a) => [a.line, a.text])),\n  whole: (n) => (__cr.overlays().authors.find((a) => a.line === n) || {}).whole,\n  starts: async () => (await (await fetch('/api/HistoryStats', { method: 'POST', body: '[]' })).json()).value.starts,\n  asks: () => (window.__calls || {}).LastAuthors || 0,\n  // every code line's height and the place of its first and last character, in CSS px\n  grid: () => {\n    const top = document.querySelector('.cm-scroller').getBoundingClientRect().top;\n    return [...document.querySelectorAll('.cm-content > .cm-line')].map((l) => {\n      const r = l.getBoundingClientRect();\n      const w = document.createTreeWalker(l, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement.closest('.cm-inlay') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });\n      const at = [];\n      for (let n = w.nextNode(); n; n = w.nextNode()) { const x = document.createRange(); x.selectNodeContents(n); const b = x.getBoundingClientRect(); at.push(b.left, b.right, b.top - top); }\n      return [r.top - top, r.height, ...at].join(' ');\n    });\n  },\n};\nawait __cr.open('src/lib.rs'); return true"
+ },
+ {
+  "label": "untrusted, shown",
+  "wait": "__cr.lsp().langs.rust === 'untrusted' && __cr.state().docLines > 20",
+  "timeout": 5000
+ },
+ {
+  "label": "nothing before trust, and no git for history",
+  "eval": "await __t.sleep(1500); const o = __cr.overlays(); __t.ok(o.authors.length === 0 && o.authorNote === '', 'authors before trust'); __t.ok(await __t.starts() === 0 && __t.asks() === 0, 'git before trust'); return { authors: o.authors.length, starts: await __t.starts() }",
+  "save": "untrusted"
+ },
+ {
+  "label": "the band says what is read",
+  "eval": "document.querySelector('[data-testid=trust-band] .link').click(); await __t.sleep(100); const t = document.querySelector('[data-testid=trust-band]').textContent; __t.ok(t.includes('git: 이력(작성자, 커밋)을 읽습니다'), t); return true"
+ },
+ {
+  "snapshot": "e2e-1e-1-band.png"
+ },
+ {
+  "label": "trust the folder",
+  "eval": "document.querySelector('[data-testid=trust-on]').click(); return true"
+ },
+ {
+  "label": "counts are drawn although git has not answered",
+  "wait": "__cr.overlays().uses.some((u) => u.line === 3 && u.text === '사용처 3') && __cr.overlays().types.length > 0",
+  "timeout": 180000,
+  "save": "msCountsWithoutGit"
+ },
+ {
+  "label": "no author yet; the grid now",
+  "eval": "await __t.sleep(300); __t.ok(__t.asks() > 0, 'asked'); __t.ok(__cr.overlays().authors.length === 0, 'too early'); window.__grid = __t.grid(); return { lines: __grid.length, uses: __cr.overlays().uses }",
+  "save": "countsFirst"
+ },
+ {
+  "snapshot": "e2e-1e-2-counts-only.png"
+ },
+ {
+  "label": "let git answer",
+  "sh": "touch \"$E2E_OUT/go\""
+ },
+ {
+  "label": "authors drawn",
+  "wait": "__cr.overlays().authors.length === 6",
+  "timeout": 10000,
+  "save": "msAuthorsAfterGit"
+ },
+ {
+  "label": "who is shown where",
+  "eval": "const w = __t.who(); const o = __cr.overlays(); __t.ok(w[3] === '김하나' && w[7] === '김하나' && w[12] === 'Bora Lim' && w[19] === '김하나' && w[24] === '김하나', 'names ' + JSON.stringify(w)); __t.ok(__t.whole(3) === '사용처 3 · 김하나', 'with a count: ' + __t.whole(3)); __t.ok(__t.whole(24) === '김하나', 'alone: ' + __t.whole(24)); const tip = o.authors.find((a) => a.line === 12).title; __t.ok(/^[0-9a-f]{8} · 2024-03-\\d\\d · bump by two$/.test(tip), 'tooltip ' + tip); __t.ok(!JSON.stringify(o.authors).includes('example.com') && !document.body.innerHTML.includes('example.com'), 'mail address'); return o.authors",
+  "save": "authors"
+ },
+ {
+  "label": "a name that is markup is text",
+  "eval": "const w = __t.who(); __t.ok(w[26].startsWith('&lt;img src=x') && [...w[26]].length === 24, 'name ' + w[26]); const probe = document.createElement('span'); probe.innerHTML = w[26]; __t.ok(probe.textContent.startsWith('<img'), 'control: read as HTML it would differ'); __t.ok(__cr.overlays().authors.find((a) => a.line === 26).title.endsWith('<b>odd</b>'), 'subject'); __t.ok(window.__pwned === undefined && !document.querySelector('.cm-inlay :not(span)'), 'markup ran'); return w[26]",
+  "save": "markup"
+ },
+ {
+  "label": "not a pixel moved when the authors came",
+  "eval": "const g = __t.grid(); const moved = g.map((x, i) => [i + 1, __grid[i], x]).filter((x) => x[1] !== x[2]); __t.ok(g.length === __grid.length && !moved.length, 'moved ' + JSON.stringify(moved.slice(0, 3))); const u = document.querySelector('.cm-inlay-uses'), a = document.querySelector('.cm-inlay-author'); const s = (e) => { const c = getComputedStyle(e); return [c.fontFamily, c.fontSize, c.color].join('|'); }; __t.ok(s(u) === s(a), 'look'); return { lines: g.length, same: true, look: s(a) }",
+  "save": "grid"
+ },
+ {
+  "snapshot": "e2e-1e-3-authors.png"
+ },
+ {
+  "label": "git started so far",
+  "eval": "window.__starts = await __t.starts(); return __starts",
+  "save": "startsFirst"
+ },
+ {
+  "label": "a line is changed on disk",
+  "sh": "python3 -c \"import sys; p=sys.argv[1]; s=open(p).read(); assert sys.argv[2] in s; open(p,'w').write(s.replace(sys.argv[2], sys.argv[3], 1))\" \"$E2E_REPO/src/lib.rs\" 'total + helper()' 'total + helper() + 1'"
+ },
+ {
+  "label": "not committed",
+  "wait": "__t.who()[19] === '커밋 안 됨' && __t.who()[3] === '김하나'",
+  "timeout": 8000,
+  "save": "msUncommitted"
+ },
+ {
+  "label": "the change of content started no git",
+  "eval": "__t.ok(await __t.starts() === __starts, 'git ' + (await __t.starts()) + ' vs ' + __starts); return true"
+ },
+ {
+  "snapshot": "e2e-1e-4-uncommitted.png"
+ },
+ {
+  "label": "committed outside the app",
+  "sh": "env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C \"$E2E_REPO\" -c user.name=\"Choi Dan\" -c user.email=dan@example.com commit -qam 'plus one'"
+ },
+ {
+  "label": "the name follows the commit",
+  "wait": "__t.who()[19] === 'Choi Dan'",
+  "timeout": 3000,
+  "save": "msAfterCommit"
+ },
+ {
+  "label": "reset outside the app",
+  "sh": "env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C \"$E2E_REPO\" -c user.name=\"Choi Dan\" -c user.email=dan@example.com reset -q --hard HEAD~1"
+ },
+ {
+  "label": "and the reset",
+  "wait": "__t.who()[19] === '김하나'",
+  "timeout": 3000,
+  "save": "msAfterReset"
+ },
+ {
+  "label": "switch off",
+  "eval": "document.querySelector('[data-testid=toggle-author]').click(); return true"
+ },
+ {
+  "label": "names gone, counts stay",
+  "wait": "__cr.overlays().authors.length === 0 && __cr.overlays().uses.length > 0",
+  "timeout": 3000
+ },
+ {
+  "label": "remembered; no git while off, whatever happens",
+  "eval": "await __t.sleep(200); const r = await (await fetch('/api/Inlays', { method: 'POST', body: '[]' })).json(); __t.ok(r.value.lastAuthor === false && r.value.useCounts === true, JSON.stringify(r)); window.__starts = await __t.starts(); window.__asks = __t.asks(); await __cr.open('src/other.rs'); await __t.sleep(600); return r.value",
+  "save": "off"
+ },
+ {
+  "label": "a commit while off",
+  "sh": "env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C \"$E2E_REPO\" -c user.name=\"Choi Dan\" -c user.email=dan@example.com commit -q --allow-empty -m nothing"
+ },
+ {
+  "label": "back to the file; still nothing",
+  "eval": "await __t.sleep(1300); await __cr.open('src/lib.rs'); await __t.sleep(500); __t.ok(await __t.starts() === __starts && __t.asks() === __asks, 'git while off'); __t.ok(__cr.overlays().authors.length === 0, 'drawn while off'); return true"
+ },
+ {
+  "label": "switch on",
+  "eval": "document.querySelector('[data-testid=toggle-author]').click(); return true"
+ },
+ {
+  "label": "names again",
+  "wait": "__cr.overlays().authors.length === 6",
+  "timeout": 5000,
+  "save": "msOn"
+ },
+ {
+  "label": "take the trust back",
+  "eval": "document.querySelector('[data-testid=lang-status]').click(); await __t.sleep(100); document.querySelector('[data-testid=trust-off]').click(); return true"
+ },
+ {
+  "label": "names gone",
+  "wait": "__cr.lsp().trusted === false && __cr.overlays().authors.length === 0",
+  "timeout": 5000
+ },
+ {
+  "label": "a commit in the folder not trusted any more",
+  "sh": "env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C \"$E2E_REPO\" -c user.name=\"Choi Dan\" -c user.email=dan@example.com commit -q --allow-empty -m nothing2"
+ },
+ {
+  "label": "no git after it",
+  "eval": "window.__starts = await __t.starts(); await __cr.open('src/other.rs'); await __cr.open('src/lib.rs'); await __t.sleep(1500); __t.ok(await __t.starts() === __starts, 'git after trust was taken back'); __t.ok(__cr.overlays().authors.length === 0, 'drawn'); return { starts: __starts }",
+  "save": "trustOff"
+ },
+ {
+  "label": "processes of the harness (for the leftover check)",
+  "sh": "ps -axo ppid=,pid=,comm= | awk -v p=$E2E_HPID '$1==p' > \"$E2E_OUT/servers-running.txt\""
+ }
+]

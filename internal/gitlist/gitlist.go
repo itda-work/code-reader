@@ -16,9 +16,22 @@
 //     takes precedence over repository config for the same key;
 //   - drops every inherited GIT_* variable and takes no optional locks.
 //
-// Nothing is written to the repository. In this slice git is used for one
-// thing only: listing files. Later slices (blame, log, diff) must build their
-// commands with HardeningArgs and Env too.
+// Nothing is written to the repository.
+//
+// git is asked for two things, and only through the subcommands checkArgs
+// lists, each in exactly the shape written there:
+//
+//   - listing files (ls-files), in any opened folder. No git object is read.
+//   - history (rev-parse, blame), only in a folder the user trusts. The
+//     functions in history.go take the trust store and check it themselves,
+//     immediately before git starts; Command refuses to build these. In a
+//     trusted folder git's own way of finding the repository is followed,
+//     so alternates, links and .git files may lead to objects outside the
+//     opened folder (#17).
+//
+// History never runs a program the repository names, trusted or not: blame
+// is always given a commit (blaming the work tree runs clean filters) and
+// --no-textconv (textconv and smudge filters).
 package gitlist
 
 import (
@@ -29,6 +42,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -47,8 +61,8 @@ var HardeningArgs = []string{
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "core.untrackedCache=false",
 	"-c", "core.quotePath=false",
-	// harmless for ls-files; they keep later read commands from running
-	// programs or writing to the repository
+	// harmless for ls-files; they keep read commands from running programs
+	// or writing to the repository
 	"-c", "log.showSignature=false",
 	"-c", "gc.auto=0",
 	"-c", "maintenance.auto=false",
@@ -174,9 +188,70 @@ func Env(r Repo) []string {
 	)
 }
 
+// ErrNotAllowed means the subcommand, or the shape of its arguments, is not on
+// the list of what this app runs. git is not started.
+var ErrNotAllowed = errors.New("gitlist: git command not allowed")
+
+// ErrNotTrusted means history was asked for in a folder that is not trusted.
+// git is not started.
+var ErrNotTrusted = errors.New("gitlist: folder is not trusted")
+
+// noIgnoreRevs turns blame.ignoreRevsFile off ("-c blame.ignoreRevsFile="
+// does not); blame fails when the setting names a file that is not there.
+const noIgnoreRevs = "--no-ignore-revs-file"
+
+// checkArgs is the whole list of git commands the app runs. needsTrust says the
+// command reads git objects.
+func checkArgs(args []string) (needsTrust bool, err error) {
+	switch {
+	case slices.Equal(args, lsFilesArgs):
+		return false, nil
+	case slices.Equal(args, revParseHead), slices.Equal(args, revParseShallow):
+		return true, nil
+	case len(args) > 0 && args[0] == "blame":
+		rest := args[1:]
+		if len(rest) > 0 && rest[0] == noIgnoreRevs {
+			rest = rest[1:]
+		}
+		// --no-textconv --porcelain <commit> -- <path>
+		if len(rest) == 5 && rest[0] == "--no-textconv" && rest[1] == "--porcelain" &&
+			isHash(rest[2]) && rest[3] == "--" && plainRel(rest[4]) {
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("%w: %.40q", ErrNotAllowed, strings.Join(args, " "))
+}
+
+// isHash reports whether s is a full object name (SHA-1 or SHA-256, hex).
+func isHash(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // Command builds a hardened git command for r, run in dir (which must be
-// inside r.WorkTree). args is the subcommand and its arguments.
+// inside r.WorkTree). args is the subcommand and its arguments; anything not on
+// the list is ErrNotAllowed, and commands that read history are ErrNotTrusted
+// here (see history.go for the way in).
 func Command(ctx context.Context, r Repo, dir string, args ...string) (*exec.Cmd, error) {
+	needsTrust, err := checkArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	if needsTrust {
+		return nil, ErrNotTrusted
+	}
+	return command(ctx, r, dir, args)
+}
+
+// command builds the command; callers have checked args.
+func command(ctx context.Context, r Repo, dir string, args []string) (*exec.Cmd, error) {
 	bin, err := exec.LookPath("git")
 	if err != nil {
 		return nil, ErrNoGit

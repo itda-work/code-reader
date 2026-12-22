@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itda-work/code-reader/internal/author"
 	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/repo"
@@ -84,6 +85,7 @@ type Core struct {
 	mu   sync.Mutex
 	repo *repo.Repo
 	lsp  *lsp.Manager
+	who  *author.Reader
 	typo TypographyInfo
 
 	searchID   int
@@ -161,10 +163,14 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 		Finder: c.opts.Finder, OnStatus: c.emitStatus, OnChanged: c.emitChanged, OnModules: c.emitModules, LogDir: filepath.Join(c.dataDir, "logs"),
 		Interval: c.opts.TreeInterval,
 	})
+	who := author.New(author.Options{Repo: r, Trust: c.trust, OnChange: c.emitGitChanged})
 	c.mu.Lock()
-	old, oldLSP := c.repo, c.lsp
-	c.repo, c.lsp = r, m
+	old, oldLSP, oldWho := c.repo, c.lsp, c.who
+	c.repo, c.lsp, c.who = r, m, who
 	c.mu.Unlock()
+	if oldWho != nil {
+		oldWho.Close()
+	}
 	if oldLSP != nil {
 		oldLSP.Close()
 	}
@@ -229,6 +235,9 @@ func (c *Core) WatchFile(rel, hash string) error {
 		return err
 	}
 	c.watcher.Watch(r, rel, hash)
+	if w := c.authors(); w != nil {
+		w.Viewing(rel) // history being read for another file is not needed any more
+	}
 	// The file is on screen: its language server starts here (late, and only
 	// in a trusted folder) and the file is opened in it.
 	if m := c.manager(); m != nil {
@@ -241,6 +250,9 @@ func (c *Core) WatchFile(rel, hash string) error {
 func (c *Core) Close() {
 	c.watcher.Stop()
 	c.CancelSearch()
+	if w := c.authors(); w != nil {
+		w.Close()
+	}
 	if m := c.manager(); m != nil {
 		m.Close()
 	}
@@ -253,6 +265,32 @@ func (c *Core) manager() *lsp.Manager {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lsp
+}
+
+func (c *Core) authors() *author.Reader {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.who
+}
+
+// EventGitChanged is emitted, without data, when a commit, a checkout or a
+// reset moved HEAD in a trusted folder: last authors are to be asked again.
+const EventGitChanged = "git:changed"
+
+func (c *Core) emitGitChanged() {
+	if c.emit != nil {
+		c.emit.Emit(EventGitChanged, struct{}{})
+	}
+}
+
+// LastAuthors tells who last changed each of the declarations decls of path,
+// from the git history of a trusted folder. hash is the content on screen.
+func (c *Core) LastAuthors(path, hash string, decls []author.Decl) (author.Answer, error) {
+	w := c.authors()
+	if w == nil {
+		return author.Answer{}, ErrNoRepo
+	}
+	return w.Ask(context.Background(), path, hash, decls), nil
 }
 
 // EventLangStatus is emitted with an lsp.Status when a language server's
@@ -301,13 +339,17 @@ func (c *Core) Trust() (TrustInfo, error) {
 }
 
 // SetTrust trusts the open folder or takes the trust back (which stops its
-// language servers).
+// language servers and drops what was read of its history).
 func (c *Core) SetTrust(on bool) (TrustInfo, error) {
 	m := c.manager()
 	if m == nil {
 		return TrustInfo{}, ErrNoRepo
 	}
-	if err := m.SetTrust(on); err != nil {
+	err := m.SetTrust(on)
+	if w := c.authors(); w != nil && !on {
+		w.Drop()
+	}
+	if err != nil {
 		return TrustInfo{}, err
 	}
 	return c.Trust()
@@ -496,6 +538,9 @@ func (c *Core) Inlays() settings.Inlays {
 func (c *Core) SetInlays(in settings.Inlays) (settings.Inlays, error) {
 	if err := c.store.SetInlays(in); err != nil {
 		return c.Inlays(), err
+	}
+	if w := c.authors(); w != nil && !in.LastAuthor {
+		w.Drop()
 	}
 	return in, nil
 }

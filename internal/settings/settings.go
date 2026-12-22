@@ -62,11 +62,12 @@ type LanguageServer struct {
 	Args    []string `json:"args"`    // nil: the built-in arguments for a known server
 }
 
-// Inlays says which hints are drawn at the end of code lines. Both are on by
+// Inlays says which hints are drawn at the end of code lines. All are on by
 // default; a file that does not name one keeps the default.
 type Inlays struct {
 	UseCounts     bool `json:"useCounts"`     // number of uses on declaration lines
 	InferredTypes bool `json:"inferredTypes"` // types of variables declared without one
+	LastAuthor    bool `json:"lastAuthor"`    // last author on declaration lines (git history)
 }
 
 // View says which reading aids are on. All are on by default; a file that
@@ -90,7 +91,7 @@ type Settings struct {
 // Default returns settings for a first run.
 func Default() Settings {
 	return Settings{Version: 1, Typography: DefaultTypography(), RecentRepos: []string{},
-		Inlays: Inlays{UseCounts: true, InferredTypes: true},
+		Inlays: Inlays{UseCounts: true, InferredTypes: true, LastAuthor: true},
 		View:   View{Wrap: true, Minimap: true, DocTypeset: true}}
 }
 

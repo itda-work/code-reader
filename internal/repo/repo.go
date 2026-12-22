@@ -497,6 +497,16 @@ func lineEnding(data []byte) string {
 	}
 }
 
+// ValidUTF8 turns bytes into text the way Read does, so that text from
+// elsewhere (a line of an earlier version) compares equal to Read's.
+func ValidUTF8(data []byte) string {
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	s, _ := toValidUTF8(data)
+	return s
+}
+
 // toValidUTF8 replaces every invalid byte with U+FFFD (one per byte, so the
 // count is honest) and returns how many were replaced.
 func toValidUTF8(data []byte) (string, int) {

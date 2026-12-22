@@ -1,6 +1,6 @@
 // What the line-end hints ask and remember. No CodeMirror here, so the rules
 // can be tested alone (inlays.test.ts); lib/cm/overlays.ts draws the result.
-import type { CountAnswer, Hint, HintAnswer, Location, Mark, MarkAnswer, Position, SymbolItem } from "./bridge/types";
+import type { AuthorAnswer, CountAnswer, Decl, Hint, HintAnswer, LastAuthor, Location, Mark, MarkAnswer, Position, SymbolItem } from "./bridge/types";
 
 /** Outline kinds that get a use count: functions, methods and types (a Rust
  * trait is "interface"). Fields, variables and constants do not. Same list
@@ -14,6 +14,21 @@ export function declsIn(symbols: SymbolItem[], from: number, to: number): Positi
     for (const s of list) {
       const p = s.location.start;
       if (COUNTED_KINDS.has(s.kind) && p.line >= from && p.line <= to) out.push({ line: p.line, col: p.col });
+      if (s.children) walk(s.children);
+    }
+  };
+  walk(symbols);
+  return out;
+}
+
+/** Every counted declaration of the file with the line it ends on. */
+export function declRanges(symbols: SymbolItem[]): Decl[] {
+  const out: Decl[] = [];
+  const walk = (list: SymbolItem[]) => {
+    for (const s of list) {
+      const { start, end } = s.location;
+      // an end at column 0 is the end of the line before
+      if (COUNTED_KINDS.has(s.kind)) out.push({ line: start.line, col: start.col, end: Math.max(start.line, end.col === 0 ? end.line - 1 : end.line) });
       if (s.children) walk(s.children);
     }
   };
@@ -160,6 +175,59 @@ export class OverlayController {
     }
     await Promise.all(jobs);
     if (gen === this.gen) this.emit();
+  }
+}
+
+/**
+ * Asks who last changed the declarations of the shown file, apart from
+ * OverlayController so that git is never waited for by counts, types and marks.
+ * Only the answer to the newest question is used, and only while the text on
+ * screen is the one it was asked about.
+ */
+export class AuthorController {
+  private path = "";
+  private hash = "";
+  private gen = 0;
+  private items: LastAuthor[] = [];
+  /** questions sent, for tests */
+  asked = 0;
+
+  constructor(
+    private asker: { lastAuthors(path: string, hash: string, decls: Decl[]): Promise<AuthorAnswer> },
+    /** items to draw, and why there are none ("" when there is nothing to say) */
+    private onchange: (items: LastAuthor[], note: string) => void,
+  ) {}
+
+  /** The text on screen (another file, new content, none): what was known is for another text. */
+  setText(path: string, hash: string) {
+    if (path === this.path && hash === this.hash) return;
+    this.path = path;
+    this.hash = hash;
+    this.forget();
+  }
+
+  /** Nothing is shown any more, and answers on their way are not used. */
+  forget() {
+    this.gen++;
+    this.items = [];
+    this.onchange([], "");
+  }
+
+  /** What is drawn stays until the answer is here, so names do not blink when HEAD moves. */
+  async ask(decls: Decl[]) {
+    if (!this.path) return;
+    const gen = ++this.gen;
+    const { path, hash } = this;
+    this.asked++;
+    let a: AuthorAnswer;
+    try {
+      a = await this.asker.lastAuthors(path, hash, decls);
+    } catch {
+      a = { state: "failed", reason: "git 이력을 묻지 못했습니다.", hash, items: [] };
+    }
+    if (gen !== this.gen || a.hash !== hash) return;
+    this.items = a.state === "final" ? a.items : [];
+    this.onchange(this.items, a.state === "failed" ? a.reason ?? "" : "");
   }
 }
 

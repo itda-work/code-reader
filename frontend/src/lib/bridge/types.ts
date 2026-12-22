@@ -170,10 +170,37 @@ export interface MarkAnswer {
   marks: Mark[];
 }
 
+/** A declaration: its name is at line:col, it ends on line end. */
+export interface Decl extends Position {
+  end: number;
+}
+
+/** Who last changed the declaration at line:col. Texts are cleaned by the core. */
+export interface LastAuthor extends Position {
+  /** some of its lines are not committed; nothing else is set then */
+  uncommitted?: boolean;
+  name?: string;
+  commit?: string;
+  date?: string;
+  subject?: string;
+}
+
+/** Last authors from git history (internal/author). A declaration that is not in items is not known. */
+export interface AuthorAnswer {
+  state: "final" | "untrusted" | "none" | "stale" | "canceled" | "failed";
+  /** why history could not be read (state "failed") */
+  reason?: string;
+  /** the content (FileData.hash) the items are for */
+  hash: string;
+  items: LastAuthor[];
+}
+
 /** Which hints are drawn at line ends (app settings). */
 export interface Inlays {
   useCounts: boolean;
   inferredTypes: boolean;
+  /** who last changed a declaration (reads git history) */
+  lastAuthor: boolean;
 }
 
 /** Which reading aids are on (app settings). */
@@ -362,6 +389,10 @@ export interface Backend {
   useCounts(path: string, at: Position[]): Promise<CountAnswer>;
   inlayTypes(path: string, from: number, to: number): Promise<HintAnswer>;
   semantic(path: string): Promise<MarkAnswer>;
+  /** Who last changed each declaration; hash is the content on screen. */
+  lastAuthors(path: string, hash: string, decls: Decl[]): Promise<AuthorAnswer>;
+  /** Subscribe to "HEAD moved" (a commit, checkout or reset outside the app). */
+  onGitChanged(cb: () => void): () => void;
   inlays(): Promise<Inlays>;
   setInlays(v: Inlays): Promise<Inlays>;
   view(): Promise<ViewSettings>;

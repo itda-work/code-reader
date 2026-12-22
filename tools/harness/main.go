@@ -23,8 +23,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itda-work/code-reader/internal/author"
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/fonts"
+	"github.com/itda-work/code-reader/internal/gitlist"
 	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/search"
 	"github.com/itda-work/code-reader/internal/settings"
@@ -203,6 +205,15 @@ func main() {
 			return c.InlayTypes(str(0), from, to)
 		case "Semantic":
 			return c.Semantic(str(0))
+		case "LastAuthors":
+			var decls []author.Decl
+			if len(args) > 2 {
+				json.Unmarshal(args[2], &decls)
+			}
+			return c.LastAuthors(str(0), str(1), decls)
+		case "HistoryStats":
+			// for the tests: git processes started to read history
+			return map[string]int64{"starts": gitlist.HistoryStarts()}, nil
 		case "Inlays":
 			return c.Inlays(), nil
 		case "SetInlays":

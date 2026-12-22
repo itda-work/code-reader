@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -304,10 +305,18 @@ func TestAdversarialLazyFetch(t *testing.T) {
 	if !ok {
 		t.Fatal("no repository found")
 	}
-	cmd, err := gitlist.Command(context.Background(), r, dst, probe...)
-	if err != nil {
-		t.Fatal(err)
+	// cat-file is not on the app's list, so the probe is built here from the
+	// same parts (HardeningArgs, Env) as every command of the app
+	hardened := func() *exec.Cmd {
+		c := exec.Command("git", append(slices.Clone(gitlist.HardeningArgs), probe...)...)
+		c.Dir = dst
+		c.Env = gitlist.Env(r)
+		return c
 	}
+	if _, err := gitlist.Command(context.Background(), r, dst, probe...); !errors.Is(err, gitlist.ErrNotAllowed) {
+		t.Fatalf("cat-file should not be on the app's list: %v", err)
+	}
+	cmd := hardened()
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("hardened cat-file should fail without the missing object, got %q", out)
@@ -318,7 +327,7 @@ func TestAdversarialLazyFetch(t *testing.T) {
 
 	// each of the two environment settings is enough on its own
 	for _, keep := range []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="} {
-		c, _ := gitlist.Command(context.Background(), r, dst, probe...)
+		c := hardened()
 		var env []string
 		for _, kv := range c.Env {
 			if (kv == "GIT_NO_LAZY_FETCH=1" || kv == "GIT_ALLOW_PROTOCOL=") && kv != keep {

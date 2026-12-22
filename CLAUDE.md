@@ -17,7 +17,7 @@
 
 ## 코드에서 지킬 것
 
-- 연 저장소는 신뢰하지 않는다. git은 `internal/gitlist`에서만 부르고, 방어 옵션과 환경을 붙이는 `gitlist.Command`로만 만든다.
+- 연 저장소는 신뢰하지 않는다. git은 `internal/gitlist`에서만 부르고, 방어 옵션과 환경을 붙이는 `gitlist.Command`로만 만든다. git 객체(작성자, 이력)는 `internal/gitlist/history.go`의 `runHistory`로만 읽고, 그 함수가 신뢰를 확인한다. 쓸 수 있는 git 명령은 `checkArgs`에 적힌 것뿐이다.
 - 화면에 닿는 파일 내용은 `repo.Read`에서만 나온다. 목록에는 연 폴더 안에 실제로 있다고 확인한 이름만 넣는다.
 - 언어 서버는 `internal/lsp/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 신뢰(`internal/trust`)를 확인한다. 앱 코드에서 다른 프로그램을 띄우는 곳은 `gitlist`와 이곳 둘뿐이다. 띄울 명령은 앱 설정에서만 정한다.
 - 언어 서버의 답은 후보다. 답에 든 경로는 `repo.Locate`로 확인한 것만 열고, 밖이면 어디인지만 보인다.

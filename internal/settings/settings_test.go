@@ -70,20 +70,20 @@ func TestInlaysDefaultAndKept(t *testing.T) {
 	dir := t.TempDir()
 	s := NewStore(dir)
 	st, _ := s.Load()
-	if !st.Inlays.UseCounts || !st.Inlays.InferredTypes {
-		t.Fatalf("both inlays are on by default: %+v", st.Inlays)
+	if !st.Inlays.UseCounts || !st.Inlays.InferredTypes || !st.Inlays.LastAuthor {
+		t.Fatalf("all inlays are on by default: %+v", st.Inlays)
 	}
 	// a file from before this setting, and a file naming only one of them
 	os.WriteFile(filepath.Join(dir, FileName), []byte(`{"version":1,"inlays":{"useCounts":false}}`), 0o600)
 	st, err := s.Load()
-	if err != nil || st.Inlays.UseCounts || !st.Inlays.InferredTypes {
+	if err != nil || st.Inlays.UseCounts || !st.Inlays.InferredTypes || !st.Inlays.LastAuthor {
 		t.Fatalf("one named: %+v %v", st.Inlays, err)
 	}
 	if err := s.SetInlays(Inlays{UseCounts: true, InferredTypes: false}); err != nil {
 		t.Fatal(err)
 	}
 	st, _ = NewStore(dir).Load()
-	if !st.Inlays.UseCounts || st.Inlays.InferredTypes {
+	if !st.Inlays.UseCounts || st.Inlays.InferredTypes || st.Inlays.LastAuthor {
 		t.Fatalf("saved: %+v", st.Inlays)
 	}
 }

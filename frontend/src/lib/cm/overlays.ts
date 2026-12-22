@@ -4,7 +4,7 @@
 // existing text (an underline or a colour), which changes no metric.
 import { RangeSetBuilder, StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
-import type { Hint, Mark } from "../bridge/types";
+import type { Hint, LastAuthor, Mark } from "../bridge/types";
 import { colors } from "./theme";
 
 export interface LineEnd {
@@ -12,6 +12,14 @@ export interface LineEnd {
   types: string[];
   /** use count of the declaration on this line, and where its name is */
   uses?: { count: number; col: number };
+  /** last author of the declaration on this line */
+  author?: { text: string; title: string; col: number };
+}
+
+/** What an author's place shows, and what appears with the mouse over it. */
+export function authorText(a: LastAuthor): { text: string; title: string } {
+  if (a.uncommitted) return { text: "커밋 안 됨", title: "이 선언에 아직 커밋하지 않은 줄이 있습니다" };
+  return { text: a.name ?? "", title: [a.commit, a.date, a.subject].filter(Boolean).join(" · ") };
 }
 
 class LineEndWidget extends WidgetType {
@@ -20,7 +28,8 @@ class LineEndWidget extends WidgetType {
   }
   eq(o: LineEndWidget) {
     return o.line === this.line && o.end.uses?.count === this.end.uses?.count && o.end.uses?.col === this.end.uses?.col &&
-      o.end.types.join("\u0000") === this.end.types.join("\u0000");
+      o.end.types.join("\u0000") === this.end.types.join("\u0000") &&
+      o.end.author?.text === this.end.author?.text && o.end.author?.title === this.end.author?.title;
   }
   toDOM() {
     const box = document.createElement("span");
@@ -41,6 +50,21 @@ class LineEndWidget extends WidgetType {
       s.dataset.col = String(this.end.uses.col);
       box.append(s);
     }
+    if (this.end.author) {
+      if (this.end.uses) {
+        const dot = document.createElement("span");
+        dot.className = "cm-inlay-dot";
+        dot.textContent = " · ";
+        box.append(dot);
+      }
+      // the repository chose this text: only ever text
+      const s = document.createElement("span");
+      s.className = "cm-inlay-author";
+      s.textContent = this.end.author.text;
+      s.title = this.end.author.title;
+      s.dataset.line = String(this.line);
+      box.append(s);
+    }
     return box;
   }
   ignoreEvent() {
@@ -56,7 +80,7 @@ function lineEndDecos(doc: Text, ends: Map<number, LineEnd>): DecorationSet {
   for (const n of [...ends.keys()].sort((a, c) => a - c)) {
     if (n < 1 || n > doc.lines) continue;
     const e = ends.get(n)!;
-    if (!e.types.length && !e.uses) continue;
+    if (!e.types.length && !e.uses && !e.author) continue;
     b.add(doc.line(n).to, doc.line(n).to, Decoration.widget({ widget: new LineEndWidget(n, e), side: 1 }));
   }
   return b.finish();
@@ -119,7 +143,7 @@ export function nameBefore(text: string, col: number): string {
  * alone; with more than one, each gets its name (`a: i32, b: String`), read
  * from the line's text, so one can tell which is which.
  */
-export function lineEnds(counts: Map<string, number>, hints: Hint[], lineText?: (n: number) => string): Map<number, LineEnd> {
+export function lineEnds(counts: Map<string, number>, hints: Hint[], lineText?: (n: number) => string, authors: LastAuthor[] = []): Map<number, LineEnd> {
   const out = new Map<number, LineEnd>();
   const at = (n: number) => {
     let e = out.get(n);
@@ -148,6 +172,12 @@ export function lineEnds(counts: Map<string, number>, hints: Hint[], lineText?: 
     const e = at(line);
     if (!e.uses || col < e.uses.col) e.uses = { count, col };
   }
+  for (const a of authors) {
+    const t = authorText(a);
+    if (!t.text) continue;
+    const e = at(a.line);
+    if (!e.author || a.col < e.author.col) e.author = { ...t, col: a.col };
+  }
   return out;
 }
 
@@ -167,6 +197,7 @@ export const overlayTheme = EditorView.theme({
     WebkitUserSelect: "none",
   },
   ".cm-inlay > span + span": { marginLeft: "1.5ch" },
+  ".cm-inlay > .cm-inlay-dot, .cm-inlay > .cm-inlay-dot + span": { marginLeft: "0" },
   ".cm-inlay-uses": { cursor: "pointer" },
   ".cm-inlay-uses:hover": { color: "#b7b9d0", textDecoration: "underline" },
   ".cm-sem-mutable": { textDecoration: "underline", textDecorationColor: "#8b8da3", textUnderlineOffset: "3px", textDecorationThickness: "1px" },
