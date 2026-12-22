@@ -421,6 +421,70 @@ export interface ChatPanelState {
   noticed: boolean;
 }
 
+// ---- the change inbox (docs/briefs/3a-change-inbox.md) ----
+
+export interface CommitRow {
+  hash: string;
+  parents: string[];
+  /** seconds since 1970 */
+  at: number;
+  author: string;
+  subject: string;
+}
+
+/** A file that differs from the base, or that holds a read mark made under it. */
+export interface ChangedFile {
+  path: string;
+  /** the path at the base, for "renamed"; else "" */
+  oldPath: string;
+  kind: "added" | "removed" | "changed" | "renamed" | "mode" | "type" | "lineEndings" | "same" | "unknown";
+  /** why it is "unknown", in the app's words; else "" */
+  reason: string;
+  fold: "" | "lock" | "lineEndings" | "renamed";
+}
+
+export interface ChangeSet {
+  /** names this answer in changeText and setRead; a later scan makes it old */
+  id: number;
+  state: "ok" | "untrusted" | "none" | "noBase" | "failed";
+  /** for noBase and failed, in the app's words */
+  reason: string;
+  /** full commit hashes; "" when there is no commit */
+  base: string;
+  head: string;
+  /** commits after the base; -1: the base is not among the last 100 */
+  ahead: number;
+  files: ChangedFile[];
+  /** changed files left out of `files` */
+  skipped: number;
+  /** what else the reader must know (submodules, sparse files, a subfolder, ...) */
+  notes: string[];
+  /** a problem with the stored marks, or "" */
+  marksProblem: string;
+}
+
+/** Both sides of one file. A side that does not exist is null. */
+export interface ChangeSides {
+  state: "ok" | "old" | "untrusted" | "missingOld" | "failed";
+  reason: string;
+  old: FileData | null;
+  new: FileData | null;
+  /** a link shows only where it points */
+  oldLink: string;
+  newLink: string;
+  /** names the new side; setRead refuses when the disk has moved on */
+  token: string;
+}
+
+export interface ReadMark {
+  hashes: string[];
+  /** the base it was made under */
+  base: string;
+}
+
+/** Marks of one file by declaration key; "" is the file itself. */
+export type FileMarks = Record<string, ReadMark>;
+
 export interface Backend {
   readonly kind: string;
   /**
@@ -446,6 +510,19 @@ export interface Backend {
   readFile(path: string): Promise<FileData>;
   watchFile(path: string, hash: string): Promise<void>;
   setTitle(title: string): Promise<void>;
+  /** Scan. "" is the stored base, or HEAD; else one recentCommits gave, or the stored one. */
+  changes(base: string): Promise<ChangeSet>;
+  recentCommits(): Promise<CommitRow[]>;
+  /** "old" when `set` is no longer the last scan. */
+  changeText(set: number, path: string): Promise<ChangeSides>;
+  readMarks(paths: string[]): Promise<Record<string, FileMarks>>;
+  /** Replace the hashes of these declarations; an empty list takes the mark away. */
+  setRead(set: number, path: string, token: string, units: Record<string, string[]>): Promise<"saved" | "stale">;
+  /** Store the base; the same rule as changes(). */
+  setBase(base: string): Promise<void>;
+  /** While on, onChangesMoved reports that the work tree or HEAD moved. */
+  watchChanges(on: boolean): Promise<void>;
+  onChangesMoved(cb: () => void): () => void;
   /** Subscribe to "the open file changed on disk". Returns an unsubscribe function. */
   onFileChanged(cb: (path: string) => void): () => void;
 

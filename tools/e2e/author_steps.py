@@ -68,7 +68,7 @@ ev("the folded band says it too, on one line",
 snap("e2e-1e-0-band-folded.png")
 ev("the band says what is read",
    "document.querySelector('[data-testid=trust-band] .link').click(); await __t.sleep(100); const t = document.querySelector('[data-testid=trust-band]').textContent; "
-   "__t.ok(t.includes('git: 이력(작성자, 커밋)을 읽습니다'), t); return true")
+   "__t.ok(t.includes('git: 이력(작성자, 커밋)과 커밋된 파일의 옛 내용을 읽어 화면에 보입니다'), t); return true")
 snap("e2e-1e-1-band.png")
 ev("trust the folder", "document.querySelector('[data-testid=trust-on]').click(); return true")
 

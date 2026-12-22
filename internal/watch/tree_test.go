@@ -1,6 +1,8 @@
 package watch
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -130,5 +132,63 @@ func TestTreeKinds(t *testing.T) {
 	}
 	if c.has("notes.txt", Changed) {
 		t.Errorf("irrelevant file reported")
+	}
+}
+
+// Folders without a listed file are not read, so what appears in one is found
+// by taking the listing again.
+func TestTreeEmptyFolder(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.rs"), []byte("a\n"), 0o644)
+	os.Mkdir(filepath.Join(dir, "new"), 0o755)
+	r, _ := repo.Open(dir)
+	defer r.Close()
+	c := &collect{}
+	tr := NewTree(r, 10*time.Millisecond, func(string) bool { return true }, c.add)
+	tr.Relist = 30 * time.Millisecond
+	tr.List(context.Background())
+	tr.Start()
+	defer tr.Stop()
+	time.Sleep(100 * time.Millisecond)
+	os.WriteFile(filepath.Join(dir, "new/b.rs"), []byte("b\n"), 0o644)
+	for t0 := time.Now(); !c.has("new/b.rs", Created); time.Sleep(5 * time.Millisecond) {
+		if time.Since(t0) > 5*time.Second {
+			t.Fatalf("not noticed: %v", c.got)
+		}
+	}
+}
+
+// A slow listing is not taken again at once, and Stop does not wait for it.
+func TestTreeSlowListing(t *testing.T) {
+	r, _ := repo.Open(t.TempDir())
+	defer r.Close()
+	tr := NewTree(r, time.Millisecond, func(string) bool { return true }, nil)
+	tr.Relist = time.Millisecond
+	n := 0
+	tr.Files = func(ctx context.Context) ([]string, error) {
+		if n++; n == 3 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		time.Sleep(10 * time.Millisecond)
+		return nil, errors.New("no")
+	}
+	t0 := time.Now()
+	tr.List(context.Background())
+	tr.Start()
+	time.Sleep(100 * time.Millisecond)
+	tr.mu.Lock()
+	next := tr.next
+	tr.mu.Unlock()
+	if d := next.Sub(t0); d < 200*time.Millisecond {
+		t.Errorf("the next listing is due after %v", d)
+	}
+	time.Sleep(time.Second)
+	over := make(chan struct{})
+	go func() { tr.Stop(); close(over) }()
+	select {
+	case <-over:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop waits for the listing")
 	}
 }

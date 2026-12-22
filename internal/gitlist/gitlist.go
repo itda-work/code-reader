@@ -16,22 +16,31 @@
 //     takes precedence over repository config for the same key;
 //   - drops every inherited GIT_* variable and takes no optional locks.
 //
-// Nothing is written to the repository.
+// Nothing is written to the repository, but for one time stamp: where the index
+// is split (git update-index --split-index), every git command that reads it
+// sets the modification time of .git/sharedindex.* to now, and no option or
+// variable stops that.
 //
-// git is asked for two things, and only through the subcommands checkArgs
+// git is asked for three things, and only through the subcommands checkArgs
 // lists, each in exactly the shape written there:
 //
 //   - listing files (ls-files), in any opened folder. No git object is read.
-//   - history (rev-parse, blame), only in a folder the user trusts. The
-//     functions in history.go take the trust store and check it themselves,
-//     immediately before git starts; Command refuses to build these. In a
-//     trusted folder git's own way of finding the repository is followed,
-//     so alternates, links and .git files may lead to objects outside the
-//     opened folder (#17).
+//   - history (rev-parse, blame, log), only in a folder the user trusts. The
+//     functions in history.go and tree.go take the trust store and check it
+//     themselves, immediately before git starts; Command refuses to build
+//     these. In a trusted folder git's own way of finding the repository is
+//     followed, so alternates, links and .git files may lead to objects
+//     outside the opened folder (#17).
+//   - what a commit holds (ls-tree, cat-file blob), and what git thinks of the
+//     names in the folder (ls-files -v, check-attr, and config for the names of
+//     two filters), under the same trust.
 //
-// History never runs a program the repository names, trusted or not: blame
+// None of these runs a program the repository names, trusted or not: blame
 // is always given a commit (blaming the work tree runs clean filters) and
-// --no-textconv (textconv and smudge filters).
+// --no-textconv (textconv and smudge filters), and no command that compares
+// with the work tree is on the list. status, diff, diff-index, diff-files and
+// ls-files -m put files through the repository's clean filters whatever
+// options they are given; internal/changes reads and hashes the files itself.
 package gitlist
 
 import (
@@ -157,6 +166,25 @@ func plainRel(p string) bool {
 	return true
 }
 
+// inDotGit reports whether a segment of p is a name the disk may take for .git:
+// in any letter case, and with the invisible characters HFS+ ignores in names.
+// git refuses to check out the same ones (is_hfs_dotgit in its utf8.c).
+func inDotGit(p string) bool {
+	for seg := range strings.SplitSeq(p, "/") {
+		seg = strings.Map(func(r rune) rune {
+			switch {
+			case r >= 0x200c && r <= 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x206a && r <= 0x206f, r == 0xfeff:
+				return -1
+			}
+			return r
+		}, seg)
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
 func realPath(p string) string {
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return r
@@ -183,6 +211,7 @@ func Env(r Repo) []string {
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_GRAFT_FILE=/dev/null", // info/grafts can hide a commit's parents
 		"GIT_PAGER=cat",
 		"LC_ALL=C",
 	)
@@ -206,7 +235,13 @@ func checkArgs(args []string) (needsTrust bool, err error) {
 	switch {
 	case slices.Equal(args, lsFilesArgs):
 		return false, nil
-	case slices.Equal(args, revParseHead), slices.Equal(args, revParseShallow):
+	case slices.Equal(args, revParseHead), slices.Equal(args, revParseShallow),
+		slices.Equal(args, sparseArgs), slices.Equal(args, checkAttrArgs), slices.Equal(args, oddFilterArgs):
+		return true, nil
+	case len(args) == 4 && slices.Equal(args[:3], lsTreeArgs) && isHash(args[3]),
+		len(args) == 3 && slices.Equal(args[:2], catBlobArgs) && isHash(args[2]),
+		len(args) == len(logArgs)+2 && slices.Equal(args[:len(logArgs)], logArgs) &&
+			isHash(args[len(logArgs)]) && args[len(logArgs)+1] == "--":
 		return true, nil
 	case len(args) > 0 && args[0] == "blame":
 		rest := args[1:]
@@ -220,6 +255,23 @@ func checkArgs(args []string) (needsTrust bool, err error) {
 		}
 	}
 	return false, fmt.Errorf("%w: %.40q", ErrNotAllowed, strings.Join(args, " "))
+}
+
+// checkInput says what may be written to a command's standard input: NUL ended
+// names that stay in the folder, and only for check-attr.
+func checkInput(args []string, in []byte) error {
+	if len(in) == 0 {
+		return nil
+	}
+	if !slices.Equal(args, checkAttrArgs) || in[len(in)-1] != 0 {
+		return fmt.Errorf("%w: input", ErrNotAllowed)
+	}
+	for name := range strings.SplitSeq(string(in[:len(in)-1]), "\x00") {
+		if !plainRel(name) {
+			return fmt.Errorf("%w: input", ErrNotAllowed)
+		}
+	}
+	return nil
 }
 
 // isHash reports whether s is a full object name (SHA-1 or SHA-256, hex).
@@ -293,15 +345,25 @@ func List(ctx context.Context, dir string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("gitlist: %v: %s", err, strings.TrimSpace(msg))
 	}
-	raw := stdout.Bytes()
-	out := make([]string, 0, bytes.Count(raw, []byte{0}))
+	out, _ := names(stdout.Bytes())
+	return out, nil
+}
+
+// names reads the answer to lsFilesArgs. nested counts the entries that are
+// repositories of their own.
+func names(raw []byte) (out []string, nested int) {
+	out = make([]string, 0, bytes.Count(raw, []byte{0}))
 	seen := make(map[string]struct{}, cap(out))
 	for p := range bytes.SplitSeq(raw, []byte{0}) {
-		if len(p) == 0 || p[len(p)-1] == '/' {
+		if len(p) == 0 {
+			continue
+		}
+		if p[len(p)-1] == '/' {
+			nested++
 			continue
 		}
 		s := string(p)
-		if !plainRel(s) { // a crafted index can hold any name; never show one that leaves
+		if !plainRel(s) || inDotGit(s) { // a crafted index can hold any name
 			continue
 		}
 		if _, dup := seen[s]; dup {
@@ -310,5 +372,5 @@ func List(ctx context.Context, dir string) ([]string, error) {
 		seen[s] = struct{}{}
 		out = append(out, s)
 	}
-	return out, nil
+	return out, nested
 }

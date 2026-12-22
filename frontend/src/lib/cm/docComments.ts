@@ -16,17 +16,15 @@ export function isRustDoc(text: string): boolean {
 
 const SKIP = new Set([":", "Comment", "newline", "indent"]);
 
-function isDocstring(node: SyntaxNode): boolean {
+export function isDocstring(node: SyntaxNode): boolean {
   const stmt = node.parent;
   if (!stmt || stmt.name !== "ExpressionStatement" || stmt.firstChild?.name !== "String") return false;
   if (stmt.firstChild.to !== stmt.to) return false; // "a" + b is not a docstring
   const body = stmt.parent;
   if (!body || (body.name !== "Body" && body.name !== "Script")) return false;
-  for (let c = body.firstChild; c; c = c.nextSibling) {
-    if (SKIP.has(c.name)) continue;
-    return c.from === stmt.from;
-  }
-  return false;
+  // back from the string, not from the start: a body may begin with any number of comments
+  for (let c = stmt.prevSibling; c; c = c.prevSibling) if (!SKIP.has(c.name)) return false;
+  return true;
 }
 
 /** Ranges of doc comments between from and to. */

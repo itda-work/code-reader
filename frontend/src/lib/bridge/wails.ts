@@ -45,6 +45,17 @@ export function wailsBackend(): Backend {
     watchFile: (p, h) => app.WatchFile(p, h),
     setTitle: (t) => app.SetTitle(t),
     onFileChanged: (cb) => w.runtime!.EventsOn("file:changed", (d: { path: string }) => cb(d.path)),
+    changes: async (base) => {
+      const s = await app.Changes(base);
+      return { ...s, files: s.files ?? [], notes: s.notes ?? [] };
+    },
+    recentCommits: async () => ((await app.RecentCommits()) ?? []).map((c: any) => ({ ...c, parents: c.parents ?? [] })),
+    changeText: (set, p) => app.ChangeText(set, p),
+    readMarks: async (paths) => (await app.ReadMarks(paths)) ?? {},
+    setRead: (set, p, token, units) => app.SetRead(set, p, token, units),
+    setBase: (base) => app.SetBase(base),
+    watchChanges: (on) => app.WatchChanges(on),
+    onChangesMoved: (cb) => w.runtime!.EventsOn("changes:moved", () => cb()),
     trust: () => app.Trust(),
     setTrust: (on) => app.SetTrust(on),
     languages: async () => (await app.Languages()) ?? [],

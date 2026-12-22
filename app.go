@@ -7,9 +7,11 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/itda-work/code-reader/internal/author"
+	"github.com/itda-work/code-reader/internal/changes"
 	"github.com/itda-work/code-reader/internal/chat"
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/lsp"
+	"github.com/itda-work/code-reader/internal/readmarks"
 	"github.com/itda-work/code-reader/internal/repo"
 	"github.com/itda-work/code-reader/internal/search"
 	"github.com/itda-work/code-reader/internal/settings"
@@ -202,6 +204,33 @@ func (a *App) ChatPanel() settings.ChatPanel { return a.core.ChatPanel() }
 func (a *App) SetChatPanel(p settings.ChatPanel) (settings.ChatPanel, error) {
 	return a.core.SetChatPanel(p)
 }
+
+// Changes tells what differs between base and the folder ("": the stored base, or HEAD).
+func (a *App) Changes(base string) (changes.Set, error) { return a.core.Changes(base) }
+
+// RecentCommits lists the commits that may be chosen as the base.
+func (a *App) RecentCommits() ([]changes.CommitRow, error) { return a.core.RecentCommits() }
+
+// ChangeText gives both sides of a file of the last Changes.
+func (a *App) ChangeText(set int, path string) (changes.Sides, error) {
+	return a.core.ChangeText(set, path)
+}
+
+// ReadMarks gives what was read of each of these files.
+func (a *App) ReadMarks(paths []string) (map[string]readmarks.FileMarks, error) {
+	return a.core.ReadMarks(paths)
+}
+
+// SetRead saves which declarations of path are read ("saved" or "stale").
+func (a *App) SetRead(set int, path, token string, units map[string][]string) (string, error) {
+	return a.core.SetRead(set, path, token, units)
+}
+
+// SetBase stores the base.
+func (a *App) SetBase(base string) error { return a.core.SetBase(base) }
+
+// WatchChanges begins or ends reporting changes:moved events.
+func (a *App) WatchChanges(on bool) error { return a.core.WatchChanges(on) }
 
 // SetTitle sets the window title.
 func (a *App) SetTitle(title string) { runtime.WindowSetTitle(a.ctx, title) }

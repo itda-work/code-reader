@@ -15,6 +15,7 @@ import { el, Md, md } from "./cm/docRender";
 import { languageNamed } from "./cm/langs";
 import { highlight } from "./cm/theme";
 import { linkKind, type DocBlock } from "./doctext";
+import { codeText } from "./trim";
 
 export interface AnswerHooks {
   /** Asks the core about places. */
@@ -92,7 +93,7 @@ class AnswerMd extends Md {
   inlineNode(c: SyntaxNode, into: HTMLElement) {
     if (c.name === "Place") this.put(this.text(c), into);
     else if (c.name === "InlineCode") {
-      const s = this.text(c).replace(/^`+ ?| ?`+$/g, "");
+      const s = codeText(this.text(c));
       const code = el("code", "cm-doc-code");
       this.cited(s, findCites(s, true), code);
       into.append(code);

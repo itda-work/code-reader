@@ -85,6 +85,7 @@ var bound = []string{
 	"Calls", "Types", "Modules", "InlayTypes", "Semantic", "LastAuthors", "Inlays", "SetInlays", "View", "SetView",
 	"Search", "CancelSearch", "SetTitle", "DragWindow",
 	"ChatState", "ChatAsk", "ChatAttach", "ChatStop", "ChatNew", "ChatResume", "CheckPlaces", "ChatPanel", "SetChatPanel",
+	"Changes", "RecentCommits", "ChangeText", "ReadMarks", "SetRead", "SetBase", "WatchChanges",
 }
 
 // wailsScripts are Wails' own scripts, read from its source folder.

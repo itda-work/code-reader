@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/itda-work/code-reader/internal/author"
+	"github.com/itda-work/code-reader/internal/changes"
 	"github.com/itda-work/code-reader/internal/chat"
 	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/lsp"
@@ -92,6 +93,7 @@ type Core struct {
 	lsp    *lsp.Manager
 	who    *author.Reader
 	chat   *chat.Chat
+	inbox  *changes.Inbox
 	typo   TypographyInfo
 	chosen []string // real paths of the folders the user named in this run
 
@@ -177,10 +179,14 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 	})
 	who := author.New(author.Options{Repo: r, Trust: c.trust, OnChange: c.emitGitChanged})
 	talk := c.newChat(r)
+	inbox := c.newInbox(r)
 	c.mu.Lock()
-	old, oldLSP, oldWho, oldChat := c.repo, c.lsp, c.who, c.chat
-	c.repo, c.lsp, c.who, c.chat = r, m, who, talk
+	old, oldLSP, oldWho, oldChat, oldInbox := c.repo, c.lsp, c.who, c.chat, c.inbox
+	c.repo, c.lsp, c.who, c.chat, c.inbox = r, m, who, talk, inbox
 	c.mu.Unlock()
+	if oldInbox != nil {
+		oldInbox.Close()
+	}
 	if oldChat != nil {
 		oldChat.Close()
 	}
@@ -231,8 +237,8 @@ func (c *Core) ListFiles() (repo.Listing, error) {
 	return r.Files(ctx)
 }
 
-// ReadFile reads rel from the open repository. This is the only way file
-// contents reach the screen.
+// ReadFile reads rel from the open repository. This is the only way the text of
+// a file on disk reaches the code surface; the change inbox has ChangeText.
 func (c *Core) ReadFile(rel string) (repo.File, error) {
 	r := c.current()
 	if r == nil {
@@ -272,6 +278,9 @@ func (c *Core) Close() {
 	}
 	if w := c.authors(); w != nil {
 		w.Close()
+	}
+	if b, err := c.changeInbox(); err == nil {
+		b.Close()
 	}
 	if m := c.manager(); m != nil {
 		m.Close()
@@ -389,6 +398,9 @@ func (c *Core) SetTrust(on bool) (TrustInfo, error) {
 	err := m.SetTrust(on)
 	if w := c.authors(); w != nil && !on {
 		w.Drop()
+	}
+	if b, e := c.changeInbox(); e == nil && !on {
+		b.Drop()
 	}
 	if err != nil {
 		return TrustInfo{}, err

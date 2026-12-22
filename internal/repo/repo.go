@@ -1,5 +1,6 @@
-// Package repo opens a folder read-only and is the single path by which file
-// contents reach the screen.
+// Package repo opens a folder read-only and is the single path by which the
+// contents of files on disk reach the screen. (Contents of earlier commits come
+// from internal/changes, by way of Decode.)
 //
 // All access goes through an os.Root, which follows symbolic links only while
 // they stay inside the opened folder (links to links included) and refuses
@@ -71,6 +72,7 @@ type Stamp struct {
 	ModTime time.Time
 	Inode   uint64
 	Dir     bool // a folder (DirStamps, Stat)
+	Mode    fs.FileMode
 }
 
 // Listing is the result of Files.
@@ -179,16 +181,24 @@ func (r *Repo) Read(rel string) (File, error) {
 	if err != nil {
 		return File{}, err
 	}
-	out.Size = int64(len(data))
 	if len(data) > MaxTextSize { // grew between Stat and read
-		out.Kind = KindTooLarge
+		out.Kind, out.Size = KindTooLarge, int64(len(data))
 		return out, nil
 	}
+	got := Decode(name, data)
+	got.ModTime = out.ModTime
+	return got, nil
+}
+
+// Decode makes the File for the bytes of a file that is not too large. Earlier
+// contents (internal/changes) go through it too, so both sides of a change are
+// judged alike.
+func Decode(name string, data []byte) File {
 	sum := sha256.Sum256(data)
-	out.Hash = hex.EncodeToString(sum[:])
+	out := File{Path: name, Size: int64(len(data)), Hash: hex.EncodeToString(sum[:])}
 	if isBinary(data) {
 		out.Kind = KindBinary
-		return out, nil
+		return out
 	}
 	out.Kind = KindText
 	out.LineEnding = lineEnding(data)
@@ -198,7 +208,7 @@ func (r *Repo) Read(rel string) (File, error) {
 		out.Content, out.InvalidBytes = toValidUTF8(data)
 		out.InvalidUTF8 = true
 	}
-	return out, nil
+	return out
 }
 
 // Locate turns an absolute path that another program gave (a language
@@ -268,11 +278,7 @@ func (r *Repo) DirStamps(dir string) (map[string]Stamp, error) {
 	}
 	out := make(map[string]Stamp, len(infos))
 	for _, fi := range infos {
-		st := Stamp{Exists: true, Size: fi.Size(), ModTime: fi.ModTime(), Dir: fi.IsDir()}
-		if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
-			st.Inode = sys.Ino
-		}
-		out[fi.Name()] = st
+		out[fi.Name()] = stampOf(fi)
 	}
 	return out, nil
 }
@@ -312,11 +318,7 @@ func (r *Repo) Stat(rel string) (Stamp, error) {
 		}
 		return Stamp{}, err
 	}
-	st := Stamp{Exists: true, Size: fi.Size(), ModTime: fi.ModTime(), Dir: fi.IsDir()}
-	if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
-		st.Inode = sys.Ino
-	}
-	return st, nil
+	return stampOf(fi), nil
 }
 
 // Files lists the files under the root: from git when the root is inside a

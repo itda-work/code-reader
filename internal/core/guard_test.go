@@ -114,17 +114,14 @@ func TestStartsInC(t *testing.T) {
 	}
 }
 
-// Only three places in the app start other programs: internal/gitlist (git),
-// internal/lsp/spawn.go (language servers, after the trust check) and
-// internal/chat/spawn.go (the user's Claude Code). Test files and tools/
-// (test-only programs) are not app code.
-func TestOnlyThreePlacesStartPrograms(t *testing.T) {
+// appCode gives every Go file of the app: not tests, not tools/ (test-only
+// programs).
+func appCode(t *testing.T, each func(rel string, src []byte)) {
+	t.Helper()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"internal/gitlist/gitlist.go": true, "internal/lsp/spawn.go": true, "internal/chat/spawn.go": true}
-	var found, checked []string
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -148,10 +145,85 @@ func TestOnlyThreePlacesStartPrograms(t *testing.T) {
 			t.Errorf("%s: %v", rel, err)
 			return nil
 		}
+		each(rel, src)
+		return nil
+	})
+}
+
+const gitlistPath = "github.com/itda-work/code-reader/internal/gitlist"
+
+// readsBlobs counts the places in a source file that use gitlist.Blob, under
+// any import name; a dot import of gitlist counts as one.
+func readsBlobs(name string, src []byte) (int, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
+	if err != nil {
+		return 0, err
+	}
+	n, local := 0, ""
+	for _, imp := range f.Imports {
+		if path, _ := strconv.Unquote(imp.Path.Value); path == gitlistPath {
+			local = "gitlist"
+			if imp.Name != nil {
+				local = imp.Name.Name
+			}
+		}
+	}
+	if local == "." {
+		n++
+	}
+	ast.Inspect(f, func(x ast.Node) bool {
+		if sel, ok := x.(*ast.SelectorExpr); ok && sel.Sel.Name == "Blob" {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && id.Name == local {
+				n++
+			}
+		}
+		return true
+	})
+	return n, nil
+}
+
+// Earlier file contents come through one place, which checks the path against
+// the last scan and trust again before it answers.
+func TestOnlyChangesReadsBlobs(t *testing.T) {
+	// control: made-up callers are caught
+	for src, want := range map[string]int{
+		`package a; import "` + gitlistPath + `"; func f() { gitlist.Blob() }`:                 1,
+		`package a; import g "` + gitlistPath + `"; func f() { x := g.Blob; _ = x }`:           1,
+		`package a; import . "` + gitlistPath + `"; func f() { Blob() }`:                       1,
+		`package a; import "` + gitlistPath + `"; func f() { gitlist.Head() }`:                 0,
+		`package a; type T struct{}; func (T) Blob() {}; func f(gitlist T) { gitlist.Blob() }`: 0,
+	} {
+		if got, err := readsBlobs("case.go", []byte(src)); err != nil || got != want {
+			t.Errorf("%s: %d, want %d (%v)", src, got, want, err)
+		}
+	}
+	found := map[string]int{}
+	appCode(t, func(rel string, src []byte) {
+		n, err := readsBlobs(rel, src)
+		if err != nil {
+			t.Errorf("%s: %v", rel, err)
+		}
+		if n > 0 {
+			found[rel] = n
+		}
+	})
+	if len(found) != 1 || found["internal/changes/changes.go"] != 1 {
+		t.Errorf("gitlist.Blob is used in %v; only once in internal/changes/changes.go is allowed", found)
+	}
+}
+
+// Only three places in the app start other programs: internal/gitlist (git),
+// internal/lsp/spawn.go (language servers, after the trust check) and
+// internal/chat/spawn.go (the user's Claude Code). Test files and tools/
+// (test-only programs) are not app code.
+func TestOnlyThreePlacesStartPrograms(t *testing.T) {
+	allowed := map[string]bool{"internal/gitlist/gitlist.go": true, "internal/lsp/spawn.go": true, "internal/chat/spawn.go": true}
+	var found, checked []string
+	appCode(t, func(rel string, src []byte) {
 		ways, err := startsPrograms(rel, src)
 		if err != nil {
 			t.Errorf("%s: %v", rel, err)
-			return nil
+			return
 		}
 		checked = append(checked, rel)
 		for _, w := range ways {
@@ -166,7 +238,6 @@ func TestOnlyThreePlacesStartPrograms(t *testing.T) {
 				t.Errorf("%s starts programs (%s); only %v may", rel, w, allowed)
 			}
 		}
-		return nil
 	})
 	t.Logf("checked %d files; found: %v", len(checked), found)
 	if !slices.Contains(checked, "app.go") || !slices.Contains(checked, "internal/lsp/server.go") || !slices.Contains(checked, "internal/chat/chat.go") {

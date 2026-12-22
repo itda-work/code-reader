@@ -81,6 +81,7 @@
 | 커밋 목록 | `log -z --no-show-signature --encoding=UTF-8 -n 100 --format=%H%x00%P%x00%at%x00%an%x00%s <해시> --` |
 | 옛 내용 | `cat-file blob <해시>`, 4 MB + 1바이트에서 끊는다 |
 | 해시가 다른 까닭 | `check-attr -z --stdin filter text eol working-tree-encoding ident` |
+| 이름이 `unset`인 필터가 있는지(검토 뒤 더함) | `config -z --name-only --get-regexp ^filter\.(unset\|unspecified)\.` |
 
 - 표준 입력은 `check-attr`에만, `plainRel`을 지난 이름만 준다.
 - `status`, `diff`, `diff-index`, `diff-files`, `diff-tree`, `ls-files -m`, `cat-file --filters`·`--textconv`, `%G`는 허용 목록에 넣지 않는다.
@@ -107,7 +108,7 @@
 - 웹뷰 안의 스크립트는 거짓 읽음 표시를 할 수 있다. 막지 못한 것으로 보고서에 적는다.
 - 신뢰를 거두면 훑기를 끊고 모든 `set`을 버린다.
 
-읽음 표시는 `<앱 데이터>/read/<작업 트리 실제 경로의 sha256>.json`, 권한 0600, 임시 파일에 쓰고 이름을 바꾼다. 경로는 작업 트리 뿌리 기준이다. 깨진 파일은 옆으로 치우고 모두 안 읽음이다. 더 새로운 판은 읽지도 쓰지도 않고 화면에 말한다.
+읽음 표시는 `<앱 데이터>/read/<작업 트리 실제 경로의 sha256>.json`, 권한 0600, 임시 파일에 쓰고 이름을 바꾼다. 경로는 작업 트리 뿌리 기준이다. 깨졌거나 더 새로운 판이거나 읽을 수 없으면 `noBase`로 기준을 다시 묻는다(검토 뒤 바꿈. 바로 치우면 다음에 기준이 HEAD로 옮겨 간다). 더 새로운 판은 쓰지 않는다.
 
 감시: 변경함이 보일 때만, 목록의 모든 파일을 2초마다 보고 `gitlist.Marks`를 본다. `changes:moved`를 데이터 없이 보낸다.
 

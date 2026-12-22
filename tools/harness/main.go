@@ -300,6 +300,38 @@ func main() {
 				json.Unmarshal(args[0], &p)
 			}
 			return c.SetChatPanel(p)
+		case "Changes":
+			return c.Changes(str(0))
+		case "RecentCommits":
+			return c.RecentCommits()
+		case "ChangeText":
+			var set int
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &set)
+			}
+			return c.ChangeText(set, str(1))
+		case "ReadMarks":
+			var paths []string
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &paths)
+			}
+			return c.ReadMarks(paths)
+		case "SetRead":
+			var set int
+			var units map[string][]string
+			if len(args) > 3 {
+				json.Unmarshal(args[0], &set)
+				json.Unmarshal(args[3], &units)
+			}
+			return c.SetRead(set, str(1), str(2), units)
+		case "SetBase":
+			return nil, c.SetBase(str(0))
+		case "WatchChanges":
+			var on bool
+			if len(args) > 0 {
+				json.Unmarshal(args[0], &on)
+			}
+			return nil, c.WatchChanges(on)
 		case "SetTitle":
 			title.Lock()
 			title.v = str(0)

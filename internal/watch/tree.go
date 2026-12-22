@@ -13,6 +13,14 @@ import (
 // TreeInterval is how often Tree checks the files it follows.
 const TreeInterval = time.Second
 
+// RelistInterval is how often Tree takes the listing again though nothing it
+// looks at moved. When a listing is slow the pause is relistPause times what it
+// took, which keeps the cost to a twentieth of the time.
+const (
+	RelistInterval = 10 * time.Second
+	relistPause    = 20
+)
+
 // ChangeKind is what happened to a file (the LSP FileChangeType values).
 type ChangeKind int
 
@@ -47,7 +55,15 @@ type TreeStats struct {
 // moved (something was added, removed or renamed) the listing is taken again
 // through repo.Files, so git's ignore rules apply, and the difference gives
 // created and deleted files.
+//
+// Folders without a listed file (empty, or ignored like node_modules) are not
+// read: only git can tell them apart, and the ignored ones can be huge. What
+// appears in one is found by taking the listing again every Relist.
 type Tree struct {
+	// Both are set before List and Start, or left alone.
+	Files  func(context.Context) ([]string, error) // what to follow; repo.Files
+	Relist time.Duration                           // RelistInterval
+
 	repo     *repo.Repo
 	relevant func(rel string) bool
 	onChange func([]Change)
@@ -57,7 +73,8 @@ type Tree struct {
 	files map[string]repo.Stamp      // followed files
 	names map[string]map[string]bool // folder -> entry names at the last listing
 	stats TreeStats
-	stop  chan struct{}
+	next  time.Time // when the listing is due again
+	stop  context.CancelFunc
 	done  chan struct{}
 }
 
@@ -67,31 +84,47 @@ func NewTree(r *repo.Repo, interval time.Duration, relevant func(string) bool, o
 	if interval <= 0 {
 		interval = TreeInterval
 	}
-	return &Tree{repo: r, relevant: relevant, onChange: onChange, interval: interval}
+	files := func(ctx context.Context) ([]string, error) {
+		l, err := r.Files(ctx)
+		return l.Files, err
+	}
+	return &Tree{Files: files, Relist: RelistInterval, repo: r, relevant: relevant, onChange: onChange, interval: interval}
 }
 
-// Start takes the first listing and begins checking.
+// List takes the first listing now. A change after List returns is seen by the
+// checks that Start begins; without List, only one after Start's own listing.
+func (t *Tree) List(ctx context.Context) { t.relist(ctx, false) }
+
+func (t *Tree) listed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.names != nil
+}
+
+// Start takes the first listing, if List did not, and begins checking.
 func (t *Tree) Start() {
 	t.mu.Lock()
 	if t.stop != nil {
 		t.mu.Unlock()
 		return
 	}
-	t.stop = make(chan struct{})
-	t.done = make(chan struct{})
-	stop, done := t.stop, t.done
+	ctx, stop := context.WithCancel(context.Background())
+	t.stop, t.done = stop, make(chan struct{})
+	done := t.done
 	t.mu.Unlock()
 	go func() {
 		defer close(done)
-		t.relist(false)
+		if !t.listed() {
+			t.relist(ctx, false)
+		}
 		tick := time.NewTicker(t.interval)
 		defer tick.Stop()
 		for {
 			select {
-			case <-stop:
+			case <-ctx.Done():
 				return
 			case <-tick.C:
-				t.check()
+				t.check(ctx)
 			}
 		}
 	}()
@@ -104,7 +137,7 @@ func (t *Tree) Stop() {
 	t.stop = nil
 	t.mu.Unlock()
 	if stop != nil {
-		close(stop)
+		stop()
 		<-done
 	}
 }
@@ -117,7 +150,7 @@ func (t *Tree) Stats() TreeStats {
 }
 
 // CheckNow runs one check (tests use it instead of waiting).
-func (t *Tree) CheckNow() { t.check() }
+func (t *Tree) CheckNow() { t.check(context.Background()) }
 
 func nameSet(m map[string]repo.Stamp) map[string]bool {
 	s := make(map[string]bool, len(m))
@@ -128,15 +161,21 @@ func nameSet(m map[string]repo.Stamp) map[string]bool {
 }
 
 // relist takes the listing again and the stamps of every followed file.
-func (t *Tree) relist(report bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+func (t *Tree) relist(ctx context.Context, report bool) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	l, err := t.repo.Files(ctx)
+	t0 := time.Now()
+	defer func() {
+		t.mu.Lock()
+		t.next = time.Now().Add(max(t.Relist, relistPause*time.Since(t0)))
+		t.mu.Unlock()
+	}()
+	list, err := t.Files(ctx)
 	if err != nil {
 		return
 	}
 	byDir := map[string][]string{".": nil}
-	for _, f := range l.Files {
+	for _, f := range list {
 		for d := path.Dir(f); d != "."; d = path.Dir(d) {
 			if _, ok := byDir[d]; ok {
 				break
@@ -189,9 +228,10 @@ func (t *Tree) relist(report bool) {
 	t.emit(changes)
 }
 
-func (t *Tree) check() {
+func (t *Tree) check(ctx context.Context) {
 	t0 := time.Now()
 	t.mu.Lock()
+	moved := !t0.Before(t.next)
 	names := t.names
 	files := t.files
 	t.mu.Unlock()
@@ -200,9 +240,11 @@ func (t *Tree) check() {
 		d := path.Dir(f)
 		byDir[d] = append(byDir[d], f)
 	}
-	moved := false
 	var changes []Change
 	for d, known := range names {
+		if moved {
+			break // the listing looks at everything itself
+		}
 		ents, err := t.repo.DirStamps(d)
 		if err != nil || len(ents) != len(known) {
 			moved = true
@@ -214,9 +256,6 @@ func (t *Tree) check() {
 				break
 			}
 		}
-		if moved {
-			break
-		}
 		for _, f := range byDir[d] {
 			if st := ents[path.Base(f)]; st != files[f] {
 				changes = append(changes, Change{f, Changed})
@@ -224,7 +263,7 @@ func (t *Tree) check() {
 		}
 	}
 	if moved {
-		t.relist(true)
+		t.relist(ctx, true)
 	} else if len(changes) > 0 {
 		t.mu.Lock()
 		for _, c := range changes {

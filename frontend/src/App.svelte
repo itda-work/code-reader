@@ -20,6 +20,9 @@
   import RelationPanel from "./components/RelationPanel.svelte";
   import ChatPanel, { type Context as ChatContext } from "./components/ChatPanel.svelte";
   import { Conversation } from "./lib/chat.svelte";
+  import ChangeInbox from "./components/ChangeInbox.svelte";
+  import ChangePane from "./components/ChangePane.svelte";
+  import { Changes } from "./lib/changes.svelte";
   import {
     answerKey, centre, needed, ROOT, select as selectNode, showMore, toggle as toggleNode, type GraphView, type RelKind, type VNode,
   } from "./lib/graph";
@@ -172,8 +175,100 @@
   let chatRef = $state<ChatPanel>();
   let shownLines = $state<{ first: number; last: number } | null>(null);
   let selected = $state<ChatContext["selection"]>(null);
+
+  // the change inbox (⌘0): it takes the tree's place, its pane the code's
+  const changes = new Changes(backend, { say });
+  let inboxRef = $state<ChangeInbox>();
+  let paneRef = $state<ChangePane>();
+  let sidebarBefore = true; // the side panel as it was when the inbox opened
+  const pane = $derived(changes.open && changes.pane && !!repo ? changes.current : null);
+
+  async function showInbox() {
+    if (!repo) return;
+    if (!changes.open) {
+      sidebarBefore = sidebar;
+      changes.show();
+    }
+    sidebar = true;
+    await tick();
+    inboxRef?.focus();
+  }
+
+  function hideInbox() {
+    changes.hide();
+    sidebar = sidebarBefore;
+    code.focus();
+  }
+
+  /** The tab with the tree. */
+  async function showTree() {
+    changes.hide();
+    sidebar = true;
+    await tick();
+    tree?.focus();
+  }
+
+  function hidePane() {
+    changes.pane = false;
+    code.focus();
+  }
+
+  /** ⏎: the code of the change on screen. Its pane goes away; ⌘⏎ brings it back. */
+  async function openChange() {
+    const it = pane;
+    if (it?.t !== "row") return;
+    const { path, sides, file: f } = it.entry;
+    if (!sides) return;
+    if (!sides.new) return say(f.kind === "removed" ? "지운 파일이라 코드에서 열 것이 없습니다" : "지금은 없는 파일입니다");
+    const line = paneRef?.place() ?? 1;
+    if (sides.new.kind !== "text") await openFile(path);
+    else await jumpTo({ path, start: { line, col: 0 }, end: { line, col: 0 } }, false);
+    changes.pane = false;
+    code.focus();
+  }
+
+  /** Next, previous, mark: the change is on screen, so the keys its pane names go to it, wherever they were. */
+  async function thenKeys(done: Promise<unknown>) {
+    await done;
+    await tick();
+    if (!pane || document.activeElement?.closest(".inbox .list, .change .body, .chat, input, textarea")) return;
+    if (sidebar) inboxRef?.focus();
+    else paneRef?.focus();
+  }
+
+  /** The inbox's keys. None is heard in the conversation or in a field. */
+  function inboxKey(e: KeyboardEvent): boolean {
+    if (!repo || e.ctrlKey || quick || picker !== null || menu !== null || treeMenu !== null || changes.menu) return false;
+    const a = document.activeElement as HTMLElement | null;
+    if (a?.closest("input, textarea, [contenteditable=true], .chat")) return false;
+    const mods = `${e.shiftKey ? "S" : ""}${e.altKey ? "A" : ""}${e.metaKey ? "M" : ""}`;
+    if (mods === "M" && e.code === "Digit0") {
+      if (changes.open && a?.closest(".side, .change")) hideInbox();
+      else showInbox();
+      return true;
+    }
+    if (!changes.open) return false;
+    if ((mods === "AM" && e.key === "ArrowDown") || (mods === "" && e.key === "F7")) thenKeys(changes.step(1));
+    else if ((mods === "AM" && e.key === "ArrowUp") || (mods === "S" && e.key === "F7")) thenKeys(changes.step(-1));
+    else if (mods === "M" && e.key === "Enter") {
+      if (!e.repeat) thenKeys(changes.markCurrent()); // a key held down reads nothing
+    } else if (mods === "SM" && e.key === "Enter") {
+      if (!e.repeat) changes.undo();
+    } else return false;
+    return true;
+  }
+
+  /** Keys that speak of the caret or the text of the code surface: under the change pane nobody sees where that is. */
+  function codeKey(e: KeyboardEvent): boolean {
+    if (e.ctrlKey) return e.code === "KeyH" || (e.altKey && e.code === "KeyM");
+    if (e.altKey && !e.metaKey) return e.code === "Space" || e.key === "F7" || e.key === "Enter";
+    return e.metaKey && (e.code === "KeyB" || (!e.altKey && (e.key === "F12" || (e.code === "KeyF" && !e.shiftKey))));
+  }
+
   const chatOpen = $derived(chatSet.open && !!repo);
-  const chatContext = $derived<ChatContext>({
+  // Under the change pane no code is on screen, so none goes along; the pane's
+  // old text never does.
+  const chatContext = $derived<ChatContext>(pane ? { path: "", hash: "", visible: null, selection: null } : {
     path: file?.path ?? "", hash: file?.hash ?? "",
     visible: file?.kind === "text" && shownLines ? { from: shownLines.first, to: shownLines.last } : null,
     selection: file?.kind === "text" ? selected : null,
@@ -356,6 +451,7 @@
     }
     code?.refreshLinks();
     trustForAuthors();
+    changes.trust(trustInfo?.trusted === true);
   }
 
   function trustForAuthors() {
@@ -390,6 +486,7 @@
     if (on && !trustInfo.trusted) return; // cancelled: the band stays as it was
     code?.refreshLinks();
     trustForAuthors();
+    changes.trust(trustInfo.trusted);
     notice = "";
     await refreshLangs();
     if (on && file?.kind === "text") backend.watchFile(file.path, file.hash).catch(() => {}); // starts the server for this file
@@ -469,6 +566,7 @@
     const place = { path: loc.path, line: top, target: loc.start.line, col: loc.start.col, graph: rel?.view ?? undefined };
     if (!(file && file.path === loc.path && file.kind === "text")) await openFile(loc.path, top, false);
     if (file?.path === loc.path) {
+      changes.pane = false;
       history.jump(place, fromLine, leaving);
       syncNav();
       code.revealRange(loc.start, loc.end);
@@ -931,6 +1029,7 @@
       { label: "개요", keys: "⌘F12", action: openOutline, disabled: !ok },
       { label: "심볼 찾기", keys: "⌥⌘O", action: openSymbols },
       { label: "이 코드에 대해 묻기", keys: "⌥⏎", action: () => askAbout(at) },
+      { label: "변경함", keys: "⌘0", action: showInbox },
     ];
   }
 
@@ -974,6 +1073,8 @@
       shownLines = null;
       selected = null;
       chat.reset();
+      changes.hide();
+      changes.drop();
       setTitle();
       refreshTrust();
       refreshLangs();
@@ -1025,6 +1126,7 @@
       return;
     }
     if (my !== openSeq) return;
+    changes.pane = false; // what was asked for is the code
     loadingPath = "";
     fileError = "";
     if (record) history.visit({ path, line }, fromLine);
@@ -1096,6 +1198,17 @@
   }
 
   function onkey(e: KeyboardEvent) {
+    if (inboxKey(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (pane && codeKey(e) && !(document.activeElement as HTMLElement | null)?.closest("input, textarea, .chat")) {
+      say("변경을 보는 중입니다. ⏎로 코드를 연 뒤에 쓰세요.");
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (relKeyOpen(e)) {
       e.preventDefault();
       e.stopPropagation();
@@ -1122,6 +1235,13 @@
     }
     if (e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && rel && !overlay) {
       closeRelation();
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (pane && e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && !overlay && !changes.menu
+      && !(document.activeElement as HTMLElement | null)?.closest(".bottom, .chat, input, textarea")) {
+      hidePane();
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -1160,7 +1280,8 @@
     } else if (e.key === "1") {
       // ⌘1 shows the tree and moves there; pressed in the tree it hides it
       // (⌘B now goes to the definition, as in PyCharm).
-      if (sidebar && document.activeElement?.closest(".side")) {
+      if (changes.open) showTree();
+      else if (sidebar && document.activeElement?.closest(".side")) {
         sidebar = false;
         code.focus();
       } else {
@@ -1185,6 +1306,7 @@
     const offGit = backend.onGitChanged(askAuthors);
     const offModules = backend.onModules(onModules);
     const offChat = backend.onChat((e) => chat.take(e));
+    const offMoved = backend.onChangesMoved(() => changes.moved());
     const onFocus = () => {
       if (repo) refreshList();
     };
@@ -1378,6 +1500,12 @@
             items: t.items.map((i) => (i.kind === "text" ? { text: i.view.text, drawn: i.view.dom.textContent } : { ...i.call })),
           })),
         }),
+        changes: () => ({
+          open: changes.open, pane: pane ? paneRef?.probe() ?? null : null, state: changes.set?.state ?? null, base: changes.set?.base ?? null,
+          scanning: changes.scanning, counts: { ...changes.counts }, allRead: changes.allRead, error: changes.error, cursor: changes.cursor,
+          items: changes.items.map((i) => i.t === "row" ? `${i.shown.state} ${i.entry.path} › ${[...i.shown.row.container, i.shown.row.label].join(" › ")}`
+            : i.t === "file" ? `file ${i.entry.path} ${i.entry.status}` : i.t),
+        }),
         links: () => code.linkStats(),
         lineText: (n: number) => code.editor()?.state.doc.line(n).text ?? null,
         minimap: () => ({ ...minimapStats, box: (() => { const b = document.querySelector<HTMLElement>(".cm-minimap-box"); return b ? { first: Number(b.dataset.first), last: Number(b.dataset.last), top: parseFloat(b.style.top), height: parseFloat(b.style.height) } : null; })(), scrollTop: code.editor()?.scrollDOM.scrollTop ?? 0 }),
@@ -1464,6 +1592,7 @@
       offChanged();
       offModules();
       offChat();
+      offMoved();
       offGit();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVis);
@@ -1487,10 +1616,25 @@
   {#if repo}
     <aside class="side" aria-hidden={!sidebar}>
       <header>
-        <span class="repo" title={repo.path}>{repo.name}</span>
+        {#if changes.open}
+          <span class="tabs" role="tablist" title={repo.path}>
+            <button class="tab" role="tab" aria-selected="false" title="파일 트리 (⌘1)" onclick={showTree}>파일</button>
+            <button class="tab on" role="tab" aria-selected="true" title="변경함 (⌘0)" onclick={() => inboxRef?.focus()} data-testid="change-tab">변경{changes.counts.unread ? ` ${changes.counts.unread}` : ""}</button>
+          </span>
+        {:else}
+          <span class="repo" title={repo.path}>{repo.name}</span>
+        {/if}
         <button class="icon" title="폴더 열기 (⌘O)" onclick={pickRepo}>열기</button>
       </header>
-      <div class="tree-wrap">
+      <div class={["tree-wrap", { "with-inbox": changes.open }]}>
+        {#if changes.open}
+          <!-- over the tree, which keeps its open folders and its place -->
+          <div class="over-tree">
+            <ChangeInbox bind:this={inboxRef} {changes} trusted={trustInfo?.trusted === true}
+              ontrust={() => setTrust(true).then(() => inboxRef?.focus())}
+              onopen={openChange} onpage={(d) => paneRef?.page(d)} />
+          </div>
+        {/if}
         {#if listing}
           {#if listing.files.length === 0}
             <p class="note">파일이 없습니다.</p>
@@ -1508,7 +1652,7 @@
   {/if}
 
   <main class="main">
-    <div class={["code", { hidden: !file || file.kind !== "text", "with-panel": !!panel || searchOpen || !!rel }]}
+    <div class={["code", { hidden: !file || file.kind !== "text", "with-panel": !!panel || searchOpen || !!rel, covered: !!pane }]}
       style={rel && relHeight && !relMax ? `bottom: ${relHeight}px` : ""}>
       {#if showTrustBand && trustInfo}
         <TrustBand info={trustInfo} ontrust={() => setTrust(true)} ondismiss={() => (trustDismissed = true)} />
@@ -1525,6 +1669,12 @@
           oncontext={(at, x, y) => (menu = { x, y, at })} />
       </div>
     </div>
+    {#if pane}
+      <div class={["change-pane", { "with-panel": !!panel || searchOpen || !!rel }]} style={rel && relHeight && !relMax ? `bottom: ${relHeight}px` : ""}>
+        <ChangePane bind:this={paneRef} entry={pane.entry} shown={pane.t === "row" ? pane.shown : null} lineHeight={typo?.profile.lineHeight ?? 23}
+          onmark={() => changes.markCurrent()} onopen={openChange} onclose={hidePane} />
+      </div>
+    {/if}
     {#if rel}
       <div class={["bottom", { max: relMax }]} style={relHeight && !relMax ? `height: ${relHeight}px` : ""}>
         {#if rel.view}
@@ -1585,6 +1735,7 @@
             <span><kbd>⌘P</kbd> <kbd>⇧⌘O</kbd> 파일 빠른 열기</span>
             <span><kbd>⌥⌘O</kbd> 심볼 빠른 열기</span>
             <span><kbd>⌘1</kbd> 파일 트리 (트리에서 다시 누르면 접기)</span>
+            <span><kbd>⌘0</kbd> 변경함: 바뀐 것을 선언 단위로 읽기</span>
             <span><kbd>⌘[</kbd> <kbd>⌘]</kbd> 뒤로·앞으로</span>
             <span><kbd>⌘F</kbd> 파일 안 찾기 · <kbd>⇧⌘F</kbd> 폴더 본문 검색</span>
             <span><kbd>⌘B</kbd> 또는 <kbd>⌘</kbd>클릭 정의로 · <kbd>⌥⌘B</kbd> 구현 · <kbd>⌥F7</kbd> 사용처 · <kbd>⌘F12</kbd> 개요</span>
@@ -1796,9 +1947,39 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .tabs {
+    display: flex;
+    flex: 1;
+    gap: 2px;
+    margin-left: -6px;
+  }
+  .tab {
+    padding: 0 6px;
+    line-height: 18px;
+    color: var(--muted);
+    background: none;
+    border-color: transparent;
+  }
+  .tab.on {
+    color: var(--fg);
+    font-weight: 600;
+    background: var(--row-active);
+  }
   .tree-wrap {
     flex: 1;
     min-height: 0;
+  }
+  .with-inbox {
+    position: relative;
+    visibility: hidden;
+  }
+  .over-tree {
+    position: absolute;
+    inset: 0;
+    visibility: visible;
+  }
+  .no-sidebar .over-tree {
+    visibility: hidden;
   }
   .main {
     grid-row: 1;
@@ -1816,7 +1997,19 @@
   .code.hidden {
     visibility: hidden;
   }
+  /* the minimap has a layer of its own, which would show over the change pane */
+  .code.covered {
+    isolation: isolate;
+  }
   .code.with-panel {
+    bottom: 36%;
+  }
+  .change-pane {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+  }
+  .change-pane.with-panel {
     bottom: 36%;
   }
   .bottom {

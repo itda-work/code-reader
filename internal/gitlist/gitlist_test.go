@@ -3,6 +3,7 @@ package gitlist
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -78,5 +79,14 @@ func TestGitFileTrusted(t *testing.T) {
 	os.WriteFile(filepath.Join(evil, ".git"), []byte("not a gitfile\n"), 0o644)
 	if gitFileTrusted(filepath.Join(evil, ".git"), evil) {
 		t.Error("garbage accepted")
+	}
+}
+
+// Names in a .git never reach the app, however the index came to hold them.
+func TestNamesInDotGit(t *testing.T) {
+	raw := ".git/config\x00a/.GIT/x\x00.g\u200cit\x00\ufeff.git/y\x00.gitignore\x00.github/z\x00x.git/b\x00a.txt\x00"
+	got, _ := names([]byte(raw))
+	if s := strings.Join(got, " "); s != ".gitignore .github/z x.git/b a.txt" {
+		t.Errorf("%q", s)
 	}
 }

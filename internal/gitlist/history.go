@@ -17,7 +17,7 @@ import (
 )
 
 // History: which commit is checked out, and who wrote each line of a file in
-// it. Everything here takes the trust store and the opened folder and checks
+// it (tree.go: what a commit holds). Everything here takes the trust store and the opened folder and checks
 // trust itself (runHistory, Marks); no caller can pass its own idea of trust.
 
 var (
@@ -31,7 +31,7 @@ var ErrNoCommit = errors.New("gitlist: no commit yet")
 // ErrNoPath means the commit does not have the file.
 var ErrNoPath = errors.New("gitlist: the commit does not have the file")
 
-// ErrTooBig means git's answer was larger than maxHistory.
+// ErrTooBig means git's answer was larger than the limit of the question.
 var ErrTooBig = errors.New("gitlist: history answer too large")
 
 // ErrUnreadable means git could not read the history: an object is not there (a
@@ -63,14 +63,17 @@ func (l *limited) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-// runHistory runs one history command in folder. It is the only place that
-// starts git to read objects. Trust is checked right here, immediately before
-// the process starts.
-func runHistory(ctx context.Context, store *trust.Store, folder string, args []string) (stdout []byte, stderr string, err error) {
+// runHistory runs one history command in folder, with in on its standard input
+// and at most max bytes of answer. It is the only place that starts git to read
+// objects. Trust is checked right here, immediately before the process starts.
+func runHistory(ctx context.Context, store *trust.Store, folder string, args []string, in []byte, max int) (stdout []byte, stderr string, err error) {
 	if store == nil || !store.Trusted(folder) {
 		return nil, "", ErrNotTrusted
 	}
 	if _, err := checkArgs(args); err != nil {
+		return nil, "", err
+	}
+	if err := checkInput(args, in); err != nil {
 		return nil, "", err
 	}
 	r, ok := discoverAsGit(folder)
@@ -81,8 +84,11 @@ func runHistory(ctx context.Context, store *trust.Store, folder string, args []s
 	if err != nil {
 		return nil, "", err
 	}
-	out, msg := &limited{max: maxHistory}, &limited{max: 64 << 10}
+	out, msg := &limited{max: max}, &limited{max: 64 << 10}
 	cmd.Stdout, cmd.Stderr = out, msg
+	if len(in) > 0 {
+		cmd.Stdin = bytes.NewReader(in)
+	}
 	cmd.WaitDelay = 2 * time.Second
 	if !store.Trusted(folder) {
 		return nil, "", ErrNotTrusted
@@ -275,7 +281,7 @@ func unborn(folder string) bool {
 
 // Head is the commit checked out in folder.
 func Head(ctx context.Context, store *trust.Store, folder string) (string, error) {
-	out, _, err := runHistory(ctx, store, folder, revParseHead)
+	out, _, err := runHistory(ctx, store, folder, revParseHead, nil, maxHistory)
 	if err != nil {
 		if isGitFailure(err) {
 			if unborn(folder) {
@@ -331,10 +337,10 @@ type Line struct {
 // Blame reads who last changed each line of rel (relative to folder) in commit.
 func Blame(ctx context.Context, store *trust.Store, folder, commit, rel string) (Blamed, error) {
 	args := []string{"blame", "--no-textconv", "--porcelain", commit, "--", rel}
-	out, msg, err := runHistory(ctx, store, folder, args)
+	out, msg, err := runHistory(ctx, store, folder, args, nil, maxHistory)
 	if err != nil && isGitFailure(err) && !strings.Contains(msg, "no such path") {
 		// blame.ignoreRevsFile may name a file that is not there: once more without it
-		out, msg, err = runHistory(ctx, store, folder, append([]string{"blame", noIgnoreRevs}, args[1:]...))
+		out, msg, err = runHistory(ctx, store, folder, append([]string{"blame", noIgnoreRevs}, args[1:]...), nil, maxHistory)
 	}
 	if err != nil {
 		if !isGitFailure(err) {
@@ -349,7 +355,7 @@ func Blame(ctx context.Context, store *trust.Store, folder, commit, rel string) 
 	if err != nil {
 		return Blamed{}, err
 	}
-	sh, _, err := runHistory(ctx, store, folder, revParseShallow)
+	sh, _, err := runHistory(ctx, store, folder, revParseShallow, nil, maxHistory)
 	if err != nil {
 		if isGitFailure(err) {
 			return Blamed{}, ErrUnreadable

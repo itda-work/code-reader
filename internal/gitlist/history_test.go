@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,6 +62,7 @@ func TestAllowList(t *testing.T) {
 	}
 	refused := [][]string{
 		nil, {""}, {"status"}, {"log"}, {"cat-file", "-p", "HEAD"}, {"diff"}, {"show"}, {"fetch"}, {"config", "x.y", "z"},
+		{"config", "-z", "--name-only", "--get-regexp", "."}, append(slices.Clone(oddFilterArgs), "x"),
 		{"ls-files"}, {"ls-files", "-z", "--cached", "--others", "--exclude-standard", "--recurse-submodules"},
 		{"rev-parse", "HEAD"}, {"rev-parse", "--verify", "HEAD"}, {"rev-parse", "--git-dir"},
 		{"-c", "alias.x=!true", "x"},
@@ -76,12 +78,24 @@ func TestAllowList(t *testing.T) {
 		{"blame", "--no-textconv", "--porcelain", "--contents", "-", someHash, "--", "a.rs"},       // work tree text
 		{"blame", "--textconv", "--no-textconv", "--porcelain", someHash, "--", "a.rs"},            //
 		{"blame", noIgnoreRevs, noIgnoreRevs, "--no-textconv", "--porcelain", someHash, "--", "a"}, //
+		// these put work tree files through the repository's filters
+		{"status", "--porcelain"}, {"diff", "--no-ext-diff"}, {"diff-files", "--raw", "-z"}, {"ls-files", "-m", "-z"},
+		{"diff-index", "--raw", "-z", "--no-renames", "--ignore-submodules=all", someHash, "--"},
+		{"diff-tree", "-r", "-z", someHash},
+		{"cat-file", "--filters", someHash}, {"cat-file", "--textconv", someHash}, {"cat-file", "--batch"},
+		{"cat-file", "blob"}, {"cat-file", "blob", "HEAD"}, {"cat-file", "blob", someHash[:12]}, {"cat-file", "blob", someHash, someHash},
+		{"cat-file", "blob", someHash + ":a.rs"}, {"cat-file", "blob", strings.ToUpper(someHash)},
+		{"ls-tree", "-r", "-z", "HEAD"}, {"ls-tree", "-r", "-z", someHash[:12]}, {"ls-tree", "-r", "-z", someHash, "../x"}, {"ls-tree", "-r", someHash},
+		{"ls-files", "-v"}, {"ls-files", "-v", "-z", "--recurse-submodules"},
+		append(slices.Clone(logArgs), "HEAD", "--"), append(slices.Clone(logArgs), someHash), append(slices.Clone(logArgs), someHash, "--", "a.rs"),
+		{"log", "-z", "--format=%G?", someHash, "--"},
+		{"check-attr", "-z", "--stdin", "-a"}, {"check-attr", "filter", "a.rs"}, append(slices.Clone(checkAttrArgs), "a.rs"),
 	}
 	for _, args := range refused {
 		if cmd, err := Command(ctx, r, dir, args...); cmd != nil || !errors.Is(err, ErrNotAllowed) {
 			t.Errorf("Command(%q) = %v, %v", args, cmd, err)
 		}
-		if _, _, err := runHistory(ctx, store, dir, args); !errors.Is(err, ErrNotAllowed) {
+		if _, _, err := runHistory(ctx, store, dir, args, nil, maxHistory); !errors.Is(err, ErrNotAllowed) {
 			t.Errorf("runHistory(%q): %v", args, err)
 		}
 	}
@@ -89,6 +103,9 @@ func TestAllowList(t *testing.T) {
 		revParseHead, revParseShallow,
 		{"blame", "--no-textconv", "--porcelain", someHash, "--", "a.rs"},
 		{"blame", noIgnoreRevs, "--no-textconv", "--porcelain", someHash, "--", ":(top)a.rs"},
+		{"ls-tree", "-r", "-z", someHash}, {"cat-file", "blob", someHash}, sparseArgs, checkAttrArgs, oddFilterArgs,
+		append(slices.Clone(logArgs), someHash, "--"),
+		{"cat-file", "blob", strings.Repeat("ab", 32)}, // a SHA-256 repository
 	}
 	untrusted := trust.NewStore(filepath.Join(base, "other-data"))
 	for _, args := range history {
@@ -96,9 +113,21 @@ func TestAllowList(t *testing.T) {
 			t.Errorf("Command(%q) should not build a history command: %v", args, err)
 		}
 		for _, s := range []*trust.Store{nil, untrusted} {
-			if _, _, err := runHistory(ctx, s, dir, args); !errors.Is(err, ErrNotTrusted) {
+			if _, _, err := runHistory(ctx, s, dir, args, nil, maxHistory); !errors.Is(err, ErrNotTrusted) {
 				t.Errorf("untrusted runHistory(%q): %v", args, err)
 			}
+		}
+	}
+	for _, c := range []struct {
+		args []string
+		in   string
+	}{
+		{revParseHead, "a.rs\x00"}, {[]string{"cat-file", "blob", someHash}, someHash + "\n"}, {lsFilesArgs, "a.rs\x00"},
+		{checkAttrArgs, "../x\x00"}, {checkAttrArgs, "/etc/hosts\x00"}, {checkAttrArgs, "a.rs\x00../x\x00"},
+		{checkAttrArgs, "a.rs"}, {checkAttrArgs, "a.rs\x00\x00"}, {checkAttrArgs, "\x00"}, {checkAttrArgs, "a/./b\x00"},
+	} {
+		if _, _, err := runHistory(ctx, store, dir, c.args, []byte(c.in), maxHistory); !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("input %q to %q: %v", c.in, c.args, err)
 		}
 	}
 	if _, err := Marks(untrusted, dir); !errors.Is(err, ErrNotTrusted) {
@@ -112,10 +141,13 @@ func TestAllowList(t *testing.T) {
 		t.Errorf("ls-files: %v", err)
 	}
 	for _, args := range history {
-		runHistory(ctx, store, dir, args)
+		runHistory(ctx, store, dir, args, nil, maxHistory)
 	}
-	if got := logged(log); got != n+len(history) {
-		t.Fatalf("control: git was started %d times, want %d", got-n, len(history))
+	if out, _, err := runHistory(ctx, store, dir, checkAttrArgs, []byte("a.rs\x00한글/b c.py\x00"), maxHistory); err != nil || !strings.Contains(string(out), "한글/b c.py") {
+		t.Errorf("control: check-attr with names: %q %v", out, err)
+	}
+	if got := logged(log); got != n+len(history)+1 {
+		t.Fatalf("control: git was started %d times, want %d", got-n, len(history)+1)
 	}
 }
 

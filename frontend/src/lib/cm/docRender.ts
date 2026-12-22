@@ -9,6 +9,7 @@ import type { SyntaxNode, Tree } from "@lezer/common";
 import { highlightCode } from "@lezer/highlight";
 import { rustLanguage } from "@codemirror/lang-rust";
 import { codePath, fenceIsRust, linkKind, pyInline, pyParagraphs, sourceAt, visibleRustLines, type DocBlock } from "../doctext";
+import { codeText, headingText } from "../trim";
 import { highlight } from "./theme";
 
 export const md = mdParser.configure(GFM);
@@ -140,7 +141,7 @@ export class Md {
     const gap = (end: number) => {
       if (end > at) {
         let s = this.src.slice(at, end).replace(/\n[ \t]*(?:>[ \t]?)*/g, " ");
-        if (/^(ATX|Setext)Heading/.test(n.name)) s = s.replace(/^#+[ \t]*|[ \t]+#+[ \t]*$/g, "").replace(/\n[=-]+\s*$/, "");
+        if (/^(ATX|Setext)Heading/.test(n.name)) s = headingText(s);
         if (s) this.put(s, into);
       }
       at = Math.max(at, end);
@@ -168,7 +169,7 @@ export class Md {
       case "Strikethrough":
         return void into.append(this.inline(c, el("s")));
       case "InlineCode":
-        return void into.append(el("code", "cm-doc-code", this.text(c).replace(/^`+ ?| ?`+$/g, "")));
+        return void into.append(el("code", "cm-doc-code", codeText(this.text(c))));
       case "Escape":
         return void into.append(document.createTextNode(this.text(c).slice(1)));
       case "Entity": {

@@ -22,6 +22,9 @@
 //   {"wait": "<JS expression>", "timeout": 5000, "save": "name"}  poll until truthy; saves ms waited
 //                                                    ("optional": true records a timeout instead of failing)
 //   {"sh": "<shell command>"}                            run /bin/sh -c (to change files on disk)
+//   {"key": "cmd+shift+Enter", "until": "<JS expression>", "max": 60}
+//                                                    press a key as the keyboard does (the page gets trusted
+//                                                    events); with "until", again and again until it holds
 //   {"sleep": 200}
 //   {"snapshot": "name.png"}                             write the web view as PNG into -out
 //   {"log": "text"}
@@ -216,6 +219,13 @@ final class Violations: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// Keys by the name KeyboardEvent.key gives them: key code and character.
+let keys: [String: (UInt16, String)] = [
+    "Enter": (36, "\r"), "Escape": (53, "\u{1b}"), " ": (49, " "), "Tab": (48, "\t"), "0": (29, "0"), "1": (18, "1"),
+    "b": (11, "b"), "f": (3, "f"), "F7": (98, "\u{F70A}"), "ArrowUp": (126, "\u{F700}"), "ArrowDown": (125, "\u{F701}"),
+    "Home": (115, "\u{F729}"), "End": (119, "\u{F72B}"),
+]
+
 final class Driver: NSObject, WKNavigationDelegate {
     let violations = Violations()
     let proxy = SchemeProxy()
@@ -316,6 +326,27 @@ final class Driver: NSObject, WKNavigationDelegate {
         return String(describing: v)
     }
 
+    /// One press, handed to the web view the way NSApplication does: first as
+    /// a key equivalent, then as a key. The app does not become active for it.
+    func press(_ spec: String) -> Bool {
+        var parts = spec.components(separatedBy: "+")
+        guard let k = keys[parts.removeLast()] else { return false }
+        var flags: NSEvent.ModifierFlags = []
+        for m in parts {
+            guard let f = ["cmd": .command, "shift": .shift, "alt": .option, "ctrl": .control][m] as NSEvent.ModifierFlags? else { return false }
+            flags.insert(f)
+        }
+        if k.1.unicodeScalars.first!.value >= 0xF700 { flags.insert(.function) }
+        window.makeFirstResponder(web)
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, characters: k.1, charactersIgnoringModifiers: k.1,
+                                           isARepeat: false, keyCode: k.0) else { return false }
+            if type == .keyUp { web.keyUp(with: e) } else if !(flags.contains(.command) && web.performKeyEquivalent(with: e)) { web.keyDown(with: e) }
+        }
+        return true
+    }
+
     func run() {
         guard index < steps.count else { return finish(ok: true) }
         let step = steps[index]
@@ -357,6 +388,20 @@ final class Driver: NSObject, WKNavigationDelegate {
             p.waitUntilExit()
             if p.terminationStatus != 0 { finish(ok: false, error: "\(label): sh exited \(p.terminationStatus)") }
             record(step, [:])
+        } else if let spec = step["key"] as? String {
+            let expr = step["until"] as? String, most = step["max"] as? Int ?? 60
+            func again(_ n: Int) {
+                if !press(spec) { return finish(ok: false, error: "\(label): unknown key \(spec)") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    guard let expr = expr else { return self.record(step, [:]) }
+                    self.web.callAsyncJavaScript("return !!(\(expr))", arguments: [:], in: nil, in: .page) { res in
+                        if case .success(let v) = res, (v as? Bool) == true { return self.record(step, ["value": n]) }
+                        if n >= most { return self.finish(ok: false, error: "\(label): \(n) presses of \(spec) without \(expr)") }
+                        again(n + 1)
+                    }
+                }
+            }
+            again(1)
         } else if let ms = step["sleep"] as? Double {
             DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000) { self.record(step, [:]) }
         } else if let name = step["snapshot"] as? String {

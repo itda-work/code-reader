@@ -1,6 +1,7 @@
 // Doc comment text, apart from drawing: which lines make one block, what the
 // prose is once the comment markers are taken off, how Python docstrings break
 // into paragraphs, and what kind of place a link points to. No DOM here.
+import { dropEnd } from "./trim";
 
 /** A doc comment block in source lines: whole lines from..to (1-based, inclusive). */
 export interface DocBlock {
@@ -90,7 +91,7 @@ function unindent(bodies: { line: number; col: number; body: string }[]) {
   const out: string[] = [];
   for (const b of bodies) {
     const cut = Math.min(min, lead(b.body));
-    out.push(b.body.slice(cut).replace(/\s+$/, ""));
+    out.push(b.body.slice(cut).trimEnd());
     map.push({ line: b.line, col: b.col + cut });
   }
   return { text: out.join("\n"), map };
@@ -115,7 +116,7 @@ export function trimDocstring(s: string): string {
     if (t) indent = Math.min(indent, l.length - t.length);
   }
   const out = [lines[0].trim()];
-  if (isFinite(indent)) for (const l of lines.slice(1)) out.push(l.slice(indent).replace(/\s+$/, ""));
+  if (isFinite(indent)) for (const l of lines.slice(1)) out.push(l.slice(indent).trimEnd());
   while (out.length && !out[out.length - 1]) out.pop();
   while (out.length && !out[0]) out.shift();
   return out.join("\n");
@@ -185,9 +186,9 @@ export function linkKind(dest: string): LinkKind {
 
 /** The Rust path a code link names (disambiguator, backticks, `()` and `!` off), or null. */
 export function codePath(dest: string): string | null {
-  let d = dest.trim().replace(/^`+|`+$/g, "");
+  let d = dropEnd(dest.trim().replace(/^`+/, ""), "`");
   d = d.replace(/^(?:struct|enum|trait|union|module|mod|const|constant|fn|function|method|derive|type|value|macro|prim|primitive|field|variant|tyalias|static)@/, "");
-  d = d.replace(/^`+|`+$/g, "").replace(/(?:\(\)|!)$/, "");
+  d = dropEnd(d.replace(/^`+/, ""), "`").replace(/(?:\(\)|!)$/, "");
   if (/^(?:(?:crate|self|super)::)*[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*$/.test(d)) return d;
   return null;
 }
