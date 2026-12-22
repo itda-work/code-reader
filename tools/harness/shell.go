@@ -83,7 +83,7 @@ var bound = []string{
 	"Info", "Typography", "OpenRepo", "PickRepo", "CurrentRepo", "RecentRepos", "ListFiles", "ReadFile", "WatchFile",
 	"Trust", "SetTrust", "Languages", "Definition", "References", "Implementation", "Outline", "Symbols", "UseCounts",
 	"Calls", "Types", "Modules", "InlayTypes", "Semantic", "LastAuthors", "Inlays", "SetInlays", "View", "SetView",
-	"Search", "CancelSearch", "SetTitle",
+	"Search", "CancelSearch", "SetTitle", "DragWindow",
 	"ChatState", "ChatAsk", "ChatAttach", "ChatStop", "ChatNew", "ChatResume", "CheckPlaces", "ChatPanel", "SetChatPanel",
 }
 

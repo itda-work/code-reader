@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,6 +98,22 @@ func TestStartsProgramsFinder(t *testing.T) {
 	}
 }
 
+// startsInC are the ways C and Objective-C start a program or reach a function
+// by its name. The one file with cgo (drag_darwin.go moves the window) must
+// have none of them.
+var startsInC = regexp.MustCompile(`NSTask|NSWorkspace|NSAppleScript|NSUserUnixTask|NSClassFromString|NSSelectorFromString|performSelector|objc_msgSend|posix_spawn|\b(v?fork|exec[lv]\w*|system|popen|dlopen|dlsym|syscall)\s*\(`)
+
+func TestStartsInC(t *testing.T) {
+	for _, s := range []string{`system("x")`, `execve(a, b, c)`, `fork ()`, `[NSTask new]`, `posix_spawnp(&p)`, `popen("x", "r")`, `dlsym(h, "system")`} {
+		if !startsInC.MatchString(s) {
+			t.Errorf("%s passes", s)
+		}
+	}
+	if s := `dispatch_sync(q, ^{ [NSScreen screens]; }); // the system does it`; startsInC.MatchString(s) {
+		t.Errorf("%s caught", s)
+	}
+}
+
 // Only three places in the app start other programs: internal/gitlist (git),
 // internal/lsp/spawn.go (language servers, after the trust check) and
 // internal/chat/spawn.go (the user's Claude Code). Test files and tools/
@@ -139,6 +156,12 @@ func TestOnlyThreePlacesStartPrograms(t *testing.T) {
 		checked = append(checked, rel)
 		for _, w := range ways {
 			found = append(found, rel+": "+w)
+			if w == "cgo" && rel == "drag_darwin.go" {
+				if bad := startsInC.FindString(string(src)); bad != "" {
+					t.Errorf("%s: %q in its C part", rel, bad)
+				}
+				continue
+			}
 			if !allowed[rel] {
 				t.Errorf("%s starts programs (%s); only %v may", rel, w, allowed)
 			}

@@ -1481,7 +1481,7 @@
   {#if backend.titleBar}
     <div class="titlebar-row">
       <TitleBar repo={repo?.name ?? ""} path={file?.path ?? ""} {fullscreen} active={windowActive}
-        onzoom={() => backend.toggleMaximise()} />
+        onzoom={() => backend.toggleMaximise()} ondrag={() => backend.dragWindow()} />
     </div>
   {/if}
   {#if repo}

@@ -40,6 +40,7 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true): 
     kind: "fake",
     titleBar: false,
     toggleMaximise: () => {},
+    dragWindow: () => {},
     isFullscreen: async () => false,
     files: map,
     info: async () => ({ name: "code-reader", initialRepo: repoOpen ? "/repo" : "", settingsError: "" }),

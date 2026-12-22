@@ -16,8 +16,10 @@
     fullscreen: boolean;
     active: boolean; // the window is in front
     onzoom: () => void;
+    /** the first press: the window follows the pointer */
+    ondrag: () => void;
   }
-  let { repo, path, fullscreen, active, onzoom }: Props = $props();
+  let { repo, path, fullscreen, active, onzoom, ondrag }: Props = $props();
 
   // Long titles lose their middle: the head shrinks with an ellipsis, the
   // file name stays.
@@ -26,8 +28,9 @@
   const base = $derived(slash >= 0 ? path.slice(slash + 1) : path);
 
   function down(e: MouseEvent) {
-    // Wails starts a window drag on the first press and leaves presses with
+    // Wails starts a window drag at the first press (bridge/wails.ts) and leaves presses with
     // detail > 1 to the page, so the second press of a double click is ours.
+    if (e.button === 0 && e.detail === 1) ondrag();
     if (e.button === 0 && e.detail === 2) {
       e.preventDefault();
       onzoom();

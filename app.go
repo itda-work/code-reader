@@ -87,6 +87,9 @@ func (a *App) ReadFile(path string) (repo.File, error) { return a.core.ReadFile(
 // WatchFile makes path the file whose changes on disk are reported.
 func (a *App) WatchFile(path, hash string) error { return a.core.WatchFile(path, hash) }
 
+// DragWindow lets the window follow the pointer while the left button is held.
+func (a *App) DragWindow() { dragWindow() }
+
 // Trust returns whether the open folder is trusted.
 func (a *App) Trust() (core.TrustInfo, error) { return a.core.Trust() }
 

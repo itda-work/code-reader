@@ -5,6 +5,7 @@ import type { Backend } from "./types";
 type Bound = Record<string, (...args: unknown[]) => Promise<any>>;
 
 interface WailsWindow {
+  wails?: { flags: { deferDragToMouseMove: boolean } };
   go?: { main?: { App?: Bound } };
   runtime?: {
     EventsOn(name: string, cb: (data: any) => void): () => void;
@@ -20,10 +21,15 @@ export function wailsAvailable(): boolean {
 export function wailsBackend(): Backend {
   const w = window as unknown as WailsWindow;
   const app = w.go!.main!.App!;
+  // Ask the system for a window drag at the press itself, not once the pointer
+  // has moved: some macOS 27.2 machines refuse the late one, some refuse both
+  // (then dragWindow moves the window, #24).
+  if (w.wails) w.wails.flags.deferDragToMouseMove = false;
   return {
     kind: "wails",
     titleBar: true, // main.go hides the system title; the window buttons stay over the page
     toggleMaximise: () => w.runtime!.WindowToggleMaximise(),
+    dragWindow: () => void app.DragWindow(),
     isFullscreen: async () => !!(await w.runtime!.WindowIsFullscreen()),
     info: () => app.Info(),
     typography: () => app.Typography(),

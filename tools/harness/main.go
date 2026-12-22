@@ -305,6 +305,8 @@ func main() {
 			title.v = str(0)
 			title.Unlock()
 			return nil, nil
+		case "DragWindow": // no window here; the call shows in the log (-v)
+			return nil, nil
 		}
 		return nil, fmt.Errorf("unknown method %q", method)
 	}

@@ -1,0 +1,31 @@
+[
+ {
+  "label": "ready",
+  "wait": "document.body.dataset.ready === '1' && document.querySelector('[data-testid=titlebar]')",
+  "timeout": 20000
+ },
+ {
+  "label": "press",
+  "eval": "const f = (type, o, s = '[data-testid=titlebar]') => document.querySelector(s).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: 400, clientY: 16, ...o })); const mark = async (s) => { runtime.LogInfo('press-mark ' + s); await new Promise((r) => setTimeout(r, 100)); }; await mark('press, no move'); f('mousedown', {}); await new Promise((r) => setTimeout(r, 150));"
+ },
+ {
+  "label": "move",
+  "eval": "const f = (type, o, s = '[data-testid=titlebar]') => document.querySelector(s).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: 400, clientY: 16, ...o })); const mark = async (s) => { runtime.LogInfo('press-mark ' + s); await new Promise((r) => setTimeout(r, 100)); }; await mark('move'); f('mousemove', { clientX: 410 }); f('mouseup', { buttons: 0 }); await new Promise((r) => setTimeout(r, 150));"
+ },
+ {
+  "label": "second press",
+  "eval": "const f = (type, o, s = '[data-testid=titlebar]') => document.querySelector(s).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: 400, clientY: 16, ...o })); const mark = async (s) => { runtime.LogInfo('press-mark ' + s); await new Promise((r) => setTimeout(r, 100)); }; await mark('second press'); f('mousedown', { detail: 2 }); f('mouseup', { buttons: 0, detail: 2 }); await new Promise((r) => setTimeout(r, 150));"
+ },
+ {
+  "label": "right button",
+  "eval": "const f = (type, o, s = '[data-testid=titlebar]') => document.querySelector(s).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: 400, clientY: 16, ...o })); const mark = async (s) => { runtime.LogInfo('press-mark ' + s); await new Promise((r) => setTimeout(r, 100)); }; await mark('right button'); f('mousedown', { button: 2, buttons: 2 }); f('mouseup', { button: 2, buttons: 0 }); await new Promise((r) => setTimeout(r, 150));"
+ },
+ {
+  "label": "below",
+  "eval": "const f = (type, o, s = '[data-testid=titlebar]') => document.querySelector(s).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: 400, clientY: 16, ...o })); const mark = async (s) => { runtime.LogInfo('press-mark ' + s); await new Promise((r) => setTimeout(r, 100)); }; await mark('below the band'); f('mousedown', { clientY: 300 }, '.main'); f('mousemove', { clientY: 310 }, '.main'); f('mouseup', { buttons: 0 }, '.main'); await new Promise((r) => setTimeout(r, 150));"
+ },
+ {
+  "label": "end",
+  "eval": "const f = (type, o, s = '[data-testid=titlebar]') => document.querySelector(s).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: 400, clientY: 16, ...o })); const mark = async (s) => { runtime.LogInfo('press-mark ' + s); await new Promise((r) => setTimeout(r, 100)); }; await mark('end'); await new Promise((r) => setTimeout(r, 150));"
+ }
+]

@@ -431,6 +431,8 @@ export interface Backend {
   readonly titleBar: boolean;
   /** Zoom the window or put it back (a double click on the title band). */
   toggleMaximise(): void;
+  /** The window follows the pointer until the button is let go. */
+  dragWindow(): void;
   /** Whether the window is in full screen (the window buttons are gone then). */
   isFullscreen(): Promise<boolean>;
   info(): Promise<AppInfo>;
