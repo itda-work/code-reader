@@ -11,6 +11,7 @@ import (
 	"github.com/itda-work/code-reader/internal/chat"
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/lsp"
+	"github.com/itda-work/code-reader/internal/places"
 	"github.com/itda-work/code-reader/internal/readmarks"
 	"github.com/itda-work/code-reader/internal/repo"
 	"github.com/itda-work/code-reader/internal/search"
@@ -55,6 +56,14 @@ type emitter struct{ ctx context.Context }
 
 func (e emitter) Emit(name string, data any) { runtime.EventsEmit(e.ctx, name, data) }
 
+// menu tells the screen that an item of the 보기 menu was chosen. Not exported,
+// so not bound.
+func (a *App) menu(command string) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, core.EventMenu, command)
+	}
+}
+
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.core.SetEmitter(emitter{ctx})
@@ -88,6 +97,21 @@ func (a *App) ReadFile(path string) (repo.File, error) { return a.core.ReadFile(
 
 // WatchFile makes path the file whose changes on disk are reported.
 func (a *App) WatchFile(path, hash string) error { return a.core.WatchFile(path, hash) }
+
+// WatchSide makes path the watched file of the side pane; "" stops that.
+func (a *App) WatchSide(path, hash string) error { return a.core.WatchSide(path, hash) }
+
+// ReadOutside reads a library's source file that a language server's answer named.
+func (a *App) ReadOutside(path string) (core.OutsideFile, error) { return a.core.ReadOutside(path) }
+
+// ReadImage reads a picture of the open repository.
+func (a *App) ReadImage(path string) (repo.Image, error) { return a.core.ReadImage(path) }
+
+// Places gives where the user was reading in the open folder.
+func (a *App) Places() (places.Places, error) { return a.core.Places() }
+
+// SetPlaces keeps where the user is reading in root, if that is still the open folder.
+func (a *App) SetPlaces(root string, p places.Places) error { return a.core.SetPlaces(root, p) }
 
 // DragWindow lets the window follow the pointer while the left button is held.
 func (a *App) DragWindow() { dragWindow() }
@@ -151,6 +175,27 @@ func (a *App) InlayTypes(path string, from, to int) (lsp.HintAnswer, error) {
 // Semantic returns the semantic marks of path.
 func (a *App) Semantic(path string) (lsp.MarkAnswer, error) { return a.core.Semantic(path) }
 
+// Hover asks what the name at path:line:col is.
+func (a *App) Hover(path string, line, col int) (lsp.HoverAnswer, error) {
+	return a.core.Hover(path, line, col)
+}
+
+// Highlights asks where in path the name at line:col is.
+func (a *App) Highlights(path string, line, col int) (lsp.HighlightAnswer, error) {
+	return a.core.Highlights(path, line, col)
+}
+
+// Problems gives what is known of the errors in path.
+func (a *App) Problems(path string) (lsp.ProblemAnswer, error) { return a.core.Problems(path) }
+
+// FolderProblems gives what is known of the errors in all files of lang.
+func (a *App) FolderProblems(lang string) (lsp.ProblemAnswer, error) {
+	return a.core.FolderProblems(lang)
+}
+
+// CheckNow looks for errors in the files of lang now.
+func (a *App) CheckNow(lang string) error { return a.core.CheckNow(lang) }
+
 // LastAuthors tells who last changed each of the given declarations of path.
 func (a *App) LastAuthors(path, hash string, decls []author.Decl) (author.Answer, error) {
 	return a.core.LastAuthors(path, hash, decls)
@@ -167,6 +212,25 @@ func (a *App) View() settings.View { return a.core.View() }
 
 // SetView remembers which reading aids are on.
 func (a *App) SetView(v settings.View) (settings.View, error) { return a.core.SetView(v) }
+
+// Screen returns the size of the code's letters and whether the last folder is
+// opened at the start.
+func (a *App) Screen() core.ScreenSettings { return a.core.Screen() }
+
+// SetCodeSize remembers the size of the code's letters; 0 is the default.
+func (a *App) SetCodeSize(px int) (core.ScreenSettings, error) { return a.core.SetCodeSize(px) }
+
+// SetReopen remembers whether the last folder is opened at the start.
+func (a *App) SetReopen(on bool) (core.ScreenSettings, error) { return a.core.SetReopen(on) }
+
+// SettingsInfo tells what only the settings file itself can change.
+func (a *App) SettingsInfo() core.SettingsInfo { return a.core.SettingsInfo() }
+
+// CopySettingsPath puts the path of the settings file on the clipboard. It takes
+// no text: the screen cannot choose what is copied this way.
+func (a *App) CopySettingsPath() error {
+	return runtime.ClipboardSetText(a.ctx, a.core.SettingsPath())
+}
 
 // Search starts a text search; results come as search:results and search:done events.
 func (a *App) Search(o search.Options) (int, error) { return a.core.Search(o) }

@@ -87,6 +87,8 @@ var bound = []string{
 	"ChatState", "ChatAsk", "ChatAttach", "ChatStop", "ChatNew", "ChatResume", "CheckPlaces", "ChatPanel", "SetChatPanel",
 	"Changes", "CommitChanges", "RecentCommits", "ChangeText", "ReadMarks", "ReadText", "SetRead", "SetBase", "WatchChanges",
 	"KeptTexts", "ClearTexts",
+	"Hover", "Highlights", "Problems", "FolderProblems", "CheckNow", "ReadOutside", "ReadImage", "WatchSide",
+	"Screen", "SetCodeSize", "SetReopen", "SettingsInfo", "CopySettingsPath", "Places", "SetPlaces",
 }
 
 // wailsScripts are Wails' own scripts, read from its source folder.

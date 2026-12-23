@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/itda-work/code-reader/internal/outside"
 	"github.com/itda-work/code-reader/internal/repo"
 )
 
@@ -31,13 +32,19 @@ type Position struct {
 type Location struct {
 	// Path is the relative name inside the folder. Empty when Outside is set.
 	Path string `json:"path,omitempty"`
-	// Outside names a place outside the folder (home shown as ~). It is not
-	// opened (#18).
-	Outside string   `json:"outside,omitempty"`
-	Start   Position `json:"start"`
-	End     Position `json:"end"`
+	// Outside names a place outside the folder (home shown as ~). It is only
+	// named; what may be opened there is in Source.
+	Outside string `json:"outside,omitempty"`
+	// Source is set when that place is a library's source file which
+	// ReadOutside gives (#18).
+	Source *outside.Source `json:"source,omitempty"`
+	Start  Position        `json:"start"`
+	End    Position        `json:"end"`
 	// Preview is the text of the start line, read through repo.Read.
 	Preview string `json:"preview,omitempty"`
+	// abs is the path the server gave for a place outside, from which Source is
+	// judged. It never leaves the core.
+	abs string
 }
 
 // AnswerState says how far an answer can be trusted.

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Answer, Location, SymbolItem } from "./bridge/types";
-import { answerNote, currentSymbol, flatOrder, flattenOutline, groupByFile, isAt, langOf, wordAtText } from "./nav";
+import {
+  answerNote, canOpen, currentSymbol, flatOrder, flattenOutline, groupByFile, isAt, isOutside, LANGS, langOf, noPicture, placeOf, wordAtText,
+} from "./nav";
 
 const loc = (path: string | undefined, line: number, col = 0, outside?: string): Location => ({
   path, outside, start: { line, col }, end: { line, col: col + 3 },
@@ -37,6 +39,31 @@ describe("misc", () => {
   it("langOf", () => {
     expect([langOf("a/b.rs"), langOf("x.PY"), langOf("t.pyi"), langOf("r.md")]).toEqual(["rust", "python", "python", ""]);
   });
+  it("langOf: every ending of every language", () => {
+    const of = (list: string) => [...new Set(list.split(" ").map((x) => langOf(`src/a.${x}`)))];
+    expect(of("go GO")).toEqual(["go"]);
+    expect(of("ts tsx mts cts js jsx mjs cjs d.ts TS")).toEqual(["typescript"]);
+    expect(of("svelte")).toEqual(["svelte"]);
+    expect(of("json css html vue mod go.txt tsv jsonl ctsx mjsx rst")).toEqual([""]);
+    expect(["go", "ts", "Makefile", ""].map(langOf)).toEqual(["", "", "", ""]);
+  });
+  it("LANGS: a note for every list, and words for a picture that is not there", () => {
+    for (const w of Object.values(LANGS)) expect(w.label && w.uses && w.calls).toBeTruthy();
+    expect(noPicture("rust", "modules") + noPicture("python", "types") + noPicture("go", "types")).toBe("");
+    expect(noPicture("go", "modules")).toBe("Go의 모듈 그림은 아직 없습니다.");
+    expect(noPicture("svelte", "types")).toBe("Svelte의 타입 그림은 아직 없습니다.");
+    expect(noPicture("", "types")).not.toBe("");
+  });
+  it("places outside: named only, or to be opened", () => {
+    const named = loc(undefined, 4, 7, "~/x/lib.rs");
+    const source = { path: "/home/x/lib.rs", label: "x 1.0.0", rel: "lib.rs", lang: "rust" };
+    const open = { ...named, source };
+    expect([loc("a.rs", 1), named, open].map(placeOf)).toEqual(["a.rs", "", "/home/x/lib.rs"]);
+    expect([loc("a.rs", 1), named, open].map(canOpen)).toEqual([true, false, true]);
+    expect(["a.rs", "", "/home/x/lib.rs"].map(isOutside)).toEqual([false, false, true]);
+    expect([isAt(open, "/home/x/lib.rs", 4, 8), isAt(named, "", 4, 8), isAt(open, "lib.rs", 4, 8)]).toEqual([true, false, false]);
+    expect(groupByFile([open, loc("a.rs", 1)]).map((g) => [g.path, g.outside, g.source])).toEqual([["a.rs", false, undefined], ["~/x/lib.rs", true, source]]);
+  });
   it("isAt", () => {
     const l = loc("a.rs", 4, 7);
     expect(isAt(l, "a.rs", 4, 8)).toBe(true);
@@ -47,7 +74,8 @@ describe("misc", () => {
     const a = (state: Answer["state"], n = 0): Answer => ({ state, server: { lang: "rust", server: "x", state: "ready", restarts: 0, gen: 0 }, items: Array(n).fill(loc("a", 1)), outside: 0 });
     expect(answerNote(a("counting"), "사용처")).toMatch(/세는 중/);
     expect(answerNote(a("final", 3), "사용처")).toBe("사용처 3곳");
-    expect(answerNote(a("provisional", 2), "사용처")).toMatch(/확정 아님/);
+    expect(answerNote(a("provisional", 2), "사용처")).toMatch(/확정 아님: 이 언어 서버는/);
+    expect(answerNote({ ...a("provisional", 2), reason: ".svelte 안의 사용처는 빠집니다" }, "사용처")).toBe("사용처 2곳 (확정 아님: .svelte 안의 사용처는 빠집니다)");
   });
 });
 

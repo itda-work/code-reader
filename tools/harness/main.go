@@ -15,6 +15,9 @@
 // server, with its scripts and window.go, for webdrive -scheme wails.
 // -vite <url> takes the page from a vite server instead of -dist.
 //
+// Two calls are only here: Menu emits what an item of the app's own menu does,
+// and GET /api/clipboard gives what CopySettingsPath copied.
+//
 // It prints "listening http://..." on stdout once ready.
 package main
 
@@ -36,6 +39,7 @@ import (
 	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/gitlist"
 	"github.com/itda-work/code-reader/internal/lsp"
+	"github.com/itda-work/code-reader/internal/places"
 	"github.com/itda-work/code-reader/internal/search"
 	"github.com/itda-work/code-reader/internal/settings"
 )
@@ -92,6 +96,24 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// shown is a text the app gives to the system: the window title, the clipboard.
+type shown struct {
+	mu   sync.Mutex
+	text string
+}
+
+func (s *shown) set(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.text = text
+}
+
+func (s *shown) serve(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	json.NewEncoder(w).Encode(s.text)
+}
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "listen address")
 	dist := flag.String("dist", "frontend/dist", "built screen")
@@ -127,10 +149,7 @@ func main() {
 	h := &hub{subs: map[chan []byte]struct{}{}}
 	c.SetEmitter(h)
 
-	var title struct {
-		sync.Mutex
-		v string
-	}
+	var title, clipboard shown
 	call := func(method string, args []json.RawMessage) (any, error) {
 		str := func(i int) string {
 			var s string
@@ -196,6 +215,44 @@ func main() {
 				return c.References(str(0), line, col)
 			}
 			return c.Implementation(str(0), line, col)
+		case "Hover":
+			return c.Hover(str(0), num(1), num(2))
+		case "Highlights":
+			return c.Highlights(str(0), num(1), num(2))
+		case "Problems":
+			return c.Problems(str(0))
+		case "FolderProblems":
+			return c.FolderProblems(str(0))
+		case "CheckNow":
+			return nil, c.CheckNow(str(0))
+		case "ReadOutside":
+			return c.ReadOutside(str(0))
+		case "ReadImage":
+			return c.ReadImage(str(0))
+		case "WatchSide":
+			return nil, c.WatchSide(str(0), str(1))
+		case "Screen":
+			return c.Screen(), nil
+		case "SetCodeSize":
+			return c.SetCodeSize(num(0))
+		case "SetReopen":
+			return c.SetReopen(yes(0))
+		case "SettingsInfo":
+			return c.SettingsInfo(), nil
+		case "CopySettingsPath":
+			clipboard.set(c.SettingsPath())
+			return nil, nil
+		case "Places":
+			return c.Places()
+		case "SetPlaces":
+			var p places.Places
+			if len(args) > 1 {
+				json.Unmarshal(args[1], &p)
+			}
+			return nil, c.SetPlaces(str(0), p)
+		case "Menu":
+			h.Emit(core.EventMenu, str(0))
+			return nil, nil
 		case "Calls", "Types":
 			var line, col int
 			if len(args) > 2 {
@@ -353,9 +410,7 @@ func main() {
 			}
 			return nil, c.WatchChanges(on)
 		case "SetTitle":
-			title.Lock()
-			title.v = str(0)
-			title.Unlock()
+			title.set(str(0))
 			return nil, nil
 		case "DragWindow": // no window here; the call shows in the log (-v)
 			return nil, nil
@@ -365,11 +420,8 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/events", h.serve)
-	mux.HandleFunc("GET /api/title", func(w http.ResponseWriter, r *http.Request) {
-		title.Lock()
-		defer title.Unlock()
-		json.NewEncoder(w).Encode(title.v)
-	})
+	mux.HandleFunc("GET /api/title", title.serve)
+	mux.HandleFunc("GET /api/clipboard", clipboard.serve)
 	mux.HandleFunc("POST /api/{method}", func(w http.ResponseWriter, r *http.Request) {
 		var args []json.RawMessage
 		if err := json.NewDecoder(r.Body).Decode(&args); err != nil && err.Error() != "EOF" {

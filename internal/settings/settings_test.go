@@ -104,11 +104,84 @@ func TestViewDefaultAndKept(t *testing.T) {
 	if st, err := s.Load(); err != nil || !st.View.Wrap || st.View.Minimap || !st.View.DocTypeset {
 		t.Fatalf("one named: %+v %v", st.View, err)
 	}
-	if err := s.SetView(View{Wrap: false, Minimap: true, DocTypeset: false}); err != nil {
+	if err := s.SetView(View{Wrap: false, Minimap: true, DocTypeset: false, Problems: ProblemsAuto}); err != nil {
 		t.Fatal(err)
 	}
 	st, _ = NewStore(dir).Load()
 	if st.View.Wrap || !st.View.Minimap || st.View.DocTypeset {
 		t.Fatalf("saved: %+v", st.View)
+	}
+}
+
+// What this version added keeps its default in a file that does not name it.
+func TestNewKeysDefaultAndKept(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	put := func(body string) Settings {
+		t.Helper()
+		if err := os.WriteFile(s.Path(), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	def := View{Wrap: true, Minimap: true, DocTypeset: true, Hover: true, SameName: true, Problems: ProblemsAuto}
+	if st, _ := s.Load(); st.View != def || st.CodeSize != 0 || !st.Reopens() {
+		t.Errorf("first run: %+v", st)
+	}
+	if st := put(`{"version":1,"view":{"wrap":true,"minimap":true,"docTypeset":true}}`); st.View != def || st.CodeSize != 0 || !st.Reopens() {
+		t.Errorf("an old file: %+v", st)
+	}
+	st := put(`{"version":1,"view":{"hover":false,"problems":"off"},"codeSize":20,"reopen":false}`)
+	want := def
+	want.Hover, want.Problems = false, ProblemsOff
+	if st.View != want || st.CodeSize != 20 || st.Reopens() {
+		t.Errorf("named: %+v", st)
+	}
+	// written by hand, but not possible
+	for _, n := range []string{"9", "33", "-1", "4000"} {
+		if st := put(`{"view":{"problems":"always"},"codeSize":` + n + `}`); st.View != def || st.CodeSize != 0 {
+			t.Errorf("%s: %+v", n, st)
+		}
+	}
+
+	put(`{"version":1,"typography":{"fontSize":13,"lineHeight":19}}`)
+	for _, px := range []int{MinCodeSize, 21, MaxCodeSize, 0} {
+		if err := s.SetCodeSize(px); err != nil {
+			t.Errorf("%d: %v", px, err)
+		}
+		if st, _ := s.Load(); st.CodeSize != px || st.Typography.FontSize != 13 || st.Typography.LineHeight != 19 {
+			t.Errorf("%d: %+v", px, st)
+		}
+	}
+	for _, px := range []int{-1, 1, MinCodeSize - 1, MaxCodeSize + 1, 1 << 40} {
+		if err := s.SetCodeSize(px); err == nil {
+			t.Errorf("%d is saved", px)
+		}
+	}
+	for _, on := range []bool{false, true} {
+		if err := s.SetReopen(on); err != nil {
+			t.Error(err)
+		}
+		if st, _ := s.Load(); st.Reopens() != on {
+			t.Errorf("reopen %v is not kept", on)
+		}
+	}
+	for _, p := range []string{"", "always"} {
+		v := def
+		v.Problems = p
+		if err := s.SetView(v); err == nil {
+			t.Errorf("problems %q is saved", p)
+		}
+	}
+	os.WriteFile(s.Path(), []byte(`{not json`), 0o600)
+	if s.SetCodeSize(20) == nil || s.SetReopen(false) == nil {
+		t.Error("a broken file was written over")
+	}
+	if b, _ := os.ReadFile(s.Path()); string(b) != `{not json` {
+		t.Errorf("%q", b)
 	}
 }

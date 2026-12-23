@@ -1,5 +1,6 @@
 // Test transport: the real Go core behind tools/harness, over HTTP + SSE.
-import type { Backend, ChatEvent, CheckedPlace, LangChanged, LangStatus, ModProgress, ReadMark, SearchDone, SearchResults } from "./types";
+import type { Backend, ChatEvent, CheckedPlace, LangChanged, LangStatus, MenuCommand, ModProgress, ReadMark, SearchDone, SearchResults } from "./types";
+import type { Lang } from "../nav";
 
 // Calls per method, for the size and end-to-end tests (window.__calls).
 const calls: Record<string, number> = {};
@@ -33,6 +34,8 @@ export function httpBackend(): Backend {
   const gitListeners = new Set<() => void>();
   const chatListeners = new Set<(e: ChatEvent) => void>();
   const movedListeners = new Set<() => void>();
+  const problemListeners = new Set<(m: { lang: Lang }) => void>();
+  const menuListeners = new Set<(c: MenuCommand) => void>();
   let source: EventSource | null = null;
   const ensure = () => {
     if (source) return;
@@ -47,6 +50,8 @@ export function httpBackend(): Backend {
       if (msg.name === "search:results") resultListeners.forEach((cb) => cb({ ...msg.data, matches: msg.data.matches ?? [] }));
       if (msg.name === "search:done") doneListeners.forEach((cb) => cb(msg.data));
       if (msg.name === "changes:moved") movedListeners.forEach((cb) => cb());
+      if (msg.name === "lsp:problems") problemListeners.forEach((cb) => cb(msg.data));
+      if (msg.name === "menu") menuListeners.forEach((cb) => cb(msg.data));
       if (msg.name === "chat") chatListeners.forEach((cb) => cb(msg.data));
     };
   };
@@ -75,6 +80,11 @@ export function httpBackend(): Backend {
     },
     readFile: (p) => call("ReadFile", p),
     watchFile: (p, h) => call("WatchFile", p, h),
+    watchSide: (p, h) => call("WatchSide", p, h),
+    readOutside: (p) => call("ReadOutside", p),
+    readImage: (p) => call("ReadImage", p),
+    places: () => call("Places"),
+    setPlaces: (root, p) => call("SetPlaces", root, p),
     setTitle: (t) => call("SetTitle", t),
     onFileChanged: on(listeners),
     changes: async (base) => {
@@ -118,6 +128,12 @@ export function httpBackend(): Backend {
       return { ...a, edges: (a.edges ?? []).map((e: any) => ({ ...e, sites: e.sites ?? [] })), files: a.files ?? [] };
     },
     onModules: on(modListeners),
+    hover: (p, l, c) => call("Hover", p, l, c),
+    highlights: (p, l, c) => call("Highlights", p, l, c),
+    problems: (p) => call("Problems", p),
+    folderProblems: (lang) => call("FolderProblems", lang),
+    checkNow: (lang) => call("CheckNow", lang),
+    onProblems: on(problemListeners),
     useCounts: async (p, at) => {
       const a = await call<any>("UseCounts", p, at);
       return { ...a, counts: a.counts ?? [] };
@@ -139,6 +155,12 @@ export function httpBackend(): Backend {
     setInlays: (v) => call("SetInlays", v),
     view: () => call("View"),
     setView: (v) => call("SetView", v),
+    screen: () => call("Screen"),
+    setCodeSize: (px) => call("SetCodeSize", px),
+    setReopen: (on) => call("SetReopen", on),
+    settingsInfo: () => call("SettingsInfo"),
+    copySettingsPath: () => call("CopySettingsPath"),
+    onMenu: on(menuListeners),
     search: (o) => call("Search", o),
     cancelSearch: () => call("CancelSearch"),
     onSearchResults: on(resultListeners),

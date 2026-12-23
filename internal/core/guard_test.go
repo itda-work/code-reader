@@ -150,6 +150,174 @@ func appCode(t *testing.T, each func(rel string, src []byte)) {
 	})
 }
 
+// screenMay are all methods of App that are bound: what a script in the web view
+// can call. A new one fails the test below until it is written here too, by
+// someone who has asked what a script could do with it.
+//
+// None of them, and none to come, may change
+//   - a command that is run: languageServers and chat.command (SettingsInfo only
+//     shows them),
+//   - typography.fontPath: the file it names goes out as the font,
+//   - the recent folders: OpenRepo opens what is in them (mayOpen); only a
+//     folder the user chose gets there.
+//
+// So there is no method that takes the settings as a whole, and none that opens
+// the settings file: the user edits that. TestScreenCannotChangeCommands tries
+// every setter there is.
+var screenMay = []string{
+	// the folder and its files
+	"OpenRepo", "PickRepo", "CurrentRepo", "RecentRepos", "ListFiles", "ReadFile", "ReadImage", "ReadOutside", "WatchFile", "WatchSide",
+	"Places", "SetPlaces", "Search", "CancelSearch",
+	// trust: yes is said in a system dialog
+	"Trust", "SetTrust",
+	// language servers and history
+	"Languages", "Definition", "References", "Implementation", "Outline", "Symbols", "UseCounts", "Calls", "Types", "Modules", "InlayTypes",
+	"Semantic", "Hover", "Highlights", "Problems", "FolderProblems", "CheckNow", "LastAuthors",
+	// the change inbox
+	"Changes", "CommitChanges", "RecentCommits", "ChangeText", "ReadMarks", "ReadText", "KeptTexts", "ClearTexts", "SetRead", "SetBase", "WatchChanges",
+	// the conversation
+	"ChatState", "ChatAsk", "ChatAttach", "ChatStop", "ChatNew", "ChatResume", "CheckPlaces",
+	// settings, each its own; CopySettingsPath takes no text
+	"Info", "Typography", "Inlays", "SetInlays", "View", "SetView", "Screen", "SetCodeSize", "SetReopen", "ChatPanel", "SetChatPanel",
+	"SettingsInfo", "CopySettingsPath",
+	// the window
+	"SetTitle", "DragWindow",
+}
+
+// appMethods are the exported methods of App, in any file of the main package:
+// Wails binds them all.
+func appMethods(t *testing.T) []string {
+	t.Helper()
+	files, _ := filepath.Glob("../../*.go")
+	var out []string
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := methodsOf(file, src, "App")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, m...)
+	}
+	return out
+}
+
+func methodsOf(name string, src []byte, typ string) ([]string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || !fn.Name.IsExported() {
+			continue
+		}
+		on := fn.Recv.List[0].Type
+		if star, ok := on.(*ast.StarExpr); ok {
+			on = star.X
+		}
+		if id, ok := on.(*ast.Ident); ok && id.Name == typ {
+			out = append(out, fn.Name.Name)
+		}
+	}
+	return out, nil
+}
+
+func TestBoundMethods(t *testing.T) {
+	// control: a method is seen with and without a pointer, others are not
+	got, err := methodsOf("case.go", []byte(`package a; type App struct{}; type B struct{}
+		func (a *App) One() {}; func (App) Two() {}; func (a *App) three() {}; func (B) Four() {}; func Five() {}`), "App")
+	if err != nil || !slices.Equal(got, []string{"One", "Two"}) {
+		t.Fatalf("%v %v", got, err)
+	}
+	app := appMethods(t)
+	for _, m := range app {
+		if !slices.Contains(screenMay, m) {
+			t.Errorf("App.%s is new: what could a script on the screen do with it? Then add it to screenMay", m)
+		}
+	}
+	for _, m := range screenMay {
+		if !slices.Contains(app, m) {
+			t.Errorf("App.%s is gone: take it out of screenMay", m)
+		}
+	}
+	// Wails also binds what an embedded type has, and any other bound value
+	src, err := os.ReadFile("../../main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`Bind:\s+\[\]interface\{\}\{app\},`).Match(src) {
+		t.Error("main.go binds something besides app")
+	}
+	src, err = os.ReadFile("../../app.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "app.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if ts, ok := n.(*ast.TypeSpec); ok && ts.Name.Name == "App" {
+			for _, fd := range ts.Type.(*ast.StructType).Fields.List {
+				if len(fd.Names) == 0 {
+					t.Error("App embeds a type: its methods are bound too")
+				}
+			}
+		}
+		return true
+	})
+}
+
+const outsidePath = "github.com/itda-work/code-reader/internal/outside"
+
+func imports(name string, src []byte, path string) (bool, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(f.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == strconv.Quote(path) }), nil
+}
+
+// Files outside the folder are read by one package, which only the language
+// servers' manager and the core know.
+func TestOnlyTwoPlacesReadOutside(t *testing.T) {
+	// control
+	for src, want := range map[string]bool{
+		`package a; import "` + outsidePath + `"`:   true,
+		`package a; import o "` + outsidePath + `"`: true,
+		`package a; import . "` + outsidePath + `"`: true,
+		`package a; import "` + gitlistPath + `"`:   false,
+	} {
+		if got, err := imports("case.go", []byte(src), outsidePath); err != nil || got != want {
+			t.Errorf("%s: %v %v", src, got, err)
+		}
+	}
+	n := 0
+	appCode(t, func(rel string, src []byte) {
+		uses, err := imports(rel, src, outsidePath)
+		if err != nil {
+			t.Errorf("%s: %v", rel, err)
+		}
+		if !uses {
+			return
+		}
+		n++
+		if dir := filepath.Dir(rel); dir != "internal/lsp" && dir != "internal/core" {
+			t.Errorf("%s uses internal/outside; only internal/lsp and internal/core may", rel)
+		}
+	})
+	if n == 0 {
+		t.Error("nothing uses internal/outside: the walk misses it")
+	}
+}
+
 const gitlistPath = "github.com/itda-work/code-reader/internal/gitlist"
 
 // readsBlobs counts the places in a source file that use gitlist.Blob, under

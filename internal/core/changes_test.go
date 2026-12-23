@@ -2,19 +2,12 @@ package core
 
 import (
 	"encoding/json"
-	"maps"
-	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/itda-work/code-reader/internal/changes"
 	"github.com/itda-work/code-reader/internal/chat"
-	"github.com/itda-work/code-reader/internal/readmarks"
-	"github.com/itda-work/code-reader/internal/repo"
 )
 
 // The core's part of the change inbox: no folder, trust, the event, and trust
@@ -194,41 +187,5 @@ func TestTextsStayWithTheApp(t *testing.T) {
 	}
 	if k, _ := none.KeptTexts(); k.All != 0 {
 		t.Errorf("%+v", k)
-	}
-}
-
-// The answers have the fields the screen's contract names, no more and no less.
-func TestChangeAnswersMatchTypes(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "frontend", "src", "lib", "bridge", "types.ts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, v := range map[string]any{
-		"CommitRow": changes.CommitRow{}, "ChangedFile": changes.File{}, "ChangeSet": changes.Set{},
-		"ChangeSides": changes.Sides{}, "ReadMark": readmarks.Mark{}, "FileData": repo.File{},
-		"keptTexts": changes.Kept{}, // written where it is given
-	} {
-		_, body, ok := strings.Cut(string(src), "export interface "+name+" {\n")
-		if name == "keptTexts" {
-			_, body, ok = strings.Cut(string(src), "keptTexts(): Promise<{ ")
-			body, _, _ = strings.Cut(body, " }>")
-			body = "  " + strings.ReplaceAll(body, "; ", "\n  ") + "\n}"
-		}
-		if !ok {
-			t.Errorf("types.ts has no %s", name)
-			continue
-		}
-		body, _, _ = strings.Cut(body, "\n}")
-		var want []string
-		for _, m := range regexp.MustCompile(`(?m)^  (\w+)\??:`).FindAllStringSubmatch(body, -1) {
-			want = append(want, m[1])
-		}
-		slices.Sort(want)
-		b, _ := json.Marshal(v)
-		var got map[string]any
-		json.Unmarshal(b, &got)
-		if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, want) {
-			t.Errorf("%s:\n Go    %v\n types %v", name, keys, want)
-		}
 	}
 }

@@ -76,6 +76,22 @@ type View struct {
 	Wrap       bool `json:"wrap"`       // wrap long lines of prose files at the window width
 	Minimap    bool `json:"minimap"`    // the minimap right of the code
 	DocTypeset bool `json:"docTypeset"` // doc comments drawn as prose
+	Hover      bool `json:"hover"`      // the box with type and docs under the pointer
+	SameName   bool `json:"sameName"`   // the other places of the name at the cursor
+	// Problems says when errors are looked for: "auto", "manual" (only when the
+	// user asks) or "off".
+	Problems string `json:"problems"`
+}
+
+// The values of View.Problems.
+const (
+	ProblemsAuto   = "auto"
+	ProblemsManual = "manual"
+	ProblemsOff    = "off"
+)
+
+func knownProblems(s string) bool {
+	return s == ProblemsAuto || s == ProblemsManual || s == ProblemsOff
 }
 
 // Chat says how the user's Claude Code is run. Only the app's settings file
@@ -100,6 +116,12 @@ const (
 	MaxChatWidth     = 1200
 )
 
+// The size of the code's letters the user can choose, CSS px.
+const (
+	MinCodeSize = 10
+	MaxCodeSize = 32
+)
+
 // Settings is the whole file.
 type Settings struct {
 	Chat            Chat                      `json:"chat"`
@@ -110,13 +132,21 @@ type Settings struct {
 	LanguageServers map[string]LanguageServer `json:"languageServers,omitempty"` // by language: "rust", "python"
 	Inlays          Inlays                    `json:"inlays"`
 	View            View                      `json:"view"`
+	// CodeSize is the size of the code's letters the user chose, CSS px; 0 is
+	// typography.fontSize. The app never changes typography.
+	CodeSize int `json:"codeSize,omitempty"`
+	// Reopen: the last folder is opened again at the start; nil is yes.
+	Reopen *bool `json:"reopen,omitempty"`
 }
+
+// Reopens reports whether the last folder is opened again at the start.
+func (st Settings) Reopens() bool { return st.Reopen == nil || *st.Reopen }
 
 // Default returns settings for a first run.
 func Default() Settings {
 	return Settings{Version: 1, Typography: DefaultTypography(), RecentRepos: []string{},
 		Inlays:    Inlays{UseCounts: true, InferredTypes: true, LastAuthor: true},
-		View:      View{Wrap: true, Minimap: true, DocTypeset: true},
+		View:      View{Wrap: true, Minimap: true, DocTypeset: true, Hover: true, SameName: true, Problems: ProblemsAuto},
 		Chat:      Chat{Language: "한국어"},
 		ChatPanel: ChatPanel{Width: DefaultChatWidth}}
 }
@@ -135,30 +165,46 @@ func (s *Store) SetChatPanel(p ChatPanel) (ChatPanel, error) {
 	return p, s.saveLocked(st)
 }
 
-// SetView saves which reading aids are on. A settings file that does not
-// parse is left alone (the error is returned).
-func (s *Store) SetView(v View) error {
+// change saves the settings with one thing changed. A settings file that does
+// not parse is left alone (the error is returned).
+func (s *Store) change(edit func(*Settings)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, err := s.loadLocked()
 	if err != nil {
 		return err
 	}
-	st.View = v
+	edit(&st)
 	return s.saveLocked(st)
 }
 
-// SetInlays saves which inlays are drawn. A settings file that does not parse
-// is left alone (the error is returned).
-func (s *Store) SetInlays(in Inlays) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st, err := s.loadLocked()
-	if err != nil {
-		return err
+// SetView saves which reading aids are on. An unknown View.Problems is an error.
+func (s *Store) SetView(v View) error {
+	if !knownProblems(v.Problems) {
+		return fmt.Errorf("settings: view.problems cannot be %q", v.Problems)
 	}
-	st.Inlays = in
-	return s.saveLocked(st)
+	return s.change(func(st *Settings) { st.View = v })
+}
+
+// SetInlays saves which inlays are drawn.
+func (s *Store) SetInlays(in Inlays) error {
+	return s.change(func(st *Settings) { st.Inlays = in })
+}
+
+// SetCodeSize saves the size of the code's letters: 0, or MinCodeSize to
+// MaxCodeSize.
+func (s *Store) SetCodeSize(px int) error {
+	if !knownSize(px) {
+		return fmt.Errorf("글자 크기는 %d에서 %d까지입니다", MinCodeSize, MaxCodeSize)
+	}
+	return s.change(func(st *Settings) { st.CodeSize = px })
+}
+
+func knownSize(px int) bool { return px == 0 || px >= MinCodeSize && px <= MaxCodeSize }
+
+// SetReopen saves whether the last folder is opened again at the start.
+func (s *Store) SetReopen(on bool) error {
+	return s.change(func(st *Settings) { st.Reopen = &on })
 }
 
 // DataDir returns the data folder, without creating it.
@@ -232,6 +278,12 @@ func fillDefaults(st *Settings) {
 		st.Chat.Language = Default().Chat.Language
 	}
 	st.ChatPanel.Width = min(max(st.ChatPanel.Width, MinChatWidth), MaxChatWidth)
+	if !knownProblems(st.View.Problems) {
+		st.View.Problems = ProblemsAuto
+	}
+	if !knownSize(st.CodeSize) {
+		st.CodeSize = 0
+	}
 	if st.RecentRepos == nil {
 		st.RecentRepos = []string{}
 	}

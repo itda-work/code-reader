@@ -1,6 +1,10 @@
 // In-memory backend for unit tests and for opening the screen without an app.
 import { sha256 } from "../sha256";
-import type { Answer, Backend, ChangeSet, CommitRow, FileData, FileMarks, LangStatus, TypographyInfo } from "./types";
+import type { Lang } from "../nav";
+import type {
+  Answer, Backend, ChangeSet, CommitRow, FileData, FileMarks, HighlightAnswer, HoverAnswer, LangStatus, MenuCommand, Places, ProblemAnswer,
+  RepoImage, ScreenSettings, SettingsInfo, TypographyInfo, ViewSettings,
+} from "./types";
 
 export const defaultTypography: TypographyInfo = {
   profile: {
@@ -18,8 +22,42 @@ export const defaultTypography: TypographyInfo = {
 const noServer: LangStatus = { lang: "", server: "", state: "missing", restarts: 0, gen: 0 };
 const noAnswer: Answer = { state: "unavailable", reason: "no language server", server: noServer, items: [], outside: 0 };
 
+const noPlaces: Places = { version: 1, tabs: [], active: "", side: "", files: [] };
+
+/** Nothing looked for errors: what the core says of a language without a check. */
+export const noCheck: ProblemAnswer = {
+  state: "missing", reason: "이 언어의 오류 검사는 아직 없습니다.", tool: "", whole: false, checkedAt: 0, tookMs: 0, stale: false, manual: false,
+  file: "none", hash: "", errors: 0, warnings: 0, items: [], truncated: false,
+};
+
+const sampleSettings: SettingsInfo = {
+  path: "/data/settings.json", problem: "",
+  servers: [{ language: "rust", command: "", args: null }, { language: "python", command: "/opt/tools/ty", args: ["server"] }],
+  chatCommand: "", chatModel: "", chatLanguage: "한국어",
+};
+
 export interface FakeBackend extends Backend {
   files: Map<string, string>;
+  /** What hover and highlights say, by "path:line:col" of where they are asked; without one they are unavailable. */
+  hovers: Map<string, Partial<HoverAnswer>>;
+  same: Map<string, Partial<HighlightAnswer>>;
+  /** What problems says, by path, and folderProblems, by "lang:" and the language; without one it is noCheck. */
+  found: Map<string, Partial<ProblemAnswer>>;
+  /** The languages checkNow was called with. */
+  checks: Lang[];
+  /** Tell the screen to ask for problems again, as the core does. */
+  problemsMoved(lang: Lang): void;
+  /** Library sources by absolute path: what readOutside gives. */
+  library: Map<string, { content: string; label: string; rel: string; lang: string }>;
+  images: Map<string, RepoImage>;
+  /** What setPlaces kept, by folder. */
+  placesOf: Map<string, Places>;
+  /** The file of watchSide. */
+  side: string;
+  /** Choose an item of the 보기 menu. */
+  menu(c: MenuCommand): void;
+  /** How often the path of the settings file was copied. */
+  copied: number;
   /** Change a file and notify like the Go watcher would. */
   change(path: string, content: string | null): void;
   /** What the made-up commits hold; the last one is HEAD. */
@@ -136,6 +174,17 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
     return { path: p, kind: "missing", size: 0, content: "", invalidUtf8: false, invalidBytes: 0, lineEnding: "", hash: "", modTime: 0 };
   };
   const moved = new Set<() => void>();
+  let root = "/repo";
+  const hovers: FakeBackend["hovers"] = new Map();
+  const same: FakeBackend["same"] = new Map();
+  const found: FakeBackend["found"] = new Map();
+  const library: FakeBackend["library"] = new Map();
+  const images = new Map<string, RepoImage>();
+  const placesOf = new Map<string, Places>();
+  const problemListeners = new Set<(m: { lang: Lang }) => void>();
+  const menuListeners = new Set<(c: MenuCommand) => void>();
+  let view: ViewSettings = { wrap: true, minimap: true, docTypeset: true, hover: true, sameName: true, problems: "auto" };
+  let screen: ScreenSettings = { codeSize: 0, reopen: true };
   const marks = new Map<string, FileMarks>();
   const commitMarks = new Map<string, FileMarks>();
   const kept = new Map<string, string>();
@@ -249,15 +298,40 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
     dragWindow: () => {},
     isFullscreen: async () => false,
     files: map,
-    info: async () => ({ name: "code-reader", initialRepo: repoOpen ? "/repo" : "", settingsError: "" }),
+    hovers,
+    same,
+    found,
+    checks: [],
+    problemsMoved(lang) { problemListeners.forEach((cb) => cb({ lang })); },
+    library,
+    images,
+    placesOf,
+    side: "",
+    menu(c) { menuListeners.forEach((cb) => cb(c)); },
+    copied: 0,
+    info: async () => ({ name: "code-reader", initialRepo: repoOpen ? "/repo" : "", settingsError: "", reopen: "" }),
     typography: async () => defaultTypography,
-    openRepo: async (p) => { repoOpen = true; return { name: p.split("/").pop() || p, path: p }; },
+    openRepo: async (p) => { repoOpen = true; root = p; return { name: p.split("/").pop() || p, path: p }; },
     pickRepo: async () => "",
-    currentRepo: async () => (repoOpen ? { name: "repo", path: "/repo" } : null),
+    currentRepo: async () => (repoOpen ? { name: root.split("/").pop() || root, path: root } : null),
     recentRepos: async () => [],
     listFiles: async () => ({ files: [...map.keys()], source: "walk", truncated: false }),
     readFile: async (p) => read(p),
     watchFile: async () => {},
+    watchSide: async (p) => { fake.side = p; },
+    readOutside: async (path) => {
+      const f = library.get(path);
+      if (!f) throw new Error("언어 서버의 답에 없는 파일입니다");
+      return { ...text(path, f.content), outside: { path, label: f.label, rel: f.rel, lang: f.lang } };
+    },
+    readImage: async (path) => images.get(path)
+      ?? { path, hash: "", mime: "", size: 0, width: 0, height: 0, data: null, reason: map.has(path) ? "notImage" : "missing" },
+    places: async () => {
+      const p = placesOf.get(root) ?? noPlaces;
+      const there = (path: string) => (map.has(path) ? path : "");
+      return structuredClone({ ...p, tabs: p.tabs.filter((t) => map.has(t.path)), files: p.files.filter((f) => map.has(f.path)), active: there(p.active), side: there(p.side) });
+    },
+    setPlaces: async (of, p) => { if (of === root) placesOf.set(root, JSON.parse(JSON.stringify(p))); },
     setTitle: async () => {},
     onFileChanged(cb) { listeners.add(cb); return () => listeners.delete(cb); },
     trust: async () => ({ path: "/repo", trusted, policy: "ask-once-per-folder", consequences: [] }),
@@ -274,6 +348,18 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
     types: async () => ({ state: "unavailable", reason: "no language server", server: noServer, edges: [], outside: 0, asked: 0 }),
     modules: async (lang, path) => ({ state: "unavailable", reason: "no language server", server: noServer, lang, path, dir: false, files: [], edges: [], outside: 0, seen: 0, total: 0, asked: 0 }),
     onModules() { return () => {}; },
+    hover: async (p, line, col) => ({
+      state: hovers.has(`${p}:${line}:${col}`) ? "final" : "unavailable", server: noServer, text: "", lang: "", truncated: false, places: [],
+      start: { line, col }, end: { line, col }, ...hovers.get(`${p}:${line}:${col}`),
+    }),
+    highlights: async (p, line, col) => ({
+      state: same.has(`${p}:${line}:${col}`) ? "final" : "unavailable", server: noServer, hash: map.has(p) ? sha256(map.get(p)!) : "", items: [],
+      truncated: false, ...same.get(`${p}:${line}:${col}`),
+    }),
+    problems: async (p) => ({ ...noCheck, ...found.get(p) }),
+    folderProblems: async (lang) => ({ ...noCheck, ...found.get(`lang:${lang}`) }),
+    checkNow: async (lang) => { fake.checks.push(lang); },
+    onProblems(cb) { problemListeners.add(cb); return () => problemListeners.delete(cb); },
     useCounts: async (_p, at) => ({ server: noServer, asked: 0, counts: at.map((p) => ({ ...p, state: "unavailable" as const, count: 0 })) }),
     inlayTypes: async () => ({ state: "unavailable", server: noServer, hints: [] }),
     semantic: async () => ({ state: "unavailable", server: noServer, marks: [] }),
@@ -281,8 +367,17 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
     onGitChanged() { return () => {}; },
     inlays: async () => ({ useCounts: true, inferredTypes: true, lastAuthor: true }),
     setInlays: async (v) => v,
-    view: async () => ({ wrap: true, minimap: true, docTypeset: true }),
-    setView: async (v) => v,
+    view: async () => ({ ...view }),
+    setView: async (v) => ({ ...(view = { ...v }) }),
+    screen: async () => ({ ...screen }),
+    setCodeSize: async (px) => {
+      if (px !== 0 && !(px >= 10 && px <= 32)) throw new Error("글자 크기는 10에서 32까지입니다");
+      return { ...(screen = { ...screen, codeSize: px }) };
+    },
+    setReopen: async (on) => ({ ...(screen = { ...screen, reopen: on }) }),
+    settingsInfo: async () => structuredClone(sampleSettings),
+    copySettingsPath: async () => { fake.copied++; },
+    onMenu(cb) { menuListeners.add(cb); return () => menuListeners.delete(cb); },
     search: async () => 0,
     cancelSearch: async () => {},
     onSearchResults() { return () => {}; },

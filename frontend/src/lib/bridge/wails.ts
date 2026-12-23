@@ -43,6 +43,11 @@ export function wailsBackend(): Backend {
     },
     readFile: (p) => app.ReadFile(p),
     watchFile: (p, h) => app.WatchFile(p, h),
+    watchSide: (p, h) => app.WatchSide(p, h),
+    readOutside: (p) => app.ReadOutside(p),
+    readImage: (p) => app.ReadImage(p),
+    places: () => app.Places(),
+    setPlaces: (root, p) => app.SetPlaces(root, p),
     setTitle: (t) => app.SetTitle(t),
     onFileChanged: (cb) => w.runtime!.EventsOn("file:changed", (d: { path: string }) => cb(d.path)),
     changes: async (base) => {
@@ -86,6 +91,12 @@ export function wailsBackend(): Backend {
       return { ...a, edges: (a.edges ?? []).map((e: any) => ({ ...e, sites: e.sites ?? [] })), files: a.files ?? [] };
     },
     onModules: (cb) => w.runtime!.EventsOn("lsp:modules", cb),
+    hover: (p, l, c) => app.Hover(p, l, c),
+    highlights: (p, l, c) => app.Highlights(p, l, c),
+    problems: (p) => app.Problems(p),
+    folderProblems: (lang) => app.FolderProblems(lang),
+    checkNow: (lang) => app.CheckNow(lang),
+    onProblems: (cb) => w.runtime!.EventsOn("lsp:problems", cb),
     useCounts: async (p, at) => {
       const a = await app.UseCounts(p, at);
       return { ...a, counts: a.counts ?? [] };
@@ -107,6 +118,12 @@ export function wailsBackend(): Backend {
     setInlays: (v) => app.SetInlays(v),
     view: () => app.View(),
     setView: (v) => app.SetView(v),
+    screen: () => app.Screen(),
+    setCodeSize: (px) => app.SetCodeSize(px),
+    setReopen: (on) => app.SetReopen(on),
+    settingsInfo: () => app.SettingsInfo(),
+    copySettingsPath: () => app.CopySettingsPath(),
+    onMenu: (cb) => w.runtime!.EventsOn("menu", cb),
     search: (o) => app.Search(o),
     cancelSearch: () => app.CancelSearch(),
     onSearchResults: (cb) => w.runtime!.EventsOn("search:results", (d: any) => cb({ ...d, matches: d.matches ?? [] })),

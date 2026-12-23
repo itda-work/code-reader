@@ -63,6 +63,9 @@ type File struct {
 	LineEnding   string `json:"lineEnding"`   // "lf", "crlf", "mixed" or "" (no line break)
 	Hash         string `json:"hash"`         // sha256 of the bytes on disk, hex
 	ModTime      int64  `json:"modTime"`      // unix milliseconds
+	// Image is set for a file without text whose first bytes are of a picture
+	// ReadImage may give: "png", "jpeg", "gif" or "webp".
+	Image string `json:"image,omitempty"`
 }
 
 // Stamp is a cheap fingerprint used to notice changes on disk.
@@ -144,29 +147,42 @@ func CleanRel(rel string) (string, error) {
 	return c, nil
 }
 
+// openName opens the file at rel through the root. Names outside the root are an
+// error (ErrRejected); f is nil when nothing is there. The caller closes f and
+// looks at fi: it may be a folder, a FIFO or a device.
+func (r *Repo) openName(rel string) (name string, f *os.File, fi fs.FileInfo, err error) {
+	if name, err = CleanRel(rel); err != nil {
+		return "", nil, nil, err
+	}
+	// O_NONBLOCK so that opening a FIFO does not hang; regular files ignore it.
+	f, err = r.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return name, nil, nil, nil
+	}
+	if err != nil {
+		// os.Root reports names that resolve outside as an error; so do loops.
+		return "", nil, nil, fmt.Errorf("%w: %v", ErrRejected, err)
+	}
+	if fi, err = f.Stat(); err != nil {
+		f.Close()
+		return "", nil, nil, err
+	}
+	return name, f, fi, nil
+}
+
 // Read returns the file at rel. Names outside the root are an error
 // (ErrRejected); a file that does not exist is not an error but KindMissing.
 func (r *Repo) Read(rel string) (File, error) {
-	name, err := CleanRel(rel)
+	name, f, fi, err := r.openName(rel)
 	if err != nil {
 		return File{}, err
 	}
 	out := File{Path: name}
-	// O_NONBLOCK so that opening a FIFO does not hang; regular files ignore it.
-	f, err := r.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			out.Kind = KindMissing
-			return out, nil
-		}
-		// os.Root reports names that resolve outside as an error; so do loops.
-		return File{}, fmt.Errorf("%w: %v", ErrRejected, err)
+	if f == nil {
+		out.Kind = KindMissing
+		return out, nil
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return File{}, err
-	}
 	out.Size = fi.Size()
 	out.ModTime = fi.ModTime().UnixMilli()
 	if !fi.Mode().IsRegular() {
@@ -175,6 +191,9 @@ func (r *Repo) Read(rel string) (File, error) {
 	}
 	if fi.Size() > MaxTextSize {
 		out.Kind = KindTooLarge
+		head := make([]byte, imageHead)
+		n, _ := io.ReadFull(f, head)
+		out.Image = imageKind(head[:n])
 		return out, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(f, MaxTextSize+1))
@@ -182,7 +201,7 @@ func (r *Repo) Read(rel string) (File, error) {
 		return File{}, err
 	}
 	if len(data) > MaxTextSize { // grew between Stat and read
-		out.Kind, out.Size = KindTooLarge, int64(len(data))
+		out.Kind, out.Size, out.Image = KindTooLarge, int64(len(data)), imageKind(data)
 		return out, nil
 	}
 	got := Decode(name, data)
@@ -197,7 +216,7 @@ func Decode(name string, data []byte) File {
 	sum := sha256.Sum256(data)
 	out := File{Path: name, Size: int64(len(data)), Hash: hex.EncodeToString(sum[:])}
 	if isBinary(data) {
-		out.Kind = KindBinary
+		out.Kind, out.Image = KindBinary, imageKind(data)
 		return out
 	}
 	out.Kind = KindText

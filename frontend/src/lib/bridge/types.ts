@@ -1,9 +1,12 @@
 // What the screen can ask of the app. Mirrors internal/core in Go.
+import type { Lang } from "../nav";
 
 export interface AppInfo {
   name: string;
   initialRepo: string;
   settingsError: string;
+  /** the folder to open by itself with openRepo, "" for none: show the recent ones */
+  reopen: string;
 }
 
 export interface RepoInfo {
@@ -48,6 +51,36 @@ export interface FileData {
   lineEnding: "" | "lf" | "crlf" | "mixed";
   hash: string;
   modTime: number;
+  /** a file without text that begins like a picture: ask readImage */
+  image?: ImageKind;
+  /** set by readOutside only; path is then absolute, and no question about the folder takes it */
+  outside?: OutsideSource;
+}
+
+export type ImageKind = "png" | "jpeg" | "gif" | "webp";
+
+/** A picture of the folder (not DOM's ImageData). What it is comes from its first bytes, not from its name. */
+export interface RepoImage {
+  path: string;
+  hash: string;
+  mime: string;
+  size: number;
+  width: number;
+  height: number;
+  /** base64; null unless reason is "" */
+  data: string | null;
+  reason: "" | "notImage" | "tooLarge" | "tooManyPixels" | "missing";
+}
+
+/** A library's source file outside the folder that readOutside gives. */
+export interface OutsideSource {
+  /** absolute: what readOutside takes, and the path of the FileData it gives */
+  path: string;
+  /** the library: "itoa 1.0.18" */
+  label: string;
+  /** the place in it: "src/lib.rs" */
+  rel: string;
+  lang: string;
 }
 
 export interface Listing {
@@ -72,7 +105,7 @@ export interface LangChanged {
 }
 
 export interface LangStatus {
-  lang: "rust" | "python" | "";
+  lang: Lang;
   server: string;
   command?: string;
   state: LangState;
@@ -91,7 +124,9 @@ export interface Position {
 
 export interface Location {
   path?: string;
+  /** names a place outside the folder; source says whether it can be opened */
   outside?: string;
+  source?: OutsideSource;
   start: Position;
   end: Position;
   preview?: string;
@@ -125,6 +160,81 @@ export interface SymbolAnswer {
   reason?: string;
   server: LangStatus;
   symbols: SymbolItem[];
+}
+
+/** What the server says about the name at a place. */
+export interface HoverAnswer {
+  state: AnswerState;
+  reason?: string;
+  server: LangStatus;
+  /** markdown; a link "place:N" is places[N], and no other link is to be followed. "": nothing to say */
+  text: string;
+  /** of code blocks without a name */
+  lang: string;
+  truncated: boolean;
+  places: Location[];
+  start: Position;
+  end: Position;
+}
+
+/** One place of the same name in the file; "text": the server does not say which. */
+export interface Highlight {
+  start: Position;
+  end: Position;
+  kind: "read" | "write" | "text";
+}
+
+export interface HighlightAnswer {
+  state: AnswerState;
+  reason?: string;
+  server: LangStatus;
+  /** the content the places are for */
+  hash: string;
+  items: Highlight[];
+  truncated: boolean;
+}
+
+/** done: the tool ran to its end, with errors or without. running: the numbers, if checkedAt is not 0, are of the run before. */
+export type CheckState = "off" | "untrusted" | "missing" | "waiting" | "running" | "done" | "failed";
+
+/** Whether no problem in a file means anything: the tool looked at all of it, at a part (fileReason), or not at all. */
+export type Coverage = "checked" | "partial" | "none";
+
+export interface Problem {
+  path: string;
+  start: Position;
+  end: Position;
+  severity: "error" | "warning";
+  code?: string;
+  /** plain text */
+  message: string;
+  unused?: boolean;
+  /** a module that is not installed here: not a fault of the code */
+  missingModule?: boolean;
+}
+
+/** Errors of a file or of all files of a language. Never say "no errors" from an empty list alone. */
+export interface ProblemAnswer {
+  state: CheckState;
+  reason?: string;
+  tool: string;
+  /** cargo only: it ran over everything and passed */
+  whole: boolean;
+  /** ms since 1970, 0: never */
+  checkedAt: number;
+  tookMs: number;
+  /** files changed after the check began */
+  stale: boolean;
+  /** checked only when the user asks (checkNow) */
+  manual: boolean;
+  file: Coverage;
+  fileReason?: string;
+  /** the content of the file the places are for */
+  hash: string;
+  errors: number;
+  warnings: number;
+  items: Problem[];
+  truncated: boolean;
 }
 
 /** The number of uses of the declaration at line:col; shown only when final. */
@@ -211,7 +321,79 @@ export interface ViewSettings {
   minimap: boolean;
   /** doc comments drawn as prose */
   docTypeset: boolean;
+  /** the box with type and docs under the pointer */
+  hover: boolean;
+  /** the other places of the name at the cursor */
+  sameName: boolean;
+  /** when errors are looked for; manual: only with checkNow */
+  problems: "auto" | "manual" | "off";
 }
+
+/** Settings of the screen itself. */
+export interface ScreenSettings {
+  /** CSS px, 10 to 32; 0: typography.fontSize */
+  codeSize: number;
+  /** open the last folder at the start */
+  reopen: boolean;
+}
+
+export interface ServerInfo {
+  /** a Lang, or a name the app does not know */
+  language: string;
+  /** "": the one the app finds */
+  command: string;
+  /** null: the app's own */
+  args: string[] | null;
+}
+
+/** What only the settings file itself can change. */
+export interface SettingsInfo {
+  path: string;
+  /** why the file is not used, "" if fine */
+  problem: string;
+  servers: ServerInfo[];
+  /** "": the one the app finds */
+  chatCommand: string;
+  /** "": Claude Code's own default */
+  chatModel: string;
+  chatLanguage: string;
+}
+
+/** Where a file was being read. */
+export interface PlaceFile {
+  path: string;
+  /** the top line on screen, from 1 */
+  line: number;
+  /** line from 1, column from 0 (UTF-16) */
+  anchor: [number, number];
+  head: [number, number];
+  /** pairs of offsets, good only for the content of hash */
+  folds: [number, number][];
+  hash: string;
+}
+
+export interface PlaceTab {
+  path: string;
+  /** false: the one tab the next file takes over */
+  keep: boolean;
+}
+
+/** Where the user was reading in a folder. Files outside it are not kept. */
+export interface Places {
+  version: number;
+  tabs: PlaceTab[];
+  /** the file in front, "" for none */
+  active: string;
+  /** the file in the side pane, "" when closed */
+  side: string;
+  /** the last seen first */
+  files: PlaceFile[];
+}
+
+/** Items of the 보기 menu. A key the page handles (preventDefault) does not reach the menu. */
+export type MenuCommand =
+  | "settings" | "goto" | "recent" | "closeTab" | "nextTab" | "prevTab" | "bigger" | "smaller" | "resetSize" | "side"
+  | "hover" | "problems" | "nextProblem" | "prevProblem";
 
 export interface SearchOptions {
   query: string;
@@ -309,7 +491,7 @@ export interface ModAnswer {
   state: AnswerState;
   reason?: string;
   server: LangStatus;
-  lang: "rust" | "python" | "";
+  lang: Lang;
   path: string;
   dir: boolean;
   /** the files the question covered (the file, or those directly in the folder) */
@@ -325,7 +507,7 @@ export interface ModAnswer {
 }
 
 export interface ModProgress {
-  lang: "rust" | "python" | "";
+  lang: Lang;
   seen: number;
   total: number;
   done: boolean;
@@ -514,6 +696,19 @@ export interface Backend {
   listFiles(): Promise<Listing>;
   readFile(path: string): Promise<FileData>;
   watchFile(path: string, hash: string): Promise<void>;
+  /** The file in the side pane, watched beside that of watchFile (the event is the same); "" stops. */
+  watchSide(path: string, hash: string): Promise<void>;
+  /** A library's source file, by the source.path of a Location. Fails for any other. */
+  readOutside(path: string): Promise<FileData>;
+  readImage(path: string): Promise<RepoImage>;
+  /** Where the user was reading in the open folder, without files that are gone. */
+  places(): Promise<Places>;
+  /**
+   * Keep it; dropped when root is not the open folder any more. Send one once a
+   * folder is open and drawn, also without tabs: until then the app takes the
+   * opening for unfinished and does not open that folder by itself next time.
+   */
+  setPlaces(root: string, p: Places): Promise<void>;
   setTitle(title: string): Promise<void>;
   /** Scan. "" is the stored base, or HEAD; else one recentCommits gave, or the stored one. */
   changes(base: string): Promise<ChangeSet>;
@@ -567,9 +762,17 @@ export interface Backend {
   types(path: string, line: number, col: number, name: string, side: RelSide): Promise<RelAnswer>;
 
   /** One step of the module picture from a file or a folder ("." the root) of a language. */
-  modules(lang: "rust" | "python" | "", path: string, side: RelSide): Promise<ModAnswer>;
+  modules(lang: Lang, path: string, side: RelSide): Promise<ModAnswer>;
   /** Subscribe to how far a language's module index is. */
   onModules(cb: (p: ModProgress) => void): () => void;
+
+  hover(path: string, line: number, col: number): Promise<HoverAnswer>;
+  highlights(path: string, line: number, col: number): Promise<HighlightAnswer>;
+  /** Errors known in the file. Asking also has them looked for when that is due; onProblems tells when to ask again. */
+  problems(path: string): Promise<ProblemAnswer>;
+  folderProblems(lang: Lang): Promise<ProblemAnswer>;
+  checkNow(lang: Lang): Promise<void>;
+  onProblems(cb: (m: { lang: Lang }) => void): () => void;
 
   useCounts(path: string, at: Position[]): Promise<CountAnswer>;
   inlayTypes(path: string, from: number, to: number): Promise<HintAnswer>;
@@ -582,6 +785,14 @@ export interface Backend {
   setInlays(v: Inlays): Promise<Inlays>;
   view(): Promise<ViewSettings>;
   setView(v: ViewSettings): Promise<ViewSettings>;
+  screen(): Promise<ScreenSettings>;
+  /** 0 (the default) or 10 to 32; fails for others. */
+  setCodeSize(px: number): Promise<ScreenSettings>;
+  setReopen(on: boolean): Promise<ScreenSettings>;
+  settingsInfo(): Promise<SettingsInfo>;
+  /** Put the path of the settings file on the clipboard. */
+  copySettingsPath(): Promise<void>;
+  onMenu(cb: (c: MenuCommand) => void): () => void;
   /** Start a text search; returns its id. Results come through onSearchResults/onSearchDone. */
   search(o: SearchOptions): Promise<number>;
   cancelSearch(): Promise<void>;

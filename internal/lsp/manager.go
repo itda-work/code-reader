@@ -39,8 +39,13 @@ type Options struct {
 	OnChanged func(Changed)
 	// OnModules is told how far the module index of a language is (modules.go).
 	OnModules func(ModProgress)
-	LogDir    string        // server stderr goes to files here; "" discards it
-	Interval  time.Duration // disk-change check interval; 0 is watch.TreeInterval
+	// Problems says when errors are looked for: "auto" (also ""), "manual" or
+	// "off" (settings.View). SetProblems changes it later.
+	Problems string
+	// OnProblems is told when Problems and FolderProblems have something new.
+	OnProblems func(ProblemsMoved)
+	LogDir     string        // server stderr goes to files here; "" discards it
+	Interval   time.Duration // disk-change check interval; 0 is watch.TreeInterval
 }
 
 // Manager holds the servers of one opened folder.

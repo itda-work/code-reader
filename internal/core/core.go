@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/itda-work/code-reader/internal/chat"
 	"github.com/itda-work/code-reader/internal/fonts"
 	"github.com/itda-work/code-reader/internal/lsp"
+	"github.com/itda-work/code-reader/internal/places"
 	"github.com/itda-work/code-reader/internal/repo"
 	"github.com/itda-work/code-reader/internal/search"
 	"github.com/itda-work/code-reader/internal/settings"
@@ -48,6 +50,7 @@ type AppInfo struct {
 	Name          string `json:"name"`
 	InitialRepo   string `json:"initialRepo"`   // from the command line, "" if none
 	SettingsError string `json:"settingsError"` // settings file problem, "" if fine
+	Reopen        string `json:"reopen"`        // the folder to open by itself, "" for none: show the recent ones
 }
 
 // RepoInfo describes the open repository.
@@ -83,6 +86,8 @@ type Core struct {
 	setErr  string
 	emit    Emitter
 	watcher *watch.Watcher
+	side    *watch.Watcher // the file in the side pane
+	reopen  string         // the folder to open at the start
 	trust   *trust.Store
 	dataDir string
 	opts    Options
@@ -94,8 +99,11 @@ type Core struct {
 	who    *author.Reader
 	chat   *chat.Chat
 	inbox  *changes.Inbox
+	places *places.Store
 	typo   TypographyInfo
 	chosen []string // real paths of the folders the user named in this run
+	// opening is the folder written down as being opened, "" once it is drawn
+	opening string
 
 	searchID   int
 	searchStop context.CancelFunc
@@ -124,11 +132,14 @@ func New(o Options) *Core {
 			break
 		}
 	}
-	c.watcher = watch.New(o.WatchInterval, func(p string) {
+	changed := func(p string) {
 		if c.emit != nil {
 			c.emit.Emit(EventFileChanged, FileChanged{Path: p})
 		}
-	})
+	}
+	c.watcher = watch.New(o.WatchInterval, changed)
+	c.side = watch.New(o.WatchInterval, changed)
+	c.reopen = c.lastFolder(st)
 	return c
 }
 
@@ -144,7 +155,11 @@ func (c *Core) FontChoice() fonts.Choice {
 
 // Info returns static information.
 func (c *Core) Info() AppInfo {
-	return AppInfo{Name: c.name, InitialRepo: c.initial, SettingsError: c.setErr}
+	in := AppInfo{Name: c.name, InitialRepo: c.initial, SettingsError: c.setErr}
+	if c.current() == nil {
+		in.Reopen = c.reopen
+	}
+	return in
 }
 
 // Typography returns the profile and the font found.
@@ -161,21 +176,27 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 	if !c.mayOpen(real) {
 		return RepoInfo{}, ErrNotChosen
 	}
+	// written down before anything of the folder is read; if it cannot be, the
+	// folder is opened all the same
+	places.Opening(c.dataDir, real)
 	r, err := repo.Open(real)
 	if err != nil {
+		places.Opened(c.dataDir, real)
 		return RepoInfo{}, err
 	}
 	if r.Path() != real { // a link was put there just now
 		r.Close()
+		places.Opened(c.dataDir, real)
 		return RepoInfo{}, ErrNotChosen
 	}
 	c.watcher.Stop()
+	c.side.Stop()
 	c.CancelSearch()
 	st, _ := c.store.Load()
 	m := lsp.NewManager(lsp.Options{
 		Repo: r, Trust: c.trust, CacheDir: filepath.Join(c.dataDir, "cache"), Servers: st.LanguageServers,
 		Finder: c.opts.Finder, OnStatus: c.emitStatus, OnChanged: c.emitChanged, OnModules: c.emitModules, LogDir: filepath.Join(c.dataDir, "logs"),
-		Interval: c.opts.TreeInterval,
+		Interval: c.opts.TreeInterval, Problems: st.View.Problems, OnProblems: c.emitProblems,
 	})
 	who := author.New(author.Options{Repo: r, Trust: c.trust, OnChange: c.emitGitChanged})
 	talk := c.newChat(r)
@@ -183,6 +204,7 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 	c.mu.Lock()
 	old, oldLSP, oldWho, oldChat, oldInbox := c.repo, c.lsp, c.who, c.chat, c.inbox
 	c.repo, c.lsp, c.who, c.chat, c.inbox = r, m, who, talk, inbox
+	c.places, c.opening = places.New(c.dataDir, real), real
 	c.mu.Unlock()
 	if oldInbox != nil {
 		oldInbox.Close()
@@ -272,6 +294,7 @@ func (c *Core) WatchFile(rel, hash string) error {
 // closes the repository.
 func (c *Core) Close() {
 	c.watcher.Stop()
+	c.side.Stop()
 	c.CancelSearch()
 	if ch, err := c.conversation(); err == nil {
 		ch.Close()
@@ -554,6 +577,10 @@ func (c *Core) Modules(lang, path, side string) (lsp.ModAnswer, error) {
 	if m == nil {
 		return lsp.ModAnswer{}, ErrNoRepo
 	}
+	if lang != "" && !slices.Contains(lsp.Langs, lsp.Lang(lang)) { // the screen knows more languages than have a server
+		return lsp.ModAnswer{State: lsp.AnswerUnavailable, Reason: "이 언어에는 아직 언어 서버가 없습니다.", Lang: lsp.Lang(lang), Path: path,
+			Files: []string{}, Edges: []lsp.ModEdge{}}, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
 	return m.Modules(ctx, lsp.Lang(lang), path, lsp.Side(side)), nil
@@ -608,6 +635,9 @@ func (c *Core) View() settings.View {
 func (c *Core) SetView(v settings.View) (settings.View, error) {
 	if err := c.store.SetView(v); err != nil {
 		return c.View(), err
+	}
+	if m := c.manager(); m != nil {
+		m.SetProblems(v.Problems)
 	}
 	return v, nil
 }
