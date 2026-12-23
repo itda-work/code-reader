@@ -232,7 +232,7 @@ func (m *Manager) navigate(ctx context.Context, q question, name string, at Posi
 		if q.method == "textDocument/implementation" {
 			what = implementations
 		}
-		if why := s.lacks(what); why != "" {
+		if why := s.lacks(what, name); why != "" {
 			ans.State, ans.Reason = AnswerProvisional, why
 		}
 	}
@@ -836,7 +836,7 @@ func (m *Manager) Symbols(ctx context.Context, l Lang, query string) SymbolAnswe
 	}
 	a := SymbolAnswer{State: stateFor(st), Server: st, Symbols: out}
 	if a.State == AnswerFinal {
-		if why := s.lacks(symbols); why != "" {
+		if why := s.lacks(symbols, ""); why != "" {
 			a.State, a.Reason = AnswerProvisional, why
 		}
 	}

@@ -596,7 +596,7 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 	}
 	out := q.finish(a, nil)
 	if side == SideIn && out.State == AnswerFinal {
-		if why := q.s.lacks(callers); why != "" { // a caller may be missing as a use may
+		if why := q.s.lacks(callers, rel); why != "" { // a caller may be missing as a use may
 			out.State, out.Reason = AnswerProvisional, why
 		} else if m.commonJS(rel, nil) {
 			out.State, out.Reason = AnswerProvisional, commonJSLack

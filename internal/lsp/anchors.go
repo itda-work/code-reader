@@ -243,8 +243,10 @@ func (v *survey) add(s *Server, f string, p project) bool {
 }
 
 // lookAgain keeps the survey up with the disk, after the server was told of the
-// changes. lost: a file that was kept open is gone.
-func (s *Server) lookAgain(changes []watch.Change, lost bool) {
+// changes. Any change of a TypeScript file can take others out of their project:
+// those that only its imports brought in. So all projects are looked at again,
+// once for all changes that were seen together.
+func (s *Server) lookAgain(changes []watch.Change) {
 	s.mu.Lock()
 	v, running := s.seen, s.running
 	s.mu.Unlock()
@@ -257,12 +259,8 @@ func (s *Server) lookAgain(changes []watch.Change, lost bool) {
 		}
 		return
 	}
-	var added []string
-	for _, c := range changes {
-		lost = lost || tsConfigLike(path.Base(c.Path)) || s.spec.Projects == nil && c.Kind != watch.Changed
-		if c.Kind == watch.Created && LangOf(c.Path) == s.spec.Lang {
-			added = append(added, c.Path)
-		}
+	if s.spec.Projects == nil && !slices.ContainsFunc(changes, func(c watch.Change) bool { return c.Kind != watch.Changed || tsConfigLike(path.Base(c.Path)) }) {
+		return // of a Svelte folder only where files are is known
 	}
 	// The follower of the disk waits for this, and who stops the server waits
 	// for the follower: it ends when the manager has let go of the server.
@@ -281,15 +279,7 @@ func (s *Server) lookAgain(changes []watch.Change, lost bool) {
 			}
 		}
 	}()
-	if lost {
-		s.look(ctx)
-		return
-	}
-	if s.spec.Projects != nil && len(added) > 0 {
-		for _, f := range added {
-			s.cover(ctx, v, f)
-		}
-	}
+	s.look(ctx)
 }
 
 // configProblem reads the errors a TypeScript server found in a tsconfig: "" or
@@ -340,19 +330,41 @@ func (s *Server) configChecked(params json.RawMessage) {
 		s.badConfigs[file] = why
 	}
 	if s.status.State == StateReady {
-		s.setLocked(StateReady, s.configNote(), "")
+		s.setLocked(StateReady, s.configNote(""), "")
 	}
 }
 
-// configNote is one of the bad tsconfigs (mu held), always the same one.
-func (s *Server) configNote() string {
-	first := ""
+// configNote is what is wrong with one of the tsconfigs that an answer about the
+// file name ("" for the folder) comes through (mu held), always the same one:
+// those in the folder and above it, and for a library's file those of the
+// library. What is wrong in a library takes nothing away from the folder.
+func (s *Server) configNote(name string) string {
+	root, first := s.repo.Path(), ""
+	if name != "" && !filepath.IsAbs(name) {
+		name = filepath.Join(root, name)
+	}
 	for f := range s.badConfigs {
+		over := filepath.Dir(f) + "/"
+		rel, in := strings.CutPrefix(f, root+"/")
+		if own := in && !inNodeModules(rel) || strings.HasPrefix(root+"/", over); !own && !strings.HasPrefix(name, over) {
+			continue
+		}
 		if first == "" || f < first {
 			first = f
 		}
 	}
 	return s.badConfigs[first]
+}
+
+// noOptions says, for an answer about errors, that a tsconfig with options for
+// the check may not have been read.
+func (s *Server) noOptions(name string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if note := s.configNote(name); note != "" {
+		return []string{note + ". 검사 옵션도 빠졌을 수 있습니다."}
+	}
+	return nil
 }
 
 type sought int // what a question looks for in the whole folder
@@ -365,11 +377,12 @@ const (
 )
 
 // lacks says why an answer of the server that should hold every place may be
-// short, "" when nothing is known to be missing.
-func (s *Server) lacks(what sought) string {
+// short, "" when nothing is known to be missing. name is the file it was asked in,
+// "" for the folder.
+func (s *Server) lacks(what sought, name string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v := s.seen
+	v, note := s.seen, s.configNote(name)
 	if v == nil {
 		return ""
 	}
@@ -380,8 +393,8 @@ func (s *Server) lacks(what sought) string {
 		return v.lack
 	case ofOne && what != symbols && v.folders+len(v.configs)+min(v.loose, 1) > 1:
 		return "이 파일의 tsconfig 밖에 있는 곳은 빠집니다"
-	case len(s.badConfigs) > 0:
-		return s.configNote()
+	case note != "":
+		return note
 	case s.spec.Lang == TypeScript && inUses && s.svelte.Load():
 		return ".svelte 안의 사용처는 빠집니다"
 	}

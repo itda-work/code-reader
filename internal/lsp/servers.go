@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -428,9 +429,13 @@ func noConfig(string) map[string]any { return map[string]any{} }
 // TyConfig is everything given to ty: inferred variable types on, argument
 // names off. ty does not count import lines as uses, so nothing is needed
 // for that. With diagnosticMode at its default ty says of a file that is not
-// open that it has no errors, whatever is in it.
+// open that it has no errors, whatever is in it. Without respect-ignore-files it
+// leaves out the uses in generated code that git ignores, and does not say so.
+// Copies of the code are left out by name: worktrees, and what setuptools builds.
 func TyConfig(string) map[string]any {
-	return map[string]any{"inlayHints": map[string]any{"variableTypes": true, "callArgumentNames": false}, "diagnosticMode": "workspace"}
+	copies := []string{"**/.*/worktrees/", "**/.worktrees/", "**/build/lib*/"}
+	return map[string]any{"inlayHints": map[string]any{"variableTypes": true, "callArgumentNames": false}, "diagnosticMode": "workspace",
+		"configuration": map[string]any{"src": map[string]any{"respect-ignore-files": false, "exclude": copies}}}
 }
 
 // specsFor returns the candidate specs for l, given the app's settings. A
@@ -448,7 +453,7 @@ func specsFor(l Lang, conf map[string]settings.LanguageServer) []Spec {
 		}
 	}
 	sp := Spec{Name: base, Lang: l, Command: c.Command, Args: c.Args, Readiness: ReadyUnknown, custom: true,
-		Install: "설정 파일의 languageServers." + string(l) + ".command를 확인하세요", Config: noConfig, Env: noEnv}
+		Install: "설정 파일의 languageServers." + string(l) + ".command에 언어 서버의 절대 경로를 적으세요", Config: noConfig, Env: noEnv}
 	if known := Builtin[l]; len(known) > 0 {
 		// Whatever it is, it is told to stay in the folder and off the network
 		// as the known one is: it may be a script that starts it.
@@ -487,17 +492,16 @@ const tsls = "typescript-language-server"
 // typescript-language-server runs the tsserver.js of the opened folder's own
 // node_modules, also when it is told another path and that one is not there. It
 // is known by its name, by its package and, in a script that starts it, by the
-// words of the script. npx and its like run what the opened folder has under
-// that name before anything else. A program that starts one of these without
-// saying so cannot be told from others.
+// words of the script. npx and its like (runner) run what the opened folder has
+// under that name before anything else. A program that starts one of these
+// without saying so cannot be told from others.
 func refused(sp Spec, cmd string) string {
 	if !sp.custom {
 		return ""
 	}
 	name := filepath.Base(sp.Command)
-	switch name {
-	case "npx", "npm", "pnpx", "pnpm", "yarn", "bunx", "corepack":
-		return name + " 명령은 연 폴더의 node_modules에 있는 프로그램을 먼저 실행하므로 쓰지 않습니다. 언어 서버의 절대 경로를 적으세요."
+	if why := runner(name, sp.Args); why != "" {
+		return name + " 명령은 " + why + " 쓰지 않습니다. 언어 서버의 절대 경로를 적으세요."
 	}
 	found := strings.Contains(name, tsls)
 	for _, a := range sp.Args {
@@ -510,6 +514,33 @@ func refused(sp Spec, cmd string) string {
 		return ""
 	}
 	return tsls + "는 저장소의 node_modules에 있는 TypeScript를 실행하므로 쓰지 않습니다. 설정에서 이 항목을 지우고 TypeScript 7의 tsc(brew install typescript)나 vtsls를 까세요."
+}
+
+// runner says what of the opened folder a command runs in place of a language
+// server, "" for one that does not. A file that bun or deno is given by an
+// absolute path is what the user chose. (bun reads the folder's bunfig.toml then
+// too, and runs what is under preload in it.)
+func runner(name string, args []string) string {
+	valued := []string{"--cwd", "--config", "-c", "--preload", "--require", "--import", "--import-map", "--env-file", "--filter", "-F", "--directory", "--project"}
+	var words []string // without options and their values
+	for i, a := range args {
+		if !strings.HasPrefix(a, "-") && (i == 0 || !slices.Contains(valued, args[i-1])) {
+			words = append(words, a)
+		}
+	}
+	words = append(words, "")
+	file := filepath.IsAbs(words[0]) || words[0] == "run" && filepath.IsAbs(words[1])
+	switch {
+	case slices.Contains([]string{"npx", "npm", "pnpx", "pnpm", "yarn", "bunx", "corepack"}, name):
+		return "연 폴더의 node_modules에 있는 프로그램을 먼저 실행하므로"
+	case name == "bun" && !file:
+		return "연 폴더의 package.json에 적힌 명령이나 node_modules에 있는 프로그램을 먼저 실행하므로"
+	case name == "deno" && !file && words[0] != "lsp":
+		return "연 폴더의 deno.json이나 package.json에 적힌 명령을 실행할 수 있으므로"
+	case name == "uv" && words[0] == "run":
+		return "연 폴더의 프로젝트를 빌드하고 그 안에 .venv를 만들므로"
+	}
+	return ""
 }
 
 // script gives the beginning of a file that is a script, "" for other programs.

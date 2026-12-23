@@ -61,7 +61,7 @@ type Problem struct {
 	Code          string   `json:"code,omitempty"`
 	Message       string   `json:"message"` // plain text, first paragraph, home as ~
 	Unused        bool     `json:"unused,omitempty"`
-	MissingModule bool     `json:"missingModule,omitempty"` // not installed here: not a fault of the code
+	MissingModule bool     `json:"missingModule,omitempty"` // not found, and maybe only not installed here
 }
 
 // ProblemAnswer is what is known of the errors of a file or of the folder. No
@@ -94,7 +94,11 @@ const (
 	maxFileProblems   = 1000
 	maxFolderProblems = 2000
 	maxProblemText    = 2000 // characters of one message
-	maxAskedFiles     = 2000 // files asked one by one for the folder's errors
+)
+
+var ( // tests make them small
+	maxAskedFiles = 2000             // files asked one by one for the folder's errors
+	folderWait    = 10 * time.Second // for one answer about the whole folder
 )
 
 // errNoCheck: nothing looks for errors in this language.
@@ -114,6 +118,8 @@ type probs struct {
 	disk  map[Lang]diskState
 	asked map[Lang]uint64       // manual: the disk generation (+1) the user asked at
 	kept  map[string]keptAnswer // of language servers: key lang + "\x00" + rel, rel "" for the folder
+
+	folder map[Lang]*sync.Mutex // held while the server is asked about the folder
 }
 
 // keptAnswer is a finished answer and what it holds for: the disk generation
@@ -133,6 +139,10 @@ type diskState struct {
 func (p *probs) init(m *Manager) {
 	p.m = m
 	p.disk, p.asked, p.kept = map[Lang]diskState{}, map[Lang]uint64{}, map[string]keptAnswer{}
+	p.folder = map[Lang]*sync.Mutex{}
+	for _, l := range Langs {
+		p.folder[l] = new(sync.Mutex)
+	}
 	p.check.init(m)
 }
 
@@ -163,6 +173,15 @@ func (p *probs) changed(changes []watch.Change) {
 				p.m.problemsMoved(l)
 			}
 		}
+	}
+}
+
+// told is called when the server of l was told of changes on disk. An answer that
+// it gave since the changes were seen may be from before them.
+func (p *probs) told(l Lang) {
+	if l != Rust {
+		p.bump(l)
+		p.m.problemsMoved(l)
 	}
 }
 
@@ -313,8 +332,12 @@ func noProblems(st CheckState, why string) ProblemAnswer {
 func (m *Manager) pull(ctx context.Context, l Lang, rel string) ProblemAnswer {
 	manual := m.problemsMode() == settings.ProblemsManual
 	key := string(l) + "\x00" + rel
-	st := m.Status(l)
 	p := &m.probs
+	if rel == "" { // one at a time: the next one finds this one's answer
+		p.folder[l].Lock()
+		defer p.folder[l].Unlock()
+	}
+	st := m.Status(l)
 	p.mu.Lock()
 	gen, may := p.disk[l].gen, !manual || p.asked[l] == p.disk[l].gen+1
 	last, had := p.kept[key]
@@ -430,7 +453,7 @@ func (m *Manager) pullFile(ctx context.Context, l Lang, rel string) ProblemAnswe
 			return answerless(a, err)
 		}
 		items := m.problemsFrom(l, rel, rep.Items)
-		var why []string
+		why := s.noOptions(rel)
 		switch strings.ToLower(path.Ext(rel)) {
 		case ".js", ".jsx", ".mjs", ".cjs":
 			why = append(why, "JavaScript 파일입니다. 프로젝트가 checkJs를 켜지 않았으면 타입은 검사하지 않습니다.")
@@ -478,10 +501,11 @@ const codeServerCancelled = -32802
 
 // put gives the answer its items, at most max, and says in File whether the
 // server saw everything; why has reasons already known that it did not. The
-// numbers count all items, but not a module that is not installed here: that is
-// no fault of the code. A file that the server's own settings leave out gives an
-// empty list just like one without a fault (ty: src.exclude), and nothing tells
-// the two apart; the screen's words allow for that (limits in problems.ts).
+// numbers count all items, but not a module that may only not be installed here:
+// that is no fault of the code. A file that the server's own settings leave out
+// gives an empty list just like one without a fault (ty: src.exclude), and
+// nothing tells the two apart; the screen's words allow for that (limits in
+// problems.ts).
 func (a *ProblemAnswer) put(st Status, items []Problem, max int, why []string) {
 	missing := 0
 	for _, p := range items {
@@ -495,7 +519,7 @@ func (a *ProblemAnswer) put(st Status, items []Problem, max int, why []string) {
 		}
 	}
 	if missing > 0 {
-		why = append(why, "이 기기에 설치되지 않은 모듈이 "+itoa(missing)+"개 있어, 그것을 쓰는 곳은 다 볼 수 없습니다.")
+		why = append(why, "찾지 못한 모듈이 "+itoa(missing)+"개 있어, 그것을 쓰는 곳은 다 볼 수 없습니다. 설치하지 않았거나 이름이 틀렸을 수 있습니다.")
 	}
 	if stateFor(st) != AnswerFinal {
 		why = append(why, "언어 서버("+st.Server+")는 다 보았는지 알리지 않습니다.")
@@ -524,7 +548,7 @@ func (m *Manager) problemsFrom(l Lang, rel string, in []lspDiagnostic) []Problem
 		if p.Code == "null" {
 			p.Code = ""
 		}
-		p.MissingModule = m.notInstalled(l, p.Code, d.Message)
+		p.MissingModule = m.notInstalled(l, rel, p.Code, d.Message)
 		out = append(out, p)
 	}
 	sortProblems(out)
@@ -544,10 +568,10 @@ var missingCodes = []string{"unresolved-import", "import-not-found", "reportMiss
 // moduleNamed finds the module in such a message.
 var moduleNamed = regexp.MustCompile("could not import (\\S+)|['\"`]([^'\"`]+)['\"`]")
 
-// notInstalled tells a module that is not installed on this machine from one the
-// code names wrongly: a relative one, or one that is a part of the folder, is
-// the code's own.
-func (m *Manager) notInstalled(l Lang, code, message string) bool {
+// notInstalled tells a module that may only not be installed on this machine from
+// one that rel surely names wrongly: a relative one, or one that is a part of the
+// folder, is the code's own.
+func (m *Manager) notInstalled(l Lang, rel, code, message string) bool {
 	if !slices.Contains(missingCodes, code) {
 		return false
 	}
@@ -560,25 +584,48 @@ func (m *Manager) notInstalled(l Lang, code, message string) bool {
 	switch l {
 	case Python:
 		top, _, _ = strings.Cut(name, ".")
-		for _, dir := range []string{"", "src/"} {
-			for _, end := range []string{"", ".py"} {
-				if at, err := m.o.Repo.Stat(dir + top + end); err == nil && at.Exists {
-					return false
-				}
+		for dir := path.Dir(rel); ; dir = path.Dir(dir) {
+			// ty finds what is beside the file, but not in a package
+			if !m.hasFile(path.Join(dir, "__init__.py")) && m.pythonModule(dir, top) || m.pythonModule(path.Join(dir, "src"), top) {
+				return false
+			}
+			if dir == "." {
+				break
 			}
 		}
-	case "go":
-		if f, err := m.o.Repo.Read("go.mod"); err == nil {
-			for line := range strings.Lines(f.Content) {
-				if own, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
-					own = strings.Trim(strings.TrimSpace(own), `"`)
-					return name != own && !strings.HasPrefix(name, own+"/")
-				}
+	case Go:
+		for dir := path.Dir(rel); ; dir = path.Dir(dir) {
+			f, _ := m.o.Repo.Read(path.Join(dir, "go.mod"))
+			if own := goModule.FindStringSubmatch(f.Content); own != nil {
+				return name != own[1] && !strings.HasPrefix(name, own[1]+"/")
+			}
+			if dir == "." {
+				break
 			}
 		}
 	}
 	// "./x", "../x", "/x", "@/x", "~/x", "#x": not names of packages
 	return top != "" && top != "." && top != ".." && top != "@" && top != "~" && top[0] != '#'
+}
+
+func (m *Manager) hasFile(rel string) bool {
+	st, err := m.o.Repo.Stat(rel)
+	return err == nil && st.Exists && !st.Dir
+}
+
+// pythonModule says whether dir has the module name: a file, or a folder with
+// Python in it (docker/ alone is not the library docker).
+func (m *Manager) pythonModule(dir, name string) bool {
+	if name == "" || m.hasFile(path.Join(dir, name+".py")) {
+		return name != ""
+	}
+	ents, _ := m.o.Repo.DirStamps(path.Join(dir, name))
+	for n := range ents {
+		if LangOf(n) == Python {
+			return true
+		}
+	}
+	return false
 }
 
 // plainText is the first paragraph of a tool's message, not too long, with the
@@ -613,8 +660,10 @@ func (s *Server) openHash(rel string) string {
 }
 
 // eachFile names the servers that give right answers about files that are not
-// open and cannot be asked about the folder as a whole.
-var eachFile = []string{"gopls", "tsc"}
+// open. gopls and tsc cannot be asked about the folder as a whole. ty can, but
+// looks at the files that git ignores then too, generated ones and copies: with
+// 10,000 of them it took 1.7 GB.
+var eachFile = []string{"gopls", "tsc", "ty"}
 
 func (m *Manager) pullFolder(ctx context.Context, l Lang) ProblemAnswer {
 	s, st := m.Ensure(l)
@@ -631,37 +680,25 @@ func (m *Manager) pullFolder(ctx context.Context, l Lang) ProblemAnswer {
 	s.mu.Lock()
 	json.Unmarshal(s.caps["diagnosticProvider"], &prov)
 	s.mu.Unlock()
+	each := slices.Contains(eachFile, st.Server)
+	if !prov.Folder && !each {
+		return noProblems(CheckMissing, "이 언어 서버에는 폴더 전체의 오류를 물을 수 없습니다. 파일을 열면 그 파일의 오류를 보입니다.")
+	}
 	t0 := time.Now()
 	a := noProblems(CheckDone, "")
 	var items []Problem
 	var why []string
-	var err error
+	list, err := m.o.Repo.Files(ctx)
+	files := slices.DeleteFunc(list.Files, func(f string) bool { return LangOf(f) != l })
 	switch {
-	case prov.Folder:
-		var res *struct {
-			Items []diagReport `json:"items"`
-		}
-		// no earlier results are named: a server may hold an answer until
-		// something differs from them
-		err = s.call(ctx, "workspace/diagnostic", map[string]any{"previousResultIds": []any{}}, &res)
-		if err == nil && (res == nil || res.Items == nil) {
-			err = errEmptyReport
-		}
-		if err == nil {
-			for _, r := range res.Items {
-				p, ok := uriPath(r.URI)
-				if !ok {
-					continue
-				}
-				if rel, ok := m.o.Repo.Locate(p); ok {
-					items = append(items, m.problemsFrom(l, rel, r.Items)...)
-				}
-			}
-		}
-	case slices.Contains(eachFile, st.Server):
-		items, why, err = m.pullEach(ctx, s, l)
+	case err != nil:
+	case prov.Folder && (!each || len(files) > maxAskedFiles):
+		items, why, err = m.pullWhole(ctx, s, l, files, each)
 	default:
-		return noProblems(CheckMissing, "이 언어 서버에는 폴더 전체의 오류를 물을 수 없습니다. 파일을 열면 그 파일의 오류를 보입니다.")
+		items, why, err = m.pullEach(ctx, s, l, files)
+		if list.Source == "git" {
+			a.Reason = "git이 무시하는 파일은 보지 않았습니다."
+		}
 	}
 	if st = s.Status(); stateFor(st) == AnswerCounting {
 		a, _ := m.pullable(s, st, true)
@@ -672,18 +709,64 @@ func (m *Manager) pullFolder(ctx context.Context, l Lang) ProblemAnswer {
 		return answerless(a, err)
 	}
 	sortProblems(items)
-	a.put(st, items, maxFolderProblems, why)
+	a.put(st, items, maxFolderProblems, append(s.noOptions(""), why...))
 	return a
 }
 
-// pullEach asks about the files of l one by one. A file that belongs to nothing
-// the server knows is passed over and said in why; any other error ends it.
-func (m *Manager) pullEach(ctx context.Context, s *Server, l Lang) (items []Problem, why []string, err error) {
-	list, err := m.o.Repo.Files(ctx)
-	if err != nil {
-		return nil, nil, err
+// pullWhole asks about the folder in one question. Only what is in files is
+// listed; the rest is said in why. With each the server can be asked about one
+// file after another when it holds its answer.
+func (m *Manager) pullWhole(ctx context.Context, s *Server, l Lang, files []string, each bool) (items []Problem, why []string, err error) {
+	var res *struct {
+		Items []diagReport `json:"items"`
 	}
-	files := slices.DeleteFunc(list.Files, func(f string) bool { return LangOf(f) != l })
+	// ty holds the answer about a folder with nothing wrong in it until something
+	// differs from the earlier results that are named: for ever, when none is. One
+	// is, of a file that is not there.
+	before := []any{map[string]any{"uri": fileURI(filepath.Join(m.o.Repo.Path(), ".code-reader-none.py")), "value": "none"}}
+	wctx, cancel := ctx, context.CancelFunc(func() {})
+	if each {
+		wctx, cancel = context.WithTimeout(ctx, folderWait)
+	}
+	err = s.call(wctx, "workspace/diagnostic", map[string]any{"previousResultIds": before}, &res)
+	cancel()
+	switch {
+	case each && ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTimeout)):
+		return m.pullEach(ctx, s, l, files)
+	case err != nil:
+		return nil, nil, err
+	case res == nil || res.Items == nil:
+		return nil, nil, errEmptyReport
+	}
+	listed := make(map[string]bool, len(files))
+	for _, f := range files {
+		listed[f] = true
+	}
+	ignored := 0
+	for _, r := range res.Items {
+		p, ok := uriPath(r.URI)
+		if !ok {
+			continue
+		}
+		rel, ok := m.o.Repo.Locate(p)
+		if !ok {
+			continue
+		}
+		if ps := m.problemsFrom(l, rel, r.Items); listed[rel] {
+			items = append(items, ps...)
+		} else if len(ps) > 0 {
+			ignored++
+		}
+	}
+	if ignored > 0 {
+		why = append(why, "git이 무시하는 파일 "+itoa(ignored)+"개에도 오류나 경고가 있지만 목록에는 넣지 않았습니다.")
+	}
+	return items, why, nil
+}
+
+// pullEach asks about files one by one. A file that belongs to nothing the server
+// knows is passed over and said in why; any other error ends it.
+func (m *Manager) pullEach(ctx context.Context, s *Server, l Lang, files []string) (items []Problem, why []string, err error) {
 	if len(files) > maxAskedFiles {
 		files = files[:maxAskedFiles]
 		why = append(why, "파일이 많아 앞의 "+itoa(maxAskedFiles)+"개만 보았습니다.")

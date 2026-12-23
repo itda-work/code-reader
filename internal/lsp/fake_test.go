@@ -892,3 +892,28 @@ func TestOpenIsToldBeforeAsking(t *testing.T) {
 	}
 	w.Close()
 }
+
+// Two questions about a file that is being written: the text read first is told
+// first. Else the server goes on with the old one, and answers from it.
+func TestOpenTellsTheLastText(t *testing.T) {
+	r, w := io.Pipe()
+	answers, end := io.Pipe()
+	defer end.Close()
+	go io.Copy(io.Discard, r)
+	f := newFixture(t, map[string]string{"A.svelte": ""}, true)
+	s := &Server{spec: Spec{Lang: Svelte}, repo: f.repo, conn: NewConn(answers, w, nil, handler{}), docs: map[string]*doc{}}
+	body := strings.Repeat("<p>a</p>\n", 100_000)
+	for i := range 100 {
+		var wg sync.WaitGroup
+		for range 3 { // some read before the change, some after
+			wg.Go(func() { s.Open("A.svelte") })
+		}
+		writeFiles(t, f.root, map[string]string{"A.svelte": itoa(i) + body})
+		wg.Go(func() { s.Open("A.svelte") }) // what FilesChanged does
+		wg.Wait()
+		if on, err := f.repo.Read("A.svelte"); err != nil || s.openHash("A.svelte") != on.Hash {
+			t.Fatalf("change %d: the server is left with an old text", i)
+		}
+	}
+	w.Close()
+}

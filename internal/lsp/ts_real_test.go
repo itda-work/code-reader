@@ -387,6 +387,84 @@ func TestTSSaysOldOptions(t *testing.T) {
 	}
 }
 
+// Without the file that a tsconfig builds on, options of the project are gone and
+// errors with them. The list of errors says so.
+func TestTSErrorsWithoutBase(t *testing.T) {
+	files := map[string]string{"package.json": `{"name":"made-up","private":true}`, "tsconfig.json": `{"extends":"./base.json","include":["src"]}`,
+		"src/a.ts": "export function first(xs: number[]): number { return xs[0]; }\n"}
+	base := map[string]string{"base.json": `{"compilerOptions":{` + tsOptions + `,"noEmit":true,"noUncheckedIndexedAccess":true}}`}
+	f := tscServer.open(t, files)
+	ctx := context.Background()
+	f.m.Viewed("src/a.ts")
+	f.settle(t, TypeScript, time.Minute)
+	ask := func() []ProblemAnswer {
+		return []ProblemAnswer{f.m.Problems(ctx, "src/a.ts"), f.m.FolderProblems(ctx, TypeScript)}
+	}
+	time.Sleep(500 * time.Millisecond) // it tells of a tsconfig after a file was asked about
+	for _, a := range ask() {
+		t.Log(brief(a))
+		if a.State != CheckDone || a.File != CoverPartial || !strings.Contains(a.FileReason, "이어받는 설정 파일이 없어") || !strings.Contains(a.FileReason, "검사 옵션") {
+			t.Errorf("no base: %s", brief(a))
+		}
+	}
+	// control: with it the error is there
+	writeFiles(t, f.root, base)
+	writeFiles(t, f.root, map[string]string{"tsconfig.json": files["tsconfig.json"] + "\n"})
+	waitFor(t, 20*time.Second, "the error", func() bool {
+		as := ask()
+		return as[0].Errors == 1 && as[0].File == CoverChecked && as[1].Errors == 1 && as[1].File == CoverChecked
+	})
+}
+
+// A library with a broken tsconfig of its own takes nothing away from what is
+// asked in the folder's files, only from what is asked in the library's. A
+// tsconfig above the folder is the folder's own.
+func TestTSConfigOfLibrary(t *testing.T) {
+	const lib = "node_modules/lib/src/i.ts"
+	f := tscServer.open(t, map[string]string{
+		"package.json": `{"name":"m","dependencies":{"lib":"1"}}`, "tsconfig.json": `{"compilerOptions":{` + tsOptions + `,"noEmit":true},"include":["src"]}`,
+		"src/a.ts": "import { b } from \"lib\";\nexport const x = b(1);\nexport const y = x + x;\n", "src/c.ts": "import { x } from \"./a\";\nexport const z = x;\n",
+		"node_modules/lib/package.json":  `{"name":"lib","version":"1.0.0","types":"./src/i.ts","main":"./src/i.ts"}`,
+		"node_modules/lib/tsconfig.json": `{"extends":"../../nowhere.json","include":["src"]}`,
+		lib:                              "export function b(n: number) { return n; }\n"})
+	ctx := context.Background()
+	f.m.Viewed("src/a.ts")
+	f.settle(t, TypeScript, time.Minute)
+	f.m.Viewed(lib)
+	const why = "node_modules/lib/tsconfig.json이 이어받는 설정 파일이 없어"
+	waitFor(t, 10*time.Second, "the library's reason", func() bool {
+		a := f.m.References(ctx, lib, f.posOf(t, lib, "b(n", 0))
+		return a.State == AnswerProvisional && strings.Contains(a.Reason, why)
+	})
+	if a := f.m.Problems(ctx, lib); a.File != CoverPartial || !strings.Contains(a.FileReason, why) {
+		t.Errorf("errors in the library: %s", brief(a))
+	}
+	f.m.forget(TypeScript)
+	at := f.posOf(t, "src/a.ts", "x = b", 0)
+	if a := f.m.References(ctx, "src/a.ts", at); a.State != AnswerFinal || len(a.Items) != 3 {
+		t.Errorf("uses: %s %q %v", a.State, a.Reason, locKeys(a))
+	}
+	if c := f.m.UseCounts(ctx, "src/a.ts", []Position{at}).Counts[0]; c.State != AnswerFinal || c.Count != 3 {
+		t.Errorf("count: %+v", c)
+	}
+	if a, b := f.m.Problems(ctx, "src/a.ts"), f.m.FolderProblems(ctx, TypeScript); a.File != CoverChecked || b.File != CoverChecked {
+		t.Errorf("errors: %s, folder %s", brief(a), brief(b))
+	}
+	if st := f.m.Status(TypeScript); st.Message != "" {
+		t.Errorf("status: %q", st.Message)
+	}
+	f.m.Close()
+
+	f = tscServer.open(t, map[string]string{"src/a.ts": "export const x = 1;\nexport const y = x;\n"})
+	writeFiles(t, filepath.Dir(f.root), map[string]string{"tsconfig.json": `{"extends":"./nothing.json"}`})
+	f.m.Viewed("src/a.ts")
+	f.settle(t, TypeScript, time.Minute)
+	waitFor(t, 10*time.Second, "the reason above", func() bool {
+		a := f.m.References(ctx, "src/a.ts", f.posOf(t, "src/a.ts", "x = 1", 0))
+		return a.State == AnswerProvisional && strings.Contains(a.Reason, "이어받는 설정 파일이 없어")
+	})
+}
+
 func TestTSFollowsDisk(t *testing.T) {
 	eachTS(t, func(t *testing.T, env string) {
 		f := openWith(t, TypeScript, env, tsMulti(true))
@@ -441,6 +519,80 @@ func TestTSFollowsConfig(t *testing.T) {
 		f.m.CheckDisk() // at once: vtsls watches the disk itself and may not know yet
 		waitFor(t, 20*time.Second, "the file to be kept open", kept)
 		f.waitRefs(t, file, at, len(sharedUses)+1, 20*time.Second)
+	})
+}
+
+// A file that is in a project only because another one imports it goes on being
+// seen when the import does not.
+func TestTSFollowsImports(t *testing.T) {
+	conf := func(roots string) string {
+		return `{"compilerOptions":{` + tsOptions + `,"noEmit":true},` + roots + `}`
+	}
+	const core, use = "export function helper(n: number) { return n; }\n", "import { helper } from \"../src/core\";\nexport function run() { return helper(1); }\n"
+	eachTS(t, func(t *testing.T, env string) {
+		for _, c := range []struct {
+			what  string
+			files map[string]string
+			then  string // of src/main.ts; "" deletes it
+		}{
+			{"the import is cut", map[string]string{"tsconfig.json": conf(`"include":["src"]`), "src/main.ts": "import { run } from \"../tools/run\";\nrun();\n"}, "export const nothing = 1;\n"},
+			{"the file with the import is gone", map[string]string{"tsconfig.json": conf(`"include":["src"]`), "src/main.ts": "import { run } from \"../tools/run\";\nrun();\n"}, ""},
+			{"the project has one entry", map[string]string{"tsconfig.json": conf(`"files":["src/main.ts"]`), "src/main.ts": "export * from \"./core\";\nexport * from \"../tools/run\";\n"}, "export * from \"./core\";\n"},
+		} {
+			t.Run(c.what, func(t *testing.T) {
+				c.files["src/core.ts"], c.files["tools/run.ts"] = core, use
+				f := openWith(t, TypeScript, env, c.files)
+				var told atomic.Bool
+				f.m.o.OnChanged = func(Changed) { told.Store(true) }
+				ctx := context.Background()
+				f.m.Viewed("src/core.ts")
+				f.settle(t, TypeScript, time.Minute)
+				at := f.at(t, "src/core.ts", "function helper", 0)
+				f.waitRefs(t, "src/core.ts", at, 1, 20*time.Second)
+				time.Sleep(500 * time.Millisecond) // the follower's first look
+				if c.then == "" {
+					os.Remove(filepath.Join(f.root, "src/main.ts"))
+				} else {
+					writeFiles(t, f.root, map[string]string{"src/main.ts": c.then})
+				}
+				f.m.CheckDisk() // at once: vtsls watches the disk itself and may not know yet
+				waitFor(t, 5*time.Second, "the screen to be told", told.Load)
+				for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+					a, n := f.m.References(ctx, "src/core.ts", at), f.m.UseCounts(ctx, "src/core.ts", []Position{at}).Counts[0]
+					if a.State == AnswerFinal && len(a.Items) != 1 || n.State == AnswerFinal && n.Count != 1 {
+						t.Fatalf("%s %v, count %+v", a.State, locKeys(a), n)
+					}
+				}
+			})
+		}
+	})
+}
+
+// The outline of a file that was opened this moment, as the screen asks for it:
+// with a question before its didOpen, vtsls gave an empty one for some of them.
+func TestTSOutlineOfJustOpened(t *testing.T) {
+	const n = 40
+	files := map[string]string{"package.json": `{"name":"m"}`, "tsconfig.json": `{"compilerOptions":{` + tsOptions + `,"noEmit":true},"include":["src"]}`, "src/a.ts": "export {};\n"}
+	var body strings.Builder
+	for i := range 3000 {
+		body.WriteString("/** What it is for, in a few words. */ export function f" + itoa(i) + "(a: number, s: string) { return a + s.length; }\n")
+	}
+	for i := range n {
+		files["src/b"+itoa(i)+".ts"] = body.String()
+	}
+	eachTS(t, func(t *testing.T, env string) {
+		f := openWith(t, TypeScript, env, files)
+		ctx := context.Background()
+		f.m.Viewed("src/a.ts")
+		f.settle(t, TypeScript, time.Minute)
+		for i := range n {
+			rel := "src/b" + itoa(i) + ".ts"
+			go f.m.Viewed(rel)
+			go f.m.Semantic(ctx, rel)
+			if o := f.m.Outline(ctx, rel); o.State != AnswerFinal || len(o.Symbols) != 3000 {
+				t.Errorf("%s: %s %q %d", rel, o.State, o.Reason, len(o.Symbols))
+			}
+		}
 	})
 }
 

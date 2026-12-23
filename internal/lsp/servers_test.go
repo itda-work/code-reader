@@ -300,6 +300,26 @@ twentyone();
 	}
 }
 
+// Commands that run what the opened folder has under a name, or build it first. An
+// absolute path after them is what the user chose.
+func TestRunnersRefused(t *testing.T) {
+	for line, says := range map[string]string{
+		"npx vtsls --stdio": "node_modules", "/opt/bin/pnpm exec vtsls": "node_modules", "bunx vtsls": "node_modules",
+		"bun x vtsls --stdio": "package.json", "/opt/bin/bun run vtsls": "package.json", "bun --bun vtsls": "package.json", "bun vtsls": "package.json", "bun": "package.json", "bun x /opt/x": "package.json",
+		"deno task vtsls": "deno.json", "deno run -A npm:vtsls": "deno.json", "deno -A server.ts": "deno.json", "deno x vtsls": "deno.json",
+		"uv run ty server": ".venv", "/opt/bin/uv --quiet run ty server": ".venv", "uv run /opt/bin/ty server": ".venv",
+		"bun --cwd /opt vtsls": "package.json", "uv --directory /opt run ty": ".venv",
+		"bun /opt/vtsls/bin/vtsls.js --stdio": "", "bun --smol run /opt/vtsls/bin/vtsls.js": "", "deno lsp": "", "deno run -A /opt/server.ts": "", "uv tool run ty server": "",
+		"node /opt/vtsls/bin/vtsls.js --stdio": "", "/opt/bin/some-server run": "",
+	} {
+		words := strings.Fields(line)
+		got := refused(Spec{Command: words[0], Args: words[1:], custom: true}, "")
+		if (got == "") != (says == "") || !strings.Contains(got, says) || got != "" && !strings.Contains(got, "언어 서버의 절대 경로를 적으세요") {
+			t.Errorf("%s: %q", line, got)
+		}
+	}
+}
+
 func TestDeclName(t *testing.T) {
 	for in, want := range map[string][2]string{
 		"(*Clay).Heat": {"Clay", "Heat"}, "(Base).String": {"Base", "String"}, "(Pair[A, B]).Swap": {"Pair", "Swap"}, "(*Pair[A, B]).Set": {"Pair", "Set"}, "main": {"", "main"},

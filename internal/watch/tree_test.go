@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -190,5 +191,93 @@ func TestTreeSlowListing(t *testing.T) {
 	case <-over:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Stop waits for the listing")
+	}
+}
+
+// With Ignored, what git does not list is followed as well, where it is not much:
+// beside listed files and in small folders of its own. The control is the same
+// tree without it.
+func TestTreeIgnored(t *testing.T) {
+	was, wasAll := maxIgnored, maxAllIgnored
+	defer func() { maxIgnored, maxAllIgnored = was, wasAll }()
+	maxIgnored, maxAllIgnored = 8, 12
+	for _, ignored := range []bool{false, true} {
+		t.Run(fmt.Sprint(ignored), func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(files ...string) {
+				for _, f := range files {
+					p := filepath.Join(dir, f)
+					os.MkdirAll(filepath.Dir(p), 0o755)
+					if err := os.WriteFile(p, []byte(time.Now().String()), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			listed := map[string]bool{"src/a.rs": true, "src/b.rs": true, "one/a.rs": true}
+			for f := range listed {
+				write(f)
+			}
+			write("src/made.rs", "gen/in/c.rs", "gen/notes.txt", "docs/x.txt", "node_modules/p/a.rs", "other/.git/HEAD", "other/a.rs", "cache/CACHEDIR.TAG", "cache/a.rs", "env/pyvenv.cfg", "env/a.rs")
+			for i := range 9 {
+				write(fmt.Sprintf("huge/%d.rs", i))
+			}
+			r, err := repo.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			lists := 0
+			c := &collect{}
+			tr := NewTree(r, time.Hour, func(p string) bool { return strings.HasSuffix(p, ".rs") }, c.add)
+			tr.Ignored = ignored
+			tr.Relist = time.Hour
+			tr.Files = func(context.Context) (out []string, err error) {
+				lists++
+				for f := range listed {
+					if ok, _ := r.Present(f); ok {
+						out = append(out, f)
+					}
+				}
+				return out, nil
+			}
+			tr.List(context.Background())
+			step := func(what string, want ...Change) {
+				t.Helper()
+				if !ignored {
+					want = nil
+					if what == "no longer listed" {
+						want = []Change{{"src/b.rs", Deleted}}
+					}
+				}
+				c.got = nil
+				tr.CheckNow()
+				if !slices.Equal(c.got, want) {
+					t.Errorf("%s: %v, want %v", what, c.got, want)
+				}
+			}
+			step("nothing")
+			write("src/made.rs", "gen/in/c.rs", "gen/notes.txt", "node_modules/p/a.rs", "other/a.rs", "cache/a.rs", "env/a.rs", "huge/1.rs")
+			step("written again", Change{"gen/in/c.rs", Changed}, Change{"src/made.rs", Changed})
+			n := lists
+			write("gen/in/new/d.rs", "gen/in/x.txt")
+			step("a new one in a small folder", Change{"gen/in/new/d.rs", Created})
+			os.Remove(filepath.Join(dir, "gen/in/c.rs"))
+			step("one less", Change{"gen/in/c.rs", Deleted})
+			if lists != n {
+				t.Errorf("git was asked %d times for what it does not list", lists-n)
+			}
+			write("src/more.rs")
+			step("a new one beside listed files", Change{"src/more.rs", Created})
+			delete(listed, "src/b.rs") // from now on ignored, but still there
+			os.Remove(filepath.Join(dir, "src/made.rs"))
+			step("no longer listed", Change{"src/made.rs", Deleted})
+			// a folder that grows is let go of, which does not mean that its files are gone
+			for i := range 9 {
+				write(fmt.Sprintf("gen/in/%d.txt", i))
+			}
+			step("grown")
+			write("gen/in/new/d.rs", "src/more.rs")
+			step("after that", Change{"src/more.rs", Changed})
+		})
 	}
 }

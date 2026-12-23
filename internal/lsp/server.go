@@ -86,9 +86,9 @@ type Server struct {
 	// onProblems is told when the server wants to be asked for errors again
 	onProblems atomic.Pointer[func()]
 
-	// telling is held from choosing what to say about the open files until it is
-	// said: a second question about a file must not go out before its didOpen.
-	// Taken before mu.
+	// telling is held from reading an open file until the server was told of it: a
+	// second question about a file must not go out before its didOpen, and a text
+	// read earlier must not be told after a later one. Taken before mu.
 	telling sync.Mutex
 
 	mu       sync.Mutex
@@ -616,7 +616,7 @@ func (s *Server) loaded() {
 	}
 	msg, fix := s.status.Message, s.status.Fix
 	if s.spec.Projects != nil {
-		msg = s.configNote()
+		msg = s.configNote("")
 	}
 	s.setLocked(StateReady, msg, fix)
 }
@@ -759,21 +759,19 @@ func (s *Server) Open(rel string) error { return s.open(rel, false) }
 
 // open is Open; with keep the file stays open whatever else is opened.
 func (s *Server) open(rel string, keep bool) error {
-	f, err := s.repo.Read(rel)
-	if err != nil {
-		return err
-	}
-	return s.give(rel, f, keep)
+	return s.give(rel, keep, func() (repo.File, error) { return s.repo.Read(rel) })
 }
 
-// give makes sure that a file is open in the server with the content f. name is
-// as uri takes it: a library's file is read by the manager (prepareAny).
-func (s *Server) give(name string, f repo.File, keep bool) error {
-	if f.Kind != repo.KindText {
-		return nil
-	}
+// give makes sure that a file is open in the server with the content that read
+// gives. name is as uri takes it: a library's file is read by the manager
+// (prepareAny).
+func (s *Server) give(name string, keep bool, read func() (repo.File, error)) error {
 	s.telling.Lock()
 	defer s.telling.Unlock()
+	f, err := read()
+	if err != nil || f.Kind != repo.KindText {
+		return err
+	}
 	s.mu.Lock()
 	conn := s.conn
 	if conn == nil {
@@ -847,17 +845,15 @@ func (s *Server) FilesChanged(changes []watch.Change) {
 		pats = append(pats, gs...)
 	}
 	var reopen, gone []string
-	lost := false
 	// A deleted file is closed, else the server goes on with its text. Not for
 	// rust-analyzer, which then loads the whole folder again, nor for ty: the
 	// module pictures leave out what is at missing files (modMissing).
 	closes := s.spec.Lang != Rust && s.spec.Lang != Python
 	for _, c := range changes {
-		if d, open := s.docs[c.Path]; open && c.Kind == watch.Deleted && closes {
+		if s.docs[c.Path] != nil && c.Kind == watch.Deleted && closes {
 			delete(s.docs, c.Path)
 			gone = append(gone, c.Path)
-			lost = lost || d.kept
-		} else if open {
+		} else if s.docs[c.Path] != nil {
 			reopen = append(reopen, c.Path)
 		}
 	}
@@ -888,6 +884,6 @@ func (s *Server) FilesChanged(changes []watch.Change) {
 		conn.Notify("workspace/didChangeWatchedFiles", map[string]any{"changes": events})
 	}
 	if s.surveys() {
-		s.lookAgain(changes, lost)
+		s.lookAgain(changes)
 	}
 }

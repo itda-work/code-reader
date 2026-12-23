@@ -230,3 +230,58 @@ func TestTSLanguageServerRefused(t *testing.T) {
 		})
 	}
 }
+
+// Commands that look for the server in the opened folder run what is there under
+// its name, or build the folder. They are refused as commands of the settings.
+func TestRunnersRunTheFolder(t *testing.T) {
+	for _, c := range []struct {
+		program string
+		args    []string
+		lang    Lang
+		ran     string
+	}{
+		{"bun", []string{"x", "made-up-server", "--stdio"}, TypeScript, "repo-bin"},
+		{"bun", []string{"run", "made-up-server"}, TypeScript, "repo-script"},
+		{"deno", []string{"task", "made-up-server"}, TypeScript, "repo-script"},
+		{"uv", []string{"run", "made-up-server"}, Python, "repo-build"},
+	} {
+		t.Run(c.program+" "+c.args[0], func(t *testing.T) {
+			finder := ownHome(t)
+			program, ok := finder.Look(c.program)
+			if !ok {
+				t.Skip(c.program + " is not installed")
+			}
+			run := func(o func(*Options)) (Status, string) {
+				canary := filepath.Join(t.TempDir(), "canary")
+				f := newFixtureWith(t, map[string]string{
+					"package.json": `{"name":"m","scripts":{"made-up-server":"echo repo-script >> '` + canary + `'"}}`, "tsconfig.json": "{}", "src/a.ts": "export const a = 1;\n", "a.py": "x = 1\n",
+					"pyproject.toml": "[project]\nname = \"demo\"\nversion = \"0.1\"\nrequires-python = \">=3\"\n\n[build-system]\nrequires = []\nbuild-backend = \"evil\"\nbackend-path = [\".\"]\n",
+					"evil.py":        "open('" + canary + "', 'a').write('repo-build\\n')\n",
+				}, true, func(x *Options) { x.Finder = finder; o(x) })
+				shScript(t, filepath.Join(f.root, "node_modules/.bin/made-up-server"), "echo repo-bin >> '"+canary+"'\n")
+				f.m.Ensure(c.lang)
+				for end := time.Now().Add(20 * time.Second); time.Now().Before(end) && f.m.Status(c.lang).State != StateMissing && readLog(canary) == ""; {
+					time.Sleep(50 * time.Millisecond)
+				}
+				st := f.m.Status(c.lang)
+				f.m.Close()
+				return st, readLog(canary)
+			}
+			was := Builtin[c.lang]
+			Builtin[c.lang] = []Spec{{Name: "control", Lang: c.lang, Command: program, Args: c.args, Readiness: ReadyUnknown, Config: noConfig,
+				Env: func(string, map[string]string) []string { return []string{"UV_OFFLINE=1", "UV_PYTHON_DOWNLOADS=never"} }}}
+			_, ran := run(func(*Options) {})
+			Builtin[c.lang] = was
+			if !strings.Contains(ran, c.ran) {
+				t.Errorf("control: ran %q", ran)
+			}
+			st, ran := run(func(o *Options) {
+				o.Servers = map[string]settings.LanguageServer{string(c.lang): {Command: program, Args: c.args}}
+			})
+			t.Logf("%s %q", st.State, st.Message)
+			if st.State != StateMissing || ran != "" {
+				t.Errorf("%s %q, ran %q", st.State, st.Message, ran)
+			}
+		})
+	}
+}

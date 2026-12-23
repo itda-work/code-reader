@@ -165,11 +165,16 @@ func (m *Manager) prepareAny(ctx context.Context, name string) (*Server, Status,
 	}
 	// tsserver (vtsls) knows nothing of a file that is not open. The others read
 	// their libraries by themselves; gopls would load one more module for it.
-	f, err := m.out.Read(name)
-	if err != nil {
-		return nil, Status{State: StateMissing, Message: err.Error() + "."}, false
+	var unread error
+	err := s.give(name, false, func() (repo.File, error) {
+		f, err := m.out.Read(name)
+		unread = err
+		return f.File, err
+	})
+	if unread != nil {
+		return nil, Status{State: StateMissing, Message: unread.Error() + "."}, false
 	}
-	if err := s.give(name, f.File, false); err != nil {
+	if err != nil {
 		return nil, st, false
 	}
 	return s, s.Status(), true

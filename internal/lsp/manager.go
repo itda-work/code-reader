@@ -265,6 +265,7 @@ func (m *Manager) Ensure(l Lang) (*Server, Status) {
 func (m *Manager) followLocked() {
 	if m.tree == nil && !m.closed {
 		m.tree = watch.NewTree(m.o.Repo, m.o.Interval, m.relevant, m.changed)
+		m.tree.Ignored = true // the servers read generated code like any other
 		m.tree.Start()
 	}
 }
@@ -319,6 +320,7 @@ func (m *Manager) changed(changes []watch.Change) {
 			// from now on is asked anew, and the module index asks these
 			// files again (an answer waits for them)
 			m.forget(l)
+			m.probs.told(l)
 			m.mu.Lock()
 			x := m.mods[l]
 			m.mu.Unlock()

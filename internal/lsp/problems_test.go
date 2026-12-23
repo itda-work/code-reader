@@ -125,10 +125,11 @@ func (f *diagFake) events() int {
 // start starts the server as one that tells when it is ready.
 func (f *diagFake) start(t *testing.T) *Server {
 	t.Helper()
+	was, name := Builtin[Python], filepath.Base(os.Args[0])
+	Builtin[Python] = []Spec{{Name: name, Lang: Python, Command: name, Readiness: ReadyQuiescent, Config: noConfig, Env: noEnv}}
+	t.Cleanup(func() { Builtin[Python] = was })
+	t.Cleanup(f.m.Close)
 	s, _ := f.m.Ensure(Python)
-	s.mu.Lock()
-	s.spec.Readiness = ReadyQuiescent
-	s.mu.Unlock()
 	waitFor(t, 5*time.Second, "the server to index", func() bool { return s.Status().State == StateIndexing })
 	return s
 }
@@ -185,7 +186,7 @@ func TestPullAnswers(t *testing.T) {
 		{"out of the build (gopls)", `{"error":{"code":0,"message":"no package metadata for file file:///x.go"}}`, CheckDone, CoverNone, 0, 0, "", "어느 꾸러미에도"},
 		{"one of each", `{"result":{"items":[{` + at + `,"severity":2,"message":"w","tags":[1],"code":null},{` + at + `,"severity":1,"message":"e","code":2322},{` + at +
 			`,"severity":3,"message":"hint"},{` + at + `,"severity":4,"message":"hint"},{` + at + `,"message":"not said","code":"x"}]}}`, CheckDone, CoverChecked, 2, 1, "", ""},
-		{"a module that is not here", `{"result":{"items":[{` + at + `,"severity":1,"message":"Cannot resolve imported module ` + "`yaml`" + `","code":"unresolved-import"}]}}`, CheckDone, CoverPartial, 0, 0, "", "설치되지 않은 모듈이 1개"},
+		{"a module that is not here", `{"result":{"items":[{` + at + `,"severity":1,"message":"Cannot resolve imported module ` + "`yaml`" + `","code":"unresolved-import"}]}}`, CheckDone, CoverPartial, 0, 0, "", "찾지 못한 모듈이 1개"},
 	} {
 		f.say(t, "file", tc.say)
 		a := f.m.Problems(context.Background(), "a.py")
@@ -341,13 +342,181 @@ func TestPullFolder(t *testing.T) {
 	}
 }
 
+// What a server is asked while it is being told of a change it answers from the
+// text before. That is not kept as the answer after it, and the screen is told to
+// ask once more.
+func TestPullFolderWhileBeingTold(t *testing.T) {
+	f := newDiagFake(t, canFolder)
+	s := f.start(t)
+	f.ready(t, s)
+	f.say(t, "folder", `{"result":{"items":[]}}`)
+	ctx := context.Background()
+	n := func() int { return f.asked("workspace/diagnostic") }
+	f.m.FolderProblems(ctx, Python)
+	time.Sleep(200 * time.Millisecond) // the follower's first look, and what the start has to say
+	s.telling.Lock()
+	gen := f.m.probs.state(Python).gen
+	writeFiles(t, f.root, map[string]string{"a.py": "x = 2\n"})
+	waitFor(t, 3*time.Second, "the change to be seen", func() bool { return f.m.probs.state(Python).gen != gen })
+	f.m.FolderProblems(ctx, Python)
+	before, asked := f.events(), n()
+	s.telling.Unlock()
+	time.Sleep(500 * time.Millisecond)
+	if got := f.events() - before; got != 1 {
+		t.Errorf("the screen was told %d times", got)
+	}
+	f.m.FolderProblems(ctx, Python)
+	if n() != asked+1 {
+		t.Errorf("asked %d times, then %d: the answer from before is kept", asked, n())
+	}
+}
+
+// The folder is asked about once at a time, however often the screen is told.
+func TestPullFolderOneAtATime(t *testing.T) {
+	f := newDiagFake(t, canFolder)
+	f.ready(t, f.start(t))
+	f.say(t, "folder", `{"result":{"items":[]}}`)
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if a := f.m.FolderProblems(context.Background(), Python); a.State != CheckDone {
+				t.Errorf("%s", brief(a))
+			}
+		})
+	}
+	wg.Wait()
+	if n := f.asked("workspace/diagnostic"); n != 1 {
+		t.Errorf("asked %d times", n)
+	}
+}
+
+// A server that holds its answer is asked about one file after another, and when
+// those are too many it is said.
+func TestPullFolderHeld(t *testing.T) {
+	wasWait, wasMax, wasEach := folderWait, maxAskedFiles, eachFile
+	defer func() { folderWait, maxAskedFiles, eachFile = wasWait, wasMax, wasEach }()
+	folderWait, maxAskedFiles = 300*time.Millisecond, 1
+	f := newDiagFake(t, canFolder)
+	f.ready(t, f.start(t))
+	eachFile = append(slices.Clone(wasEach), f.m.Status(Python).Server)
+	f.say(t, "file", `{"result":{"items":[]}}`)
+	a := f.m.FolderProblems(context.Background(), Python)
+	if a.State != CheckDone || a.File != CoverPartial || !strings.Contains(a.FileReason, "앞의 1개만") || f.asked("workspace/diagnostic") != 1 || f.asked("textDocument/diagnostic") != 1 {
+		t.Errorf("%s, asked %d and %d", brief(a), f.asked("workspace/diagnostic"), f.asked("textDocument/diagnostic"))
+	}
+	// one whose answers about closed files are not known to be right is not
+	eachFile = wasEach
+	was := RequestTimeout
+	defer func() { RequestTimeout = was }()
+	RequestTimeout = 300 * time.Millisecond
+	f.m.CheckNow(Python)
+	if a := f.m.FolderProblems(context.Background(), Python); a.State != CheckFailed || f.asked("textDocument/diagnostic") != 1 {
+		t.Errorf("%s", brief(a))
+	}
+}
+
+// A Python folder with nothing wrong in it. ty holds the answer about a folder
+// for as long as it has nothing to say.
+func TestTyCleanFolder(t *testing.T) {
+	was := maxAskedFiles
+	defer func() { maxAskedFiles = was }()
+	f := openTy(t, map[string]string{"pyproject.toml": "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n", "a.py": "x = 1\n", "b.py": "import a\n\ny: int = a.x\n"})
+	ctx := context.Background()
+	f.settle(t, Python, time.Minute)
+	waitFor(t, 3*time.Second, "the first listing", func() bool { return f.m.TreeStats().Files > 0 })
+	for what, files := range map[string]int{"file by file": was, "as a whole": 0} {
+		maxAskedFiles = files
+		for errors, text := range []string{"x = 1\n", "x = \"1\"\n"} {
+			writeFiles(t, f.root, map[string]string{"a.py": text})
+			f.m.CheckDisk()
+			f.m.CheckNow(Python)
+			t0 := time.Now()
+			a := f.m.FolderProblems(ctx, Python)
+			took := time.Since(t0)
+			t.Logf("%s, %d wrong: %s in %v", what, errors, brief(a), took.Round(time.Millisecond))
+			if a.State != CheckDone || a.File != CoverChecked || a.Errors != errors || took > 3*time.Second {
+				t.Errorf("%s, %d wrong: %s in %v", what, errors, brief(a), took)
+			}
+		}
+	}
+}
+
+// The list of the folder's errors, on screen while files change: it asks when it
+// is told to and at no other time (ProblemList.svelte).
+func TestFolderListFollowsDisk(t *testing.T) {
+	for _, tc := range diagCases {
+		if tc.folder == nil || tc.broken == "" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			server := map[string]realServer{"ty": tyServer, "gopls": goplsServer, "tsc": tscServer}[tc.name]
+			files := map[string]string{}
+			for rel, text := range tc.files {
+				if tc.want[rel].errors == 0 && tc.want[rel].missing == 0 {
+					files[rel] = text
+				}
+			}
+			f := server.open(t, files)
+			ctx := context.Background()
+			var mu sync.Mutex
+			var last ProblemAnswer
+			seq, told := 0, 0
+			f.m.o.OnProblems = func(p ProblemsMoved) {
+				if p.Lang != tc.lang {
+					return
+				}
+				mu.Lock()
+				told++
+				seq++
+				my := seq
+				mu.Unlock()
+				go func() {
+					a := f.m.FolderProblems(ctx, tc.lang)
+					mu.Lock()
+					defer mu.Unlock()
+					if my == seq {
+						last = a
+					}
+				}()
+			}
+			shown := func() ProblemAnswer { mu.Lock(); defer mu.Unlock(); return last }
+			f.m.Viewed(tc.broken)
+			f.settle(t, tc.lang, time.Minute)
+			waitFor(t, 10*time.Second, "the first list", func() bool { return shown().State == CheckDone })
+			time.Sleep(time.Second)
+			for i := range 4 {
+				mu.Lock()
+				told = 0
+				mu.Unlock()
+				for rel := range tc.breakIt {
+					writeFiles(t, f.root, map[string]string{rel: []string{tc.breakIt[rel], tc.files[rel]}[i%2]})
+				}
+				want := 1 - i%2
+				for end := time.Now().Add(5 * time.Second); shown().Errors != want && time.Now().Before(end); {
+					time.Sleep(50 * time.Millisecond)
+				}
+				time.Sleep(700 * time.Millisecond)
+				mu.Lock()
+				if last.Errors != want || last.State != CheckDone || last.Stale || told > 4 {
+					t.Errorf("change %d: want %d errors, %s, told %d times", i, want, brief(last), told)
+				}
+				mu.Unlock()
+			}
+		})
+	}
+}
+
 func TestNotInstalled(t *testing.T) {
-	f := newFixture(t, map[string]string{"go.mod": "module example.test/mine\n\ngo 1.26\n", "pkg/__init__.py": "", "one.py": "", "src/two/__init__.py": ""}, true)
+	f := newFixture(t, map[string]string{"go.mod": "module example.test/mine\n\ngo 1.26\n", "pkg/__init__.py": "", "one.py": "", "src/two/__init__.py": "",
+		"docker/Dockerfile": "", "sub/deep/__init__.py": "", "sub/deep/inner.py": ""}, true)
 	for _, tc := range []struct {
 		lang      Lang
 		code, msg string
 		want      bool
 	}{
+		{Python, "unresolved-import", "Cannot resolve imported module `docker`", true}, // docker/ has no Python in it
+		{Python, "unresolved-import", "Cannot resolve imported module `deep.nothing`", false},
+		{Python, "unresolved-import", "Cannot resolve imported module `inner`", true}, // beside the file, but in a package
 		{Python, "unresolved-import", "Cannot resolve imported module `yaml`", true},
 		{Python, "unresolved-import", "Cannot resolve imported module `yaml.nodes`", true},
 		{Python, "unresolved-import", "Cannot resolve imported module `pkg.nothing`", false},
@@ -365,9 +534,32 @@ func TestNotInstalled(t *testing.T) {
 		{"typescript", "2307", "Cannot find module '@/nothing' or its corresponding type declarations.", false},
 		{"typescript", "2322", "Type 'string' is not assignable to type 'number'.", false},
 	} {
-		if got := f.m.notInstalled(tc.lang, tc.code, tc.msg); got != tc.want {
+		if got := f.m.notInstalled(tc.lang, "sub/deep/asked", tc.code, tc.msg); got != tc.want {
 			t.Errorf("%s %q: %v", tc.lang, tc.msg, got)
 		}
+	}
+}
+
+// A module of the folder itself that is named wrongly is a fault of the code,
+// also when what it is part of is not at the top of the folder.
+func TestOwnModuleIsNoLibrary(t *testing.T) {
+	for _, c := range []struct {
+		server realServer
+		files  map[string]string
+		rel    string
+		errors int
+	}{
+		{tyServer, map[string]string{"backend/pyproject.toml": "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n", "backend/app/__init__.py": "", "backend/app/store.py": "",
+			"backend/app/main.py": "import app.stores\nimport made_up_module\n"}, "backend/app/main.py", 1},
+		{goplsServer, map[string]string{"svc/go.mod": "module example.test/svc\n\ngo 1.26\n",
+			"svc/main.go": "package main\n\nimport \"example.test/svc/stores\"\nimport \"example.invalid/foo\"\n\nfunc main() { stores.Open(); foo.X() }\n"}, "svc/main.go", 1},
+	} {
+		t.Run(c.server.what, func(t *testing.T) {
+			f := c.server.open(t, c.files)
+			f.m.Viewed(c.rel)
+			f.settle(t, c.server.lang, time.Minute)
+			diagWant{CheckDone, CoverPartial, c.errors, 1, nil, "찾지 못한 모듈이 1개"}.check(t, c.rel, f.m.Problems(context.Background(), c.rel))
+		})
 	}
 }
 
@@ -419,9 +611,9 @@ var diagCases = []diagCase{
 	}, want: map[string]diagWant{
 		"fine.py":   {CheckDone, CoverChecked, 0, 0, nil, ""},
 		"broken.py": {CheckDone, CoverChecked, 2, 0, nil, ""},
-		"wants.py":  {CheckDone, CoverPartial, 1, 1, nil, "설치되지 않은 모듈이 1개"},
+		"wants.py":  {CheckDone, CoverPartial, 1, 1, nil, "찾지 못한 모듈이 1개"},
 		"syntax.py": {CheckDone, CoverChecked, -1, 0, nil, ""},
-	}, folder: &diagWant{state: CheckDone, file: CoverPartial, errors: -1, missing: 1, why: "설치되지 않은 모듈이 1개"},
+	}, folder: &diagWant{state: CheckDone, file: CoverPartial, errors: -1, missing: 1, why: "찾지 못한 모듈이 1개"},
 		breakIt: map[string]string{"core.py": "def helper(n: int, m: int) -> int:\n    return n\n"}, broken: "fine.py"},
 	{name: "gopls", lang: "go", files: map[string]string{
 		"go.mod":      "module example.test/mine\n\ngo 1.26\n",
@@ -434,12 +626,12 @@ var diagCases = []diagCase{
 	}, want: map[string]diagWant{
 		"fine.go":     {CheckDone, CoverChecked, 0, 0, nil, ""},
 		"b/broken.go": {CheckDone, CoverChecked, 2, 0, nil, ""},
-		"c/wants.go":  {CheckDone, CoverPartial, 1, 1, []string{"BrokenImport"}, "설치되지 않은 모듈이 1개"},
+		"c/wants.go":  {CheckDone, CoverPartial, 1, 1, []string{"BrokenImport"}, "찾지 못한 모듈이 1개"},
 		"d/other.go":  {CheckDone, CoverNone, 0, 0, nil, "어느 꾸러미에도 들지 않은"},
 	}, folder: &diagWant{state: CheckDone, file: CoverPartial, errors: 3, missing: 1, why: "보지 못한 파일이 1개"},
 		breakIt: map[string]string{"core.go": "package mine\n\nfunc helper(n, m int) int { return n }\n"}, broken: "fine.go"},
 	{name: "tsc", lang: "typescript", env: "CODE_READER_TEST_TSC", files: tsDiagFiles, want: tsDiagWant,
-		folder:  &diagWant{state: CheckDone, file: CoverPartial, errors: 3, missing: 1, why: "설치되지 않은 모듈이 1개"},
+		folder:  &diagWant{state: CheckDone, file: CoverPartial, errors: 3, missing: 1, why: "찾지 못한 모듈이 1개"},
 		breakIt: map[string]string{"src/core.ts": "export function helper(n: number, m: number) { return n; }\n"}, broken: "src/fine.ts"},
 	{name: "vtsls", lang: "typescript", env: "CODE_READER_TEST_VTSLS", files: tsDiagFiles, want: map[string]diagWant{"src/fine.ts": {state: CheckMissing, file: CoverNone}},
 		folder: &diagWant{state: CheckMissing, file: CoverNone}},
@@ -468,7 +660,7 @@ var tsDiagFiles = map[string]string{
 var tsDiagWant = map[string]diagWant{
 	"src/fine.ts":   {CheckDone, CoverChecked, 0, 0, nil, ""},
 	"src/broken.ts": {CheckDone, CoverChecked, 2, 0, []string{"2322", "2339"}, ""},
-	"src/wants.ts":  {CheckDone, CoverPartial, 1, 1, []string{"2307"}, "설치되지 않은 모듈이 1개"},
+	"src/wants.ts":  {CheckDone, CoverPartial, 1, 1, []string{"2307"}, "찾지 못한 모듈이 1개"},
 	"src/plain.js":  {CheckDone, CoverPartial, 0, 0, nil, "checkJs"},
 }
 
