@@ -309,7 +309,7 @@ func TestRunnersRefused(t *testing.T) {
 		"deno task vtsls": "deno.json", "deno run -A npm:vtsls": "deno.json", "deno -A server.ts": "deno.json", "deno x vtsls": "deno.json",
 		"uv run ty server": ".venv", "/opt/bin/uv --quiet run ty server": ".venv", "uv run /opt/bin/ty server": ".venv",
 		"bun --cwd /opt vtsls": "package.json", "uv --directory /opt run ty": ".venv",
-		"bun /opt/vtsls/bin/vtsls.js --stdio": "", "bun --smol run /opt/vtsls/bin/vtsls.js": "", "deno lsp": "", "deno run -A /opt/server.ts": "", "uv tool run ty server": "",
+		"bun /opt/vtsls/bin/vtsls.js --stdio": "bunfig.toml", "bun --smol run /opt/vtsls/bin/vtsls.js": "bunfig.toml", "deno lsp": "", "deno run -A /opt/server.ts": "", "uv tool run ty server": "",
 		"node /opt/vtsls/bin/vtsls.js --stdio": "", "/opt/bin/some-server run": "",
 	} {
 		words := strings.Fields(line)

@@ -749,7 +749,7 @@ func explainCargo(b string, out *cargoOut) string {
 		return m[1] + ": 빌드 스크립트가 실패했습니다. " + causes(b)
 	}
 	if m := noToolchain.FindStringSubmatch(b); m != nil {
-		return "저장소가 정한 Rust 도구 모음(" + m[1] + ")이 이 기기에 없습니다. 앱은 내려받지 않습니다. 터미널에서 실행하세요: rustup toolchain install " + m[1]
+		return "저장소가 정한 Rust 도구 모음(" + m[1] + ")이 이 기기에 없습니다. 앱은 내려받지 않습니다. 터미널에서 실행한 뒤 '지금 검사'를 누르세요: rustup toolchain install " + m[1]
 	}
 	switch {
 	case strings.Contains(b, "cannot create the lock file"):
@@ -758,7 +758,7 @@ func explainCargo(b string, out *cargoOut) string {
 		return "Cargo.lock이 Cargo.toml과 맞지 않습니다. 앱은 Cargo.lock을 고치지 않습니다. 터미널에서 cargo update --workspace를 실행하세요."
 	case strings.Contains(b, "--offline") || strings.Contains(b, "offline mode"):
 		first, _, _ := strings.Cut(b, "\n")
-		return "의존성이 이 기기에 없습니다. 앱은 네트워크로 나가지 않습니다. 터미널에서 cargo fetch를 실행하세요. " + causes(first)
+		return "의존성이 이 기기에 없습니다. 앱은 네트워크로 나가지 않습니다. 터미널에서 cargo fetch를 실행한 뒤 '지금 검사'를 누르세요. " + causes(first)
 	}
 	return causes(b)
 }

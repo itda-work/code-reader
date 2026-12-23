@@ -216,6 +216,30 @@ func TestOwnToolchainForms(t *testing.T) {
 	}
 }
 
+// Ready, but nothing or not everything was loaded: places are left out.
+func TestRustAnalyzerCouldNotLoad(t *testing.T) {
+	needServer(t, Rust)
+	for name, c := range map[string]struct {
+		toml string
+		uses int
+	}{
+		"loaded":  {crate("one", ""), 1},
+		"broken":  {"[package\n", 0},
+		"offline": {crate("one", "[dependencies]\nzz-not-there = \"1\"\n"), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixtureWith(t, map[string]string{"Cargo.toml": c.toml, "Cargo.lock": "version = 3\n\n[[package]]\nname = \"one\"\nversion = \"0.1.0\"\n",
+				"src/lib.rs": "pub fn f() {}\npub fn g() { f() }\n"}, true, func(o *Options) { o.Finder = &Finder{PathEnv: "/opt/homebrew/bin:/usr/local/bin", Only: true} })
+			f.m.Viewed("src/lib.rs")
+			f.settle(t, Rust, time.Minute)
+			a := f.m.References(context.Background(), "src/lib.rs", f.posOf(t, "src/lib.rs", "f()", 0))
+			if len(a.Items) != c.uses || (a.State == AnswerFinal) != (name == "loaded") || (a.Reason == "") != (name == "loaded") {
+				t.Errorf("%s %v %q", a.State, locKeys(a), a.Reason)
+			}
+		})
+	}
+}
+
 // Uses are answered in a folder with braces in its name: rust-analyzer's cargo
 // takes them for variables too, and without what cargo says no use is found.
 func TestRustAnalyzerBracesInName(t *testing.T) {

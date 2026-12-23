@@ -517,9 +517,9 @@ func refused(sp Spec, cmd string) string {
 }
 
 // runner says what of the opened folder a command runs in place of a language
-// server, "" for one that does not. A file that bun or deno is given by an
-// absolute path is what the user chose. (bun reads the folder's bunfig.toml then
-// too, and runs what is under preload in it.)
+// server, "" for one that does not. A file that deno is given by an absolute path
+// is what the user chose. bun runs what the folder's bunfig.toml has under preload
+// even then, whatever --config says.
 func runner(name string, args []string) string {
 	valued := []string{"--cwd", "--config", "-c", "--preload", "--require", "--import", "--import-map", "--env-file", "--filter", "-F", "--directory", "--project"}
 	var words []string // without options and their values
@@ -533,8 +533,8 @@ func runner(name string, args []string) string {
 	switch {
 	case slices.Contains([]string{"npx", "npm", "pnpx", "pnpm", "yarn", "bunx", "corepack"}, name):
 		return "연 폴더의 node_modules에 있는 프로그램을 먼저 실행하므로"
-	case name == "bun" && !file:
-		return "연 폴더의 package.json에 적힌 명령이나 node_modules에 있는 프로그램을 먼저 실행하므로"
+	case name == "bun":
+		return "연 폴더의 bunfig.toml이나 package.json에 적힌 것을 실행할 수 있으므로"
 	case name == "deno" && !file && words[0] != "lsp":
 		return "연 폴더의 deno.json이나 package.json에 적힌 명령을 실행할 수 있으므로"
 	case name == "uv" && words[0] == "run":

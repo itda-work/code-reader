@@ -1089,6 +1089,7 @@
 
   async function openRepo(path: string) {
     repoError = "";
+    if (path !== reopening) reopening = ""; // picked instead of it
     const my = ++repoSeq;
     await savePlaces(); // of the folder that is left
     if (my !== repoSeq) return; // the core opens the one it is asked for last

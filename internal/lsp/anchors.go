@@ -382,6 +382,9 @@ const (
 func (s *Server) lacks(what sought, name string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if l := s.spec.Lang; (l == Rust || l == Go) && s.status.Message != "" { // it is ready, but could not load everything
+		return "언어 서버가 프로젝트를 다 읽지 못해 빠진 곳이 있을 수 있습니다"
+	}
 	v, note := s.seen, s.configNote(name)
 	if v == nil {
 		return ""
