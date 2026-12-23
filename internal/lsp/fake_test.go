@@ -29,6 +29,10 @@ func TestMain(m *testing.M) {
 }
 
 func fakeServer(mode, logPath string) {
+	if mode == "told" {
+		toldServer(logPath)
+		return
+	}
 	logf, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	defer logf.Close()
 	var lmu sync.Mutex
@@ -47,6 +51,7 @@ func fakeServer(mode, logPath string) {
 		wmu.Unlock()
 	}
 	var root string
+	var held []any // mode "holds": requests that wait for the project
 	for {
 		msg, err := readMessage(r)
 		if err != nil {
@@ -59,8 +64,13 @@ func fakeServer(mode, logPath string) {
 		reply := func(result any) {
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
 		}
+		if mode == "holds" && msg.ID != nil && msg.Method != "" && msg.Method != "initialize" && msg.Method != "shutdown" && held != nil {
+			held = append(held, map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": nil})
+			continue
+		}
 		switch msg.Method {
 		case "initialize":
+			held = []any{}
 			if mode == "noinit" {
 				continue
 			}
@@ -130,6 +140,10 @@ func fakeServer(mode, logPath string) {
 				loc(filepath.Join(root, "a.fk"), 1), // duplicate
 			})
 		case "test/ready":
+			for _, v := range held {
+				send(v)
+			}
+			held = nil
 			send(map[string]any{"jsonrpc": "2.0", "method": "experimental/serverStatus",
 				"params": map[string]any{"health": "ok", "quiescent": true}})
 		case "test/indexing":

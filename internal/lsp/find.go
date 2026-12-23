@@ -60,7 +60,9 @@ func (f Finder) Dirs() []string {
 	if f.Home != "" {
 		add(filepath.Join(f.Home, ".local/bin"))
 		add(filepath.Join(f.Home, ".cargo/bin"))
+		add(filepath.Join(f.Home, "go/bin")) // go install
 	}
+	add("/usr/local/go/bin") // the installer of go.dev
 	for _, d := range []string{"/usr/bin", "/bin"} {
 		add(d)
 	}

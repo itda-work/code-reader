@@ -3,16 +3,17 @@ package lsp
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"path"
 	"path/filepath"
-
-	"github.com/itda-work/code-reader/internal/repo"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
+
+	"github.com/itda-work/code-reader/internal/repo"
 )
 
 // Relations for the pictures (4 a): who calls a function and what it calls,
@@ -21,8 +22,10 @@ import (
 //
 // Everything a server gives goes through Manager.locations (repo.Locate): a
 // node inside the folder has a relative path, one outside only names where it
-// is (Outside) and is not opened. The server's own items never leave this
-// file; what is kept of them is remembered here, by position (see relMemo).
+// is (Outside), and can be opened when it is in a library's source (admit).
+// It is not unfolded: these questions are asked of the folder's files alone.
+// The server's own items never leave this file; what is kept of them is
+// remembered here, by position (see relMemo).
 
 // Side is the side of the picture a question unfolds: In is the left side
 // (callers, or the types above: traits implemented, parent classes), Out the
@@ -218,11 +221,10 @@ func (q *relAsk) finish(a *RelAnswer, err error) RelAnswer {
 		a.Edges = []RelEdge{}
 	}
 	if err != nil {
-		reason := "언어 서버가 답하지 못했습니다: " + err.Error()
-		if errors.Is(err, ErrTimeout) {
-			reason = "언어 서버가 답하지 않습니다 (" + RequestTimeout.String() + " 넘음)."
+		empty, reason := q.s.failure(err)
+		if !empty {
+			return RelAnswer{State: AnswerUnavailable, Reason: reason, Server: q.s.Status(), Edges: []RelEdge{}, Asked: q.asked}
 		}
-		return RelAnswer{State: AnswerUnavailable, Reason: reason, Server: q.s.Status(), Edges: []RelEdge{}, Asked: q.asked}
 	}
 	st := q.s.Status()
 	a.Server = st
@@ -258,11 +260,15 @@ func (q *relAsk) item(ctx context.Context, kind, method, rel string, at Position
 			"position":     q.m.toLSP(rel, p),
 		}
 		if err := q.call(ctx, method, params, &items); err != nil {
+			if empty, _ := q.s.failure(err); empty {
+				err = nil
+			}
 			return nil, lspHierItem{}, err
 		}
 		for _, v := range items {
 			var x lspHierItem
 			json.Unmarshal(v, &x)
+			x.Name = fileName(x.Name)
 			if name == "" || x.Name == name {
 				return v, x, nil
 			}
@@ -280,7 +286,7 @@ func (q *relAsk) item(ctx context.Context, kind, method, rel string, at Position
 		var walk func([]Symbol)
 		walk = func(ss []Symbol) {
 			for _, s := range ss {
-				if s.Name == name {
+				if _, bare := declName(q.lang, s.Name); bare == name {
 					cands = append(cands, s.Location.Start)
 				}
 				walk(s.Children)
@@ -398,6 +404,7 @@ func (q *relAsk) node(ctx context.Context, it lspHierItem) RelNode {
 	locs := q.m.locations([]lspLocation{{URI: it.URI, Range: it.SelectionRange}})
 	n := RelNode{Name: it.Name, Kind: kindName(it.Kind), Detail: firstLine(it.Detail)}
 	if len(locs) > 0 {
+		q.m.admit(q.s, locs, false)
 		n.Location = locs[0]
 		n.Location.Preview = ""
 	}
@@ -415,12 +422,15 @@ func (q *relAsk) nthOf(ctx context.Context, rel string, at Position, name string
 	if LangOf(rel) != q.lang {
 		return 0
 	}
-	nth := -1
+	nth, container := -1, ""
+	if _, self := around(q.m.relOutline(ctx, q, rel), at); self != nil {
+		container, _ = declName(q.lang, self.Name)
+	}
 	var walk func([]Symbol) bool
 	walk = func(ss []Symbol) bool {
 		k := 0
 		for i := range ss {
-			if ss[i].Name != name {
+			if in, bare := declName(q.lang, ss[i].Name); bare != name || in != container {
 				continue
 			}
 			if ss[i].Location.Start == at {
@@ -447,11 +457,29 @@ func (q *relAsk) containerOf(ctx context.Context, rel string, at Position) strin
 	if LangOf(rel) != q.lang {
 		return rel
 	}
-	outer, _ := around(q.m.relOutline(ctx, q, rel), at)
-	if outer == nil {
-		return rel
+	outer, self := around(q.m.relOutline(ctx, q, rel), at)
+	if outer != nil {
+		return outer.Name
 	}
-	return outer.Name
+	if self != nil {
+		if in, _ := declName(q.lang, self.Name); in != "" {
+			return in
+		}
+	}
+	return rel
+}
+
+// declName splits the outline's name of a Go method into the type it is on and
+// the name that every other answer uses: "(*Clay).Heat" is "Clay" and "Heat",
+// "(Pair[A, B]).Swap" is "Pair" and "Swap". gopls does not put methods under
+// their type. Any other name is itself.
+func declName(l Lang, name string) (container, bare string) {
+	recv, method, ok := strings.Cut(name, ").")
+	if l != Go || !ok || !strings.HasPrefix(recv, "(") {
+		return "", name
+	}
+	recv, _, _ = strings.Cut(strings.TrimLeft(recv, "(*"), "[")
+	return recv, method
 }
 
 func firstLine(s string) string {
@@ -491,6 +519,9 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 	raw, it, gone, err := q.item(ctx, "call", "textDocument/prepareCallHierarchy", rel, at, name)
 	a := &RelAnswer{Gone: gone}
 	if err != nil || raw == nil {
+		if err == nil && !gone && name == "" {
+			a.Reason = "여기에는 함수가 없습니다."
+		}
 		return q.finish(a, err)
 	}
 	root := q.node(ctx, it)
@@ -503,7 +534,7 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 		q.m.rel.asked.Add(1)
 		uses = make(chan Answer, 1)
 		go func() {
-			uses <- q.m.referencesWith(ctx, root.Location.Path, root.Location.Start, func(Location) bool { return false })
+			uses <- q.m.referencesWith(ctx, root.Location.Path, root.Location.Start, false, func(Location) bool { return false })
 		}()
 	}
 	method := "callHierarchy/incomingCalls"
@@ -534,7 +565,11 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 		if side == SideIn {
 			siteURI = o.URI // incoming: the calls are in the caller
 		}
+		o.Name = fileName(o.Name)
 		q.remember("call", other, o)
+		if o.Name == "init" && kindName(o.Kind) == "variable" {
+			o.Name = q.initialized(ctx, o)
+		}
 		n := q.node(ctx, o)
 		key := n.Location.Path + "\x00" + itoa(n.Location.Start.Line) + ":" + itoa(n.Location.Start.Col) + "\x00" + n.Name
 		if n.Location.Outside != "" {
@@ -543,6 +578,11 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 			key = "\x00outside\x00" + n.Location.Outside + "\x00" + n.Name
 		}
 		sites := q.sites(siteURI, c.FromRanges)
+		for i := range sites { // the calls in a caller outside: in the file it is in
+			if sites[i].abs != "" && sites[i].abs == n.Location.abs {
+				sites[i].Source = n.Location.Source
+			}
+		}
 		if i, ok := index[key]; ok {
 			a.Edges[i].Sites = mergeSites(a.Edges[i].Sites, sites)
 			continue
@@ -554,7 +594,37 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 	if uses != nil {
 		q.elsewhere(a, <-uses)
 	}
-	return q.finish(a, nil)
+	out := q.finish(a, nil)
+	if side == SideIn && out.State == AnswerFinal {
+		if why := q.s.lacks(callers); why != "" { // a caller may be missing as a use may
+			out.State, out.Reason = AnswerProvisional, why
+		} else if m.commonJS(rel, nil) {
+			out.State, out.Reason = AnswerProvisional, commonJSLack
+		}
+	}
+	return out
+}
+
+// fileName shortens the name of a caller that is a file (code outside of any
+// function): tsc 7.0 gives its whole path, 7.1 and others the last part.
+func fileName(name string) string {
+	if strings.HasPrefix(name, "/") {
+		return path.Base(name)
+	}
+	return name
+}
+
+// initialized names a caller that gopls calls init: the package variable whose
+// first value makes the call. The place is the variable's.
+func (q *relAsk) initialized(ctx context.Context, it lspHierItem) string {
+	if p, ok := uriPath(it.URI); ok {
+		if rel, in := q.m.o.Repo.Locate(p); in {
+			if _, self := around(q.m.relOutline(ctx, q, rel), toPos(it.SelectionRange.Start)); self != nil {
+				return self.Name
+			}
+		}
+	}
+	return it.Name
 }
 
 // elsewhere takes the uses of the root (References, the function the uses
@@ -566,7 +636,7 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 // line read, for the import filter: with 300 callers this does not read 300
 // files.
 func (q *relAsk) elsewhere(a *RelAnswer, refs Answer) {
-	if refs.State != AnswerFinal {
+	if refs.State != AnswerFinal && refs.State != AnswerProvisional {
 		return
 	}
 	isSite := func(r Location) bool {
@@ -653,6 +723,9 @@ const NoSide = "이 언어 서버는 이 방향을 알려 주지 않는다."
 // its impls. What cannot be made so (the supertraits of a trait) is said to
 // be unsupported, never left empty.
 func (m *Manager) Types(ctx context.Context, rel string, at Position, name string, side Side) RelAnswer {
+	if l := LangOf(rel); l == TypeScript || l == Svelte {
+		return RelAnswer{State: AnswerUnavailable, Reason: noPicture(l, "타입"), Server: m.Status(l), Edges: []RelEdge{}}
+	}
 	q, done := m.relBegin(ctx, rel)
 	if done != nil {
 		return *done
@@ -693,11 +766,29 @@ func (m *Manager) Types(ctx context.Context, rel string, at Position, name strin
 			continue
 		}
 		seen[key] = true
+		n := q.node(ctx, o)
+		if q.lang == Go && unreachable(n) {
+			continue
+		}
 		q.remember("type", v, o)
-		a.Edges = append(a.Edges, RelEdge{Node: q.node(ctx, o)})
+		a.Edges = append(a.Edges, RelEdge{Node: n})
 	}
 	sortEdges(a.Edges)
 	return q.finish(a, nil)
+}
+
+// noPicture says that a language has no picture of a kind yet, which an empty
+// picture would not.
+func noPicture(l Lang, what string) string {
+	return l.Label() + "의 " + what + " 그림은 아직 없습니다."
+}
+
+// unreachable: an interface of another package that nobody outside of it can
+// name (context.stringer). gopls ties every type with a String method to each of
+// them. The built-in error is not one.
+func unreachable(n RelNode) bool {
+	r, _ := utf8.DecodeRuneInString(n.Name)
+	return n.Location.Outside != "" && !unicode.IsUpper(r) && path.Base(n.Location.Outside) != "builtin.go"
 }
 
 // rustTypes makes a type step for Rust from implementations and definitions.
@@ -748,12 +839,15 @@ func (m *Manager) rustTypes(ctx context.Context, q *relAsk, rel string, at Posit
 		return q.finish(a, err)
 	}
 	impls := m.locations(locs)
+	m.admit(q.s, impls, true)
 	seen := map[string]bool{}
 	texts := map[string][]string{} // files read for impl heads
 	for _, im := range impls {
 		if im.Path == "" {
-			// an impl outside the folder: named only
-			a.Edges = append(a.Edges, RelEdge{Node: RelNode{Name: wordAt(im.Preview, im.Start.Col), Kind: "impl", Location: im}})
+			// an impl outside the folder: its name is known when it can be read
+			n := RelNode{Name: wordAt(im.Preview, im.Start.Col), Kind: "impl", Location: im}
+			n.Location.Preview = ""
+			a.Edges = append(a.Edges, RelEdge{Node: n})
 			continue
 		}
 		// The impl points at its self type (impl Trait for Type, impl Type).
@@ -777,7 +871,9 @@ func (m *Manager) rustTypes(ctx context.Context, q *relAsk, rel string, at Posit
 		if err := q.call(ctx, "textDocument/definition", q.params(im.Path, target), &defs); err != nil {
 			return q.finish(a, err)
 		}
-		for _, d := range m.locations(defs) {
+		found := m.locations(defs)
+		m.admit(q.s, found, true)
+		for _, d := range found {
 			key := d.Path + "\x00" + d.Outside + "\x00" + itoa(d.Start.Line) + ":" + itoa(d.Start.Col)
 			if seen[key] {
 				continue

@@ -1,9 +1,11 @@
 package lsp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf16"
@@ -134,7 +136,8 @@ func (m *Manager) Semantic(ctx context.Context, rel string) MarkAnswer {
 	}
 	params := map[string]any{"textDocument": map[string]any{"uri": fileURI(filepath.Join(m.o.Repo.Path(), rel))}}
 	if err := s.call(ctx, "textDocument/semanticTokens/full", params, &res); err != nil {
-		return MarkAnswer{State: AnswerUnavailable, Reason: "언어 서버가 답하지 못했습니다: " + err.Error(), Server: s.Status(), Marks: []Mark{}}
+		_, reason := s.failure(err)
+		return MarkAnswer{State: AnswerUnavailable, Reason: reason, Server: s.Status(), Marks: []Mark{}}
 	}
 	if stateFor(s.Status()) != AnswerFinal {
 		return MarkAnswer{State: AnswerCounting, Server: s.Status(), Marks: []Mark{}}
@@ -182,7 +185,8 @@ func (m *Manager) InlayTypes(ctx context.Context, rel string, from, to int) Hint
 		Kind     int             `json:"kind"`
 	}
 	if err := s.call(ctx, "textDocument/inlayHint", params, &raw); err != nil {
-		return HintAnswer{State: AnswerUnavailable, Reason: "언어 서버가 답하지 못했습니다: " + err.Error(), Server: s.Status(), Hints: []Hint{}}
+		_, reason := s.failure(err)
+		return HintAnswer{State: AnswerUnavailable, Reason: reason, Server: s.Status(), Hints: []Hint{}}
 	}
 	if stateFor(s.Status()) != AnswerFinal {
 		return HintAnswer{State: AnswerCounting, Server: s.Status(), Hints: []Hint{}}
@@ -199,6 +203,10 @@ func (m *Manager) InlayTypes(ctx context.Context, rel string, from, to int) Hint
 		}
 		out = append(out, Hint{Line: h.Position.Line + 1, Col: h.Position.Character, Label: label})
 	}
+	// gopls gives them kind by kind, not from the top down
+	slices.SortStableFunc(out, func(a, b Hint) int {
+		return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Col, b.Col))
+	})
 	return HintAnswer{State: AnswerFinal, Server: st, Hints: out}
 }
 

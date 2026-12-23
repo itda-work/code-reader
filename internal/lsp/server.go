@@ -9,8 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/itda-work/code-reader/internal/repo"
@@ -63,9 +66,11 @@ type doc struct {
 	version int
 	hash    string
 	used    time.Time
+	kept    bool // open for its project (anchors.go), not closed for others
 }
 
-// maxOpenDocs is how many files are kept open in a server at once.
+// maxOpenDocs is how many files are kept open in a server at once, besides
+// those kept for their project.
 const maxOpenDocs = 32
 
 // Server keeps one language server running for one (folder, language).
@@ -87,15 +92,23 @@ type Server struct {
 	caps     map[string]json.RawMessage
 	docs     map[string]*doc
 	watchers map[string][]glob // registration id -> patterns
+	loading  string            // token of the progress that says the project did not load (gopls)
+	running  context.Context   // ends with the process
+	seen     *survey           // TypeScript and Svelte (anchors.go)
 	stopped  bool
 	stopCh   chan struct{}
 	done     chan struct{}
+
+	dropped func() bool // the manager has let go of it; nil in some tests
+
+	badConfigs map[string]string // tsconfig (absolute) -> what may be missing, under mu
+	svelte     atomic.Bool       // the folder has .svelte files
 }
 
 func newServer(spec Spec, command string, tools map[string]string, r *repo.Repo, t *trust.Store, cacheDir string, logf *serverLog, onStatus func(Status)) *Server {
 	s := &Server{spec: spec, command: command, tools: tools, repo: r, trust: t, cacheDir: cacheDir, log: logf,
 		onStatus: onStatus, docs: map[string]*doc{}, watchers: map[string][]glob{},
-		stopCh: make(chan struct{}), done: make(chan struct{})}
+		badConfigs: map[string]string{}, stopCh: make(chan struct{}), done: make(chan struct{})}
 	s.cond = sync.NewCond(&s.mu)
 	s.status = Status{Lang: spec.Lang, Server: spec.Name, Command: command, State: StateStarting, Readiness: spec.Readiness}
 	go s.supervise()
@@ -321,7 +334,68 @@ func (h handler) Notify(method string, params json.RawMessage) {
 			}
 		}
 		s.mu.Unlock()
+	case "$/progress":
+		if s.spec.Lang == Go {
+			s.goProgress(params)
+		}
+	case "textDocument/publishDiagnostics":
+		if s.spec.Projects != nil {
+			s.configChecked(params)
+		}
 	}
+}
+
+// goProgress keeps why gopls could not load the project. It says so with a piece
+// of work that lasts until the project loads.
+func (s *Server) goProgress(params json.RawMessage) {
+	var p struct {
+		Token json.RawMessage `json:"token"`
+		Value struct {
+			Kind    string `json:"kind"`
+			Title   string `json:"title"`
+			Message string `json:"message"`
+		} `json:"value"`
+	}
+	json.Unmarshal(params, &p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	token := string(p.Token)
+	switch {
+	case p.Value.Kind == "begin" && p.Value.Title == "Error loading workspace":
+		s.loading = token
+		msg, fix := explainGo(p.Value.Message)
+		s.setLocked(s.status.State, msg, fix)
+	case p.Value.Kind == "report" && token == s.loading && p.Value.Message != "":
+		msg, fix := explainGo(p.Value.Message)
+		s.setLocked(s.status.State, msg, fix)
+	case p.Value.Kind == "end" && token == s.loading:
+		s.loading = ""
+		s.setLocked(s.status.State, "", "")
+	}
+}
+
+var goModLine = regexp.MustCompile(`go\.(mod|work):\d+`) // where in the file it is wrong
+
+// explainGo turns gopls's message into what is missing and the command the user
+// can run. The app never runs it.
+func explainGo(m string) (string, string) {
+	switch {
+	case strings.Contains(m, "requires go >="), strings.Contains(m, "GOTOOLCHAIN=local"):
+		return "go.mod가 이 기기에 깔린 것보다 새 Go를 바랍니다. 앱은 Go를 내려받지 않으므로 정의와 사용처를 찾지 못합니다.", "brew upgrade go"
+	case strings.Contains(m, "inconsistent vendoring"):
+		return "vendor 폴더가 go.mod와 맞지 않습니다. 앱은 고치지 않으므로 정의와 사용처를 찾지 못합니다.", "go mod vendor"
+	case strings.Contains(m, "errors parsing go."), goModLine.MatchString(m):
+		return "go.mod나 go.work를 읽지 못했습니다: " + clip(m), "go mod edit -json"
+	}
+	// The command shows go's own explanation; it changes nothing.
+	return "언어 서버가 프로젝트를 다 읽지 못했습니다: " + clip(m), "go list -m"
+}
+
+func clip(m string) string {
+	if r := []rune(m); len(r) > 600 {
+		return string(r[:600]) + "…"
+	}
+	return m
 }
 
 // explainRust turns rust-analyzer's health message into what is missing and
@@ -403,10 +477,13 @@ func (s *Server) runOnce() error {
 		}
 		return err
 	}
+	running, ended := context.WithCancel(context.Background())
+	defer ended()
 	conn := NewConn(p.stdout, p.stdin, p.stdin, handler{s})
 	s.mu.Lock()
 	s.conn, s.proc = conn, p
-	s.caps = nil
+	s.caps, s.seen, s.loading, s.running = nil, nil, "", running
+	clear(s.badConfigs)
 	for id := range s.watchers {
 		delete(s.watchers, id)
 	}
@@ -471,8 +548,28 @@ func (s *Server) runOnce() error {
 		if s.status.State == StateStarting {
 			s.setLocked(StateIndexing, s.status.Message, s.status.Fix)
 		}
+	case ReadyFirstAnswer:
+		s.setLocked(StateIndexing, "", "")
+		go func() { // no RequestTimeout: a big project takes longer
+			s.lookGo(running)
+			err := conn.Call(running, "workspace/symbol", map[string]any{"query": "code-reader"}, nil)
+			if running.Err() == nil && !errors.Is(err, ErrClosed) {
+				s.loaded()
+			}
+		}()
 	case ReadyOnDemand:
-		s.setLocked(StateReady, "", "")
+		if !s.surveys() {
+			s.setLocked(StateReady, "", "")
+			break
+		}
+		s.setLocked(StateIndexing, "", "")
+		go func() {
+			ctx, cancel := context.WithTimeout(running, surveyTime)
+			defer cancel()
+			if s.look(ctx); running.Err() == nil {
+				s.loaded()
+			}
+		}()
 	default:
 		s.setLocked(StateUnknown, "", "")
 	}
@@ -480,6 +577,7 @@ func (s *Server) runOnce() error {
 
 	select {
 	case <-s.stopCh:
+		ended()
 		sctx, scancel := context.WithTimeout(context.Background(), ShutdownGrace)
 		conn.Call(sctx, "shutdown", nil, nil)
 		scancel()
@@ -494,6 +592,29 @@ func (s *Server) runOnce() error {
 	case <-p.exited:
 		return withTail(errors.New("프로세스가 끝남"))
 	}
+}
+
+// loaded makes a server ready that was asked, or looked after, until it held the
+// project. What is wrong with the project is kept.
+func (s *Server) loaded() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.status.State != StateIndexing {
+		return
+	}
+	msg, fix := s.status.Message, s.status.Fix
+	if s.spec.Projects != nil {
+		msg = s.configNote()
+	}
+	s.setLocked(StateReady, msg, fix)
+}
+
+// holds reports whether the server makes every question wait until the project
+// is loaded, and it is not yet.
+func (s *Server) holds() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.spec.Readiness == ReadyFirstAnswer && (s.status.State == StateStarting || s.status.State == StateIndexing)
 }
 
 // tailWriter keeps the last bytes a server wrote to stderr, to say why it died.
@@ -523,6 +644,16 @@ func (w *tailWriter) last() string {
 	return l
 }
 
+// The names of LSP 3.17. tsc gives only tokens whose name the client knows, so
+// none for an empty list; the other servers give what they have.
+var (
+	tokenTypes = []string{"namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter",
+		"variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment",
+		"string", "number", "regexp", "operator", "decorator"}
+	tokenModifiers = []string{"declaration", "definition", "readonly", "static", "deprecated", "abstract", "async",
+		"modification", "documentation", "defaultLibrary"}
+)
+
 var clientCapabilities = map[string]any{
 	"general": map[string]any{"positionEncodings": []string{"utf-16"}},
 	"window":  map[string]any{"workDoneProgress": true},
@@ -545,12 +676,14 @@ var clientCapabilities = map[string]any{
 		"semanticTokens": map[string]any{
 			"dynamicRegistration":     false,
 			"requests":                map[string]any{"full": true, "range": false},
-			"tokenTypes":              []string{},
-			"tokenModifiers":          []string{},
+			"tokenTypes":              tokenTypes,
+			"tokenModifiers":          tokenModifiers,
 			"formats":                 []string{"relative"},
 			"multilineTokenSupport":   false,
 			"overlappingTokenSupport": false,
 		},
+		"hover":             map[string]any{"dynamicRegistration": false, "contentFormat": []string{"markdown", "plaintext"}},
+		"documentHighlight": map[string]any{"dynamicRegistration": false},
 	},
 	"experimental": map[string]any{"serverStatusNotification": true},
 }
@@ -598,13 +731,30 @@ func (s *Server) hasCap(name string) bool {
 	return ok && string(v) != "false" && string(v) != "null"
 }
 
+// uri names a file for the server: relative in the folder, absolute outside.
+func (s *Server) uri(name string) string {
+	if filepath.IsAbs(name) {
+		return fileURI(name)
+	}
+	return fileURI(filepath.Join(s.repo.Path(), name))
+}
+
 // Open makes sure rel is open in the server with its current content on disk,
 // read through repo.Read.
-func (s *Server) Open(rel string) error {
+func (s *Server) Open(rel string) error { return s.open(rel, false) }
+
+// open is Open; with keep the file stays open whatever else is opened.
+func (s *Server) open(rel string, keep bool) error {
 	f, err := s.repo.Read(rel)
 	if err != nil {
 		return err
 	}
+	return s.give(rel, f, keep)
+}
+
+// give makes sure that a file is open in the server with the content f. name is
+// as uri takes it: a library's file is read by the manager (prepareAny).
+func (s *Server) give(name string, f repo.File, keep bool) error {
 	if f.Kind != repo.KindText {
 		return nil
 	}
@@ -614,16 +764,16 @@ func (s *Server) Open(rel string) error {
 		s.mu.Unlock()
 		return ErrClosed
 	}
-	d := s.docs[rel]
-	uri := fileURI(filepath.Join(s.repo.Path(), rel))
+	d := s.docs[name]
+	uri := s.uri(name)
 	var notify func() error
 	switch {
 	case d == nil:
 		d = &doc{version: 1, hash: f.Hash}
-		s.docs[rel] = d
+		s.docs[name] = d
 		notify = func() error {
 			return conn.Notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{
-				"uri": uri, "languageId": s.spec.Lang.languageID(), "version": d.version, "text": f.Content}})
+				"uri": uri, "languageId": s.spec.Lang.languageID(name), "version": 1, "text": f.Content}})
 		}
 	case d.hash != f.Hash:
 		d.version++
@@ -636,17 +786,12 @@ func (s *Server) Open(rel string) error {
 		}
 	}
 	d.used = time.Now()
+	d.kept = d.kept || keep
 	var closeOld []string
-	if len(s.docs) > maxOpenDocs {
-		oldest, when := "", time.Now()
-		for k, v := range s.docs {
-			if k != rel && v.used.Before(when) {
-				oldest, when = k, v.used
-			}
-		}
-		if oldest != "" {
-			delete(s.docs, oldest)
-			closeOld = append(closeOld, oldest)
+	if free := s.freeDocsLocked(name); len(free) >= maxOpenDocs {
+		closeOld = free[:len(free)-maxOpenDocs+1]
+		for _, o := range closeOld {
+			delete(s.docs, o)
 		}
 	}
 	s.mu.Unlock()
@@ -656,9 +801,22 @@ func (s *Server) Open(rel string) error {
 		}
 	}
 	for _, o := range closeOld {
-		conn.Notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": fileURI(filepath.Join(s.repo.Path(), o))}})
+		conn.Notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": s.uri(o)}})
 	}
 	return nil
+}
+
+// freeDocsLocked are the open files besides rel that may be closed, the one not
+// used for the longest time first.
+func (s *Server) freeDocsLocked(rel string) []string {
+	var out []string
+	for k, d := range s.docs {
+		if k != rel && !d.kept {
+			out = append(out, k)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return s.docs[out[i]].used.Before(s.docs[out[j]].used) })
+	return out
 }
 
 // FilesChanged tells the server about changes on disk: open files get their
@@ -671,15 +829,27 @@ func (s *Server) FilesChanged(changes []watch.Change) {
 	for _, gs := range s.watchers {
 		pats = append(pats, gs...)
 	}
-	var reopen []string
+	var reopen, gone []string
+	lost := false
+	// A deleted file is closed, else the server goes on with its text. Not for
+	// rust-analyzer, which then loads the whole folder again, nor for ty: the
+	// module pictures leave out what is at missing files (modMissing).
+	closes := s.spec.Lang != Rust && s.spec.Lang != Python
 	for _, c := range changes {
-		if _, open := s.docs[c.Path]; open {
+		if d, open := s.docs[c.Path]; open && c.Kind == watch.Deleted && closes {
+			delete(s.docs, c.Path)
+			gone = append(gone, c.Path)
+			lost = lost || d.kept
+		} else if open {
 			reopen = append(reopen, c.Path)
 		}
 	}
 	s.mu.Unlock()
 	if conn == nil {
 		return
+	}
+	for _, rel := range gone {
+		conn.Notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": s.uri(rel)}})
 	}
 	for _, rel := range reopen {
 		s.Open(rel)
@@ -696,5 +866,8 @@ func (s *Server) FilesChanged(changes []watch.Change) {
 	}
 	if len(events) > 0 {
 		conn.Notify("workspace/didChangeWatchedFiles", map[string]any{"changes": events})
+	}
+	if s.surveys() {
+		s.lookAgain(changes, lost)
 	}
 }

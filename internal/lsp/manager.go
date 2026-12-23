@@ -6,7 +6,8 @@
 // spawn.go, is the only place that starts one and it checks the trust store
 // itself. Answers are candidates: every location a server gives goes through
 // repo.Locate, the same rules as repo.Read. Inside the folder it becomes a
-// relative name; outside it is only named, never opened.
+// relative name; outside it is only named, unless it is a library's source file
+// that the app may open (outside.go).
 //
 // The questions return plain values that know nothing of the screen, so the
 // reader tools and later slices can use them as they are.
@@ -14,11 +15,13 @@ package lsp
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/itda-work/code-reader/internal/outside"
 	"github.com/itda-work/code-reader/internal/repo"
 	"github.com/itda-work/code-reader/internal/settings"
 	"github.com/itda-work/code-reader/internal/trust"
@@ -63,6 +66,9 @@ type Manager struct {
 	marks  marks   // remembered semantic marks (overlay.go)
 	rel    relMemo // remembered hierarchy items and outlines (hierarchy.go)
 
+	out   *outside.Door // to library files outside the folder (outside.go)
+	outMu sync.RWMutex  // held to let go of the servers' answers: see open
+
 	mods     map[Lang]*modIndex // module indexes (modules.go), under mu
 	modAsked atomic.Int64       // requests sent for module questions and indexes
 }
@@ -74,13 +80,14 @@ func NewManager(o Options) *Manager {
 		f = *o.Finder
 		f.Exclude = o.Repo.Path()
 	}
-	return &Manager{o: o, finder: f, servers: map[Lang]*Server{}, missing: map[Lang]Status{}}
+	return &Manager{o: o, finder: f, servers: map[Lang]*Server{}, missing: map[Lang]Status{}, out: outside.New(o.Repo.Path())}
 }
 
 // Trusted reports whether the folder is trusted.
 func (m *Manager) Trusted() bool { return m.o.Trust.Trusted(m.o.Repo.Path()) }
 
-// SetTrust records or takes back trust. Taking it back stops the servers.
+// SetTrust records or takes back trust. Taking it back stops the servers and
+// closes the files outside the folder that their answers opened.
 func (m *Manager) SetTrust(on bool) error {
 	if err := m.o.Trust.Set(m.o.Repo.Path(), on); err != nil {
 		return err
@@ -148,6 +155,9 @@ func (m *Manager) resolve(l Lang) (Spec, string, map[string]string, Status) {
 	var miss Status
 	for i, sp := range specs {
 		cmd, ok := m.finder.Look(sp.Command)
+		if why := refused(sp, cmd); why != "" {
+			return sp, "", nil, Status{Lang: l, Server: filepath.Base(sp.Command), Command: cmd, State: StateMissing, Message: why, Install: sp.Install}
+		}
 		if !ok {
 			if i == 0 {
 				miss = Status{Lang: l, Server: sp.Name, State: StateMissing, Readiness: sp.Readiness,
@@ -155,9 +165,35 @@ func (m *Manager) resolve(l Lang) (Spec, string, map[string]string, Status) {
 			}
 			continue
 		}
+		if sp.custom {
+			sp = sp.knownAs(cmd)
+		}
+		if sp.Resolve != nil {
+			p, err := sp.Resolve(cmd)
+			if err == nil {
+				if p, ok = m.finder.Look(p); !ok { // the same rule as for what was found
+					err = errors.New(sp.Name + "의 실행 파일이 연 폴더 안에 있어 쓰지 않습니다.")
+				}
+			}
+			if err != nil {
+				if i == 0 {
+					miss = Status{Lang: l, Server: sp.Name, Command: cmd, State: StateMissing, Readiness: sp.Readiness, Message: err.Error(), Install: sp.Install}
+				}
+				continue
+			}
+			cmd = p
+		}
 		tools := map[string]string{}
 		for _, t := range sp.Tools {
 			p, ok := m.finder.Look(t)
+			if !ok {
+				// beside the server: a node manager keeps both in a folder that
+				// only the user's shell knows, and the settings name the server
+				p, ok = m.finder.Look(filepath.Join(filepath.Dir(cmd), t))
+			}
+			if !ok && sp.custom { // it may not need it
+				continue
+			}
 			if !ok {
 				return sp, "", nil, Status{Lang: l, Server: sp.Name, Command: cmd, State: StateMissing, Readiness: sp.Readiness,
 					Message: sp.Name + "이(가) 쓰는 " + t + "을(를) 찾지 못했습니다.", Install: sp.Install}
@@ -199,10 +235,18 @@ func (m *Manager) Ensure(l Lang) (*Server, Status) {
 	}
 	cache := filepath.Join(m.o.CacheDir, "lsp", sp.Name, cacheKey(m.o.Repo.Path()))
 	s := newServer(sp, cmd, tools, m.o.Repo, m.o.Trust, cache, logf, m.emit)
+	s.dropped = func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.servers[l] != s
+	}
 	m.servers[l] = s
-	if m.tree == nil {
+	if m.tree == nil { // first: what changes before its first look is not told
 		m.tree = watch.NewTree(m.o.Repo, m.o.Interval, m.relevant, m.changed)
 		m.tree.Start()
+	}
+	if sp.Sources != nil {
+		m.out.Allow(sp.Sources(thisUser(), cmd, tools, cache)...)
 	}
 	return s, s.Status()
 }
@@ -210,6 +254,13 @@ func (m *Manager) Ensure(l Lang) (*Server, Status) {
 func (m *Manager) relevant(rel string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if LangOf(rel) == Svelte && !inNodeModules(rel) {
+		// the folder's first .svelte file: uses in it are not among those that
+		// the TypeScript server gives
+		if s := m.servers[TypeScript]; s != nil && !s.svelte.Swap(true) {
+			m.forget(TypeScript)
+		}
+	}
 	for l := range m.servers {
 		if l.relevant(rel) {
 			return true
@@ -366,6 +417,7 @@ func (m *Manager) stopServers() {
 	tree := m.tree
 	m.tree = nil
 	m.mu.Unlock()
+	m.forgetOutside()
 	if tree != nil {
 		tree.Stop()
 	}
@@ -383,4 +435,5 @@ func (m *Manager) Close() {
 	m.closed = true
 	m.mu.Unlock()
 	m.stopServers()
+	m.out.Close()
 }

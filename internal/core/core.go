@@ -464,7 +464,7 @@ func (c *Core) References(path string, line, col int) (lsp.Answer, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	return m.References(ctx, path, lsp.Position{Line: line, Col: col}), nil
+	return m.ReferencesAny(ctx, path, lsp.Position{Line: line, Col: col}), nil
 }
 
 // Implementation asks where the symbol at path:line:col is implemented.
@@ -501,7 +501,7 @@ func (c *Core) Symbols(query string) (lsp.SymbolAnswer, error) {
 	langs := m.Running()
 	if len(langs) == 0 {
 		st := lsp.Status{State: lsp.StateStopped}
-		reason := "언어 서버가 아직 떠 있지 않습니다. Rust나 Python 파일을 하나 열면 띄웁니다."
+		reason := "언어 서버가 아직 떠 있지 않습니다. Rust, Python, Go, TypeScript, Svelte 파일을 하나 열면 띄웁니다."
 		if !m.Trusted() {
 			st.State = lsp.StateUntrusted
 			reason = "이 폴더를 신뢰하지 않아 언어 서버를 띄우지 않았습니다."

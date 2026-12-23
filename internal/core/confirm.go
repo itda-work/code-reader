@@ -36,7 +36,8 @@ func trustQuestion(path string) TrustQuestion {
 		Title: "이 폴더를 신뢰할까요?",
 		Message: author.Clean(path, maxPath) + "\n\n" +
 			"신뢰하면 이 폴더와, 폴더 밖이라도 cargo가 닿는 곳의 빌드 스크립트와 proc macro가 이 기기에서 실행됩니다. " +
-			"언어 서버가 저장소의 설정 파일을 읽고, 앱이 git 이력을 읽습니다.\n\n" +
+			"Go 저장소의 C 코드(cgo)는 C 컴파일러로 컴파일됩니다. " +
+			"언어 서버가 저장소의 설정 파일과 그것이 가리키는 폴더 밖의 파일을 읽고, 앱이 git 이력을 읽습니다.\n\n" +
 			"직접 켜려던 것이 아니면 취소하세요.",
 		Yes: "신뢰",
 		No:  "취소",

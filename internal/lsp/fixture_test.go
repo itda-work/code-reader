@@ -153,6 +153,11 @@ type fixture struct {
 
 func newFixture(t testing.TB, files map[string]string, trusted bool) *fixture {
 	t.Helper()
+	return newFixtureWith(t, files, trusted, func(*Options) {})
+}
+
+func newFixtureWith(t testing.TB, files map[string]string, trusted bool, with func(*Options)) *fixture {
+	t.Helper()
 	base := t.TempDir()
 	root := filepath.Join(base, "repo")
 	writeFiles(t, root, files)
@@ -168,7 +173,9 @@ func newFixture(t testing.TB, files map[string]string, trusted bool) *fixture {
 		}
 	}
 	f := &fixture{root: r.Path(), data: data, repo: r, trust: ts}
-	f.m = NewManager(Options{Repo: r, Trust: ts, CacheDir: filepath.Join(data, "cache"), LogDir: filepath.Join(data, "logs"), Interval: 200 * time.Millisecond})
+	o := Options{Repo: r, Trust: ts, CacheDir: filepath.Join(data, "cache"), LogDir: filepath.Join(data, "logs"), Interval: 200 * time.Millisecond}
+	with(&o)
+	f.m = NewManager(o)
 	t.Cleanup(func() {
 		f.m.Close()
 		r.Close()

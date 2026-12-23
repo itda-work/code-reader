@@ -482,8 +482,13 @@ func (m *Manager) Modules(ctx context.Context, lang Lang, p string, side Side) M
 		lang = LangOf(p)
 	}
 	a := ModAnswer{Lang: lang, Path: p, Edges: []ModEdge{}, Files: []string{}}
-	if lang == "" {
+	switch lang {
+	case Rust, Python:
+	case "":
 		a.State, a.Reason = AnswerUnavailable, "언어 서버가 없는 파일입니다."
+		return a
+	default: // what fileImports reads from the tokens is Rust's and Python's
+		a.State, a.Reason, a.Server = AnswerUnavailable, noPicture(lang, "모듈"), m.Status(lang)
 		return a
 	}
 	st0, err := m.o.Repo.Stat(p)
