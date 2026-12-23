@@ -4,6 +4,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -93,6 +94,15 @@ type Core struct {
 	opts    Options
 	asking  atomic.Bool // the user is being asked whether to trust a folder
 
+	// Requests to open a folder can overlap: asks numbers them, and opened is the
+	// last one that was opened. opens is held while a folder takes the place of
+	// another.
+	asks   atomic.Int64
+	opens  sync.Mutex
+	opened int64
+	open   func(dir string) (*repo.Repo, error) // repo.Open; a test makes it slow
+	named  chan struct{}                        // closed once the folder of the command line is in chosen; nil: none was named
+
 	mu     sync.Mutex
 	repo   *repo.Repo
 	lsp    *lsp.Manager
@@ -104,14 +114,19 @@ type Core struct {
 	chosen []string // real paths of the folders the user named in this run
 	// opening is the folder written down as being opened, "" once it is drawn
 	opening string
+	// problems is View.Problems where it could not be saved, "" otherwise
+	problems string
 
 	searchID   int
 	searchStop context.CancelFunc
 }
 
 // New builds a Core. emit may be nil until SetEmitter is called.
+//
+// The window comes up after it, so it does not wait for the disk of a folder:
+// one on a drive that does not answer would keep the app from starting.
 func New(o Options) *Core {
-	c := &Core{name: o.Name, store: settings.NewStore(o.DataDir), trust: trust.NewStore(o.DataDir), dataDir: o.DataDir, opts: o}
+	c := &Core{name: o.Name, store: settings.NewStore(o.DataDir), trust: trust.NewStore(o.DataDir), dataDir: o.DataDir, opts: o, open: repo.Open}
 	st, err := c.store.Load()
 	if err != nil {
 		c.setErr = err.Error()
@@ -128,7 +143,11 @@ func New(o Options) *Core {
 	for _, a := range o.Args {
 		if a != "" && a[0] != '-' {
 			c.initial = a
-			c.chosen = append(c.chosen, realPath(a))
+			c.named = make(chan struct{})
+			go func() {
+				c.choose(realPath(a))
+				close(c.named)
+			}()
 			break
 		}
 	}
@@ -169,17 +188,37 @@ func (c *Core) Typography() TypographyInfo {
 	return c.typo
 }
 
+// ErrOvertaken: a folder asked for later is open already, so this one is not
+// opened any more.
+var ErrOvertaken = errors.New("그 뒤에 고른 다른 폴더를 이미 열었습니다")
+
 // OpenRepo opens dir as the root and remembers it in the recent list. Only a
 // folder the user chose is opened (mayOpen); any other gives ErrNotChosen.
+//
+// A slow disk can make a request end after a later one. The later one stays
+// then, and this one gives ErrOvertaken.
 func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
+	my := c.asks.Add(1)
+	// Written down before the disk of the folder is asked, which may never
+	// answer; if it cannot be, the folder is opened all the same.
+	before := c.openedBefore(dir)
+	if before {
+		places.Opening(c.dataDir, dir)
+	}
+	if c.named != nil && dir == c.initial {
+		<-c.named
+	}
 	real := realPath(dir)
-	if !c.mayOpen(real) {
+	// The recent list has real paths: a link in the place of one leads to another
+	// folder, which is not opened for it even if it was chosen, too.
+	if !c.mayOpen(real) || before && real != dir && dir != c.initial {
+		places.Opened(c.dataDir, dir)
 		return RepoInfo{}, ErrNotChosen
 	}
-	// written down before anything of the folder is read; if it cannot be, the
-	// folder is opened all the same
-	places.Opening(c.dataDir, real)
-	r, err := repo.Open(real)
+	if !before || real != dir {
+		places.Opening(c.dataDir, real)
+	}
+	r, err := c.open(real)
 	if err != nil {
 		places.Opened(c.dataDir, real)
 		return RepoInfo{}, err
@@ -189,42 +228,52 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 		places.Opened(c.dataDir, real)
 		return RepoInfo{}, ErrNotChosen
 	}
-	c.watcher.Stop()
-	c.side.Stop()
-	c.CancelSearch()
 	st, _ := c.store.Load()
+	c.mu.Lock()
+	problems := cmp.Or(c.problems, st.View.Problems)
+	c.mu.Unlock()
 	m := lsp.NewManager(lsp.Options{
 		Repo: r, Trust: c.trust, CacheDir: filepath.Join(c.dataDir, "cache"), Servers: st.LanguageServers,
 		Finder: c.opts.Finder, OnStatus: c.emitStatus, OnChanged: c.emitChanged, OnModules: c.emitModules, LogDir: filepath.Join(c.dataDir, "logs"),
-		Interval: c.opts.TreeInterval, Problems: st.View.Problems, OnProblems: c.emitProblems,
+		Interval: c.opts.TreeInterval, Problems: problems, OnProblems: c.emitProblems,
 	})
 	who := author.New(author.Options{Repo: r, Trust: c.trust, OnChange: c.emitGitChanged})
 	talk := c.newChat(r)
 	inbox := c.newInbox(r)
+
+	c.opens.Lock()
+	if my < c.opened { // before anything of the open folder is stopped
+		c.opens.Unlock()
+		letGo(r, m, who, talk, inbox)
+		places.Opened(c.dataDir, real)
+		return RepoInfo{}, ErrOvertaken
+	}
+	c.opened = my
+	c.watcher.Stop()
+	c.side.Stop()
+	c.CancelSearch()
 	c.mu.Lock()
 	old, oldLSP, oldWho, oldChat, oldInbox := c.repo, c.lsp, c.who, c.chat, c.inbox
 	c.repo, c.lsp, c.who, c.chat, c.inbox = r, m, who, talk, inbox
 	c.places, c.opening = places.New(c.dataDir, real), real
 	c.mu.Unlock()
-	if oldInbox != nil {
-		oldInbox.Close()
-	}
-	if oldChat != nil {
-		oldChat.Close()
-	}
-	if oldWho != nil {
-		oldWho.Close()
-	}
-	if oldLSP != nil {
-		oldLSP.Close()
-	}
-	if old != nil {
-		old.Close()
-	}
 	if _, err := c.store.AddRecent(r.Path()); err != nil && c.setErr == "" {
 		c.setErr = err.Error()
 	}
+	c.opens.Unlock()
+	if old != nil {
+		letGo(old, oldLSP, oldWho, oldChat, oldInbox)
+	}
 	return RepoInfo{Name: r.Name(), Path: r.Path()}, nil
+}
+
+// letGo ends all that belongs to a folder that is not the open one.
+func letGo(r *repo.Repo, m *lsp.Manager, who *author.Reader, talk *chat.Chat, inbox *changes.Inbox) {
+	inbox.Close()
+	talk.Close()
+	who.Close()
+	m.Close()
+	r.Close()
 }
 
 // CurrentRepo returns the open repository, or nil.
@@ -236,16 +285,36 @@ func (c *Core) CurrentRepo() *RepoInfo {
 	return &RepoInfo{Name: r.Name(), Path: r.Path()}
 }
 
-// RecentRepos lists recently opened folders that still exist, newest first.
+// recentWait bounds how long RecentRepos waits for the disks of the folders.
+const recentWait = 300 * time.Millisecond
+
+// RecentRepos lists recently opened folders that still exist, newest first. One
+// whose disk does not answer in time is listed: it may only be asleep.
 func (c *Core) RecentRepos() []string {
 	st, _ := c.store.Load()
-	out := []string{}
+	var mu sync.Mutex
+	gone := map[string]bool{}
+	var looks sync.WaitGroup
 	for _, p := range st.RecentRepos {
-		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
-			out = append(out, p)
-		}
+		looks.Go(func() {
+			fi, err := os.Stat(p)
+			mu.Lock()
+			defer mu.Unlock()
+			gone[p] = err != nil || !fi.IsDir()
+		})
 	}
-	return out
+	all := make(chan struct{})
+	go func() {
+		looks.Wait()
+		close(all)
+	}()
+	select {
+	case <-all:
+	case <-time.After(recentWait):
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return slices.DeleteFunc(append([]string{}, st.RecentRepos...), func(p string) bool { return gone[p] })
 }
 
 // ListFiles lists the files of the open repository.
@@ -616,11 +685,12 @@ func (c *Core) Inlays() settings.Inlays {
 
 // SetInlays remembers which inlays are drawn.
 func (c *Core) SetInlays(in settings.Inlays) (settings.Inlays, error) {
-	if err := c.store.SetInlays(in); err != nil {
-		return c.Inlays(), err
-	}
+	err := c.store.SetInlays(in)
 	if w := c.authors(); w != nil && !in.LastAuthor {
 		w.Drop()
+	}
+	if err != nil {
+		return c.Inlays(), err
 	}
 	return in, nil
 }
@@ -631,13 +701,24 @@ func (c *Core) View() settings.View {
 	return st.View
 }
 
-// SetView remembers which reading aids are on.
+// SetView remembers which reading aids are on. When they cannot be saved, how
+// errors are looked for still holds until the app ends, as the screen says.
 func (c *Core) SetView(v settings.View) (settings.View, error) {
-	if err := c.store.SetView(v); err != nil {
+	err := c.store.SetView(v)
+	if err != nil && !slices.Contains([]string{settings.ProblemsAuto, settings.ProblemsManual, settings.ProblemsOff}, v.Problems) {
 		return c.View(), err
 	}
+	c.mu.Lock()
+	c.problems = ""
+	if err != nil {
+		c.problems = v.Problems
+	}
+	c.mu.Unlock()
 	if m := c.manager(); m != nil {
 		m.SetProblems(v.Problems)
+	}
+	if err != nil {
+		return c.View(), err
 	}
 	return v, nil
 }

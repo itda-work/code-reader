@@ -1,25 +1,20 @@
 package core
 
 import (
-	"os"
-
 	"github.com/itda-work/code-reader/internal/places"
 	"github.com/itda-work/code-reader/internal/settings"
 )
 
 // lastFolder is the folder the screen opens by itself at the start: the last one
 // opened, unless a folder was named on the command line, the user turned it off,
-// or the app ended while that folder was being opened the last time.
+// or the app ended while that folder was being opened the last time. Whether it
+// is still there, and is not a link by now, OpenRepo finds out (New).
 func (c *Core) lastFolder(st settings.Settings) string {
 	if c.initial != "" || !st.Reopens() || len(st.RecentRepos) == 0 {
 		return ""
 	}
 	last := st.RecentRepos[0]
 	if places.LeftOpening(c.dataDir) == last {
-		return ""
-	}
-	// OpenRepo takes real paths only; another folder is not opened in its place
-	if fi, err := os.Stat(last); err != nil || !fi.IsDir() || realPath(last) != last {
 		return ""
 	}
 	return last

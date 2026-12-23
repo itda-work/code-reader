@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/outside"
 	"github.com/itda-work/code-reader/internal/repo"
 )
@@ -16,7 +17,11 @@ func (c *Core) ReadOutside(path string) (OutsideFile, error) {
 	if m == nil {
 		return OutsideFile{}, ErrNoRepo
 	}
-	return m.ReadOutside(path)
+	f, err := m.ReadOutside(path)
+	if err == nil && !m.Trusted() { // trust may have been taken back while it was read
+		return OutsideFile{}, lsp.ErrNotTrusted
+	}
+	return f, err
 }
 
 // ReadImage reads a picture of the open repository.

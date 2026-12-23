@@ -38,6 +38,7 @@
     notImage: () => "그림으로 읽을 수 없는 파일입니다.",
     tooLarge: (i) => `${sizeWords(i.size)}입니다. 8 MB를 넘는 그림은 그리지 않습니다.`,
     tooManyPixels: (i) => `${i.width.toLocaleString()} × ${i.height.toLocaleString()} 화소입니다. 4천만 화소를 넘는 그림은 그리지 않습니다.`,
+    tooSlow: () => "여는 데 오래 걸려 화면이 멈출 수 있는 그림이라 그리지 않습니다. 다른 앱으로 열어 보세요.",
     missing: () => "파일이 없습니다.",
   };
 

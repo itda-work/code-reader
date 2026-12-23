@@ -263,6 +263,9 @@
     askAuthors();
   }
 
+  /** What was switched holds on screen all the same, until the app ends. */
+  const notSaved = (e: unknown) => say(`저장하지 못해 이번 실행에만 적용됩니다: ${(e as Error).message ?? e}`);
+
   async function toggleInlay(k: keyof Inlays) {
     inlays = { ...inlays, [k]: !inlays[k] };
     code?.paint(lastShown, { counts: inlays.useCounts, types: inlays.inferredTypes });
@@ -270,10 +273,10 @@
     if (k === "lastAuthor" && !inlays.lastAuthor) authors.forget();
     try {
       inlays = await backend.setInlays(inlays);
-      if (k === "lastAuthor") askAuthors(); // after saving: switching off makes the core drop its work
     } catch (e) {
-      say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`);
+      notSaved(e);
     }
+    if (k === "lastAuthor") askAuthors(); // after saving: switching off makes the core drop its work
   }
 
   /** Where a code link in a doc comment goes: only a place that can be opened, and only once the server can answer. */
@@ -296,12 +299,12 @@
     viewSet = v;
     try {
       viewSet = await backend.setView(v);
-      if (looked) {
-        problems.ask();
-        problemsVersion++;
-      }
     } catch (e) {
-      say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`);
+      notSaved(e);
+    }
+    if (looked) {
+      problems.ask();
+      problemsVersion++;
     }
   }
 
@@ -333,7 +336,7 @@
     sideRef?.surface().remeasure();
     clearTimeout(sizeTimer); // a key held down is one change
     sizeTimer = setTimeout(() => {
-      backend.setCodeSize(screenSet.codeSize).catch((e) => say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`));
+      backend.setCodeSize(screenSet.codeSize).catch(notSaved);
     }, 300);
   }
 
@@ -394,20 +397,20 @@
   async function goProblem(dir: 1 | -1) {
     const from = file?.kind === "text" ? code.selectionStart() : null;
     if (!file || !from) return;
-    if (file.outside) return say("저장소 밖 원문의 오류는 찾지 않습니다.");
+    const whose = surface() === "side" ? "본문: " : ""; // the side pane's file has none on screen
+    if (file.outside) return say(`${whose}저장소 밖 원문의 오류는 찾지 않습니다.`);
     const { to, say: words } = stepProblem(problemAnswer, file.hash, from, dir);
     if (to) {
       await jumpTo({ path: file.path, start: to.start, end: to.end });
       code.hoverHere();
     }
-    if (words) say(words);
+    if (words) say(whose + words);
   }
 
   // ---- the side pane (⌘\): a file kept in sight (SidePane.svelte) ----
 
   type Pane = "main" | "side";
   const NARROW = 720;
-  const TOO_NARROW = "창이 좁아 옆 면을 감췄습니다. 트리(⌘1)나 대화(⌃⌥C)를 접으면 보입니다.";
   let sideOpen = $state(false);
   let sideRef = $state<SidePane>();
   let sideFile = $state<FileData | null>(null);
@@ -436,16 +439,27 @@
     else if (at?.closest?.(".primary")) lastPane = "main";
   }
 
+  /** Say that the side pane is hidden, and what makes it fit: only what is there to be folded, and is enough. */
+  function sayNarrow() {
+    const need = NARROW - mainWidth;
+    const by = [["트리(⌘1)", sidebar ? 260 : 0], ["대화(⌃⌥C)", chatOpen ? Math.min(chatSet.width, innerWidth * 0.6) : 0]] as const;
+    const one = by.filter(([, w]) => w >= need).map(([name]) => name);
+    const fold = one.length ? one.join("나 ") : by[0][1] + by[1][1] >= need ? by.map(([name]) => name).join("와 ") : "";
+    saidNarrow = `창이 좁아 옆 면을 감췄습니다. ${fold ? `${fold}를 접으면` : "창을 넓히면"} 보이고, ⌘\\ 를 누르면 닫힙니다.`;
+    say(saidNarrow);
+  }
+  let saidNarrow = "";
+
   // hidden with the focus in it, it would still get the keys
   $effect(() => {
     const shown = sideShown;
     if (!sideOpen || mainWidth === 0) return;
     untrack(() => {
       if (shown) {
-        if (notice === TOO_NARROW) say(""); // it is there again
+        if (notice === saidNarrow) say(""); // it is there again
         return;
       }
-      say(TOO_NARROW);
+      sayNarrow();
       if (document.activeElement?.closest(".side-view")) focusMain();
     });
   });
@@ -466,7 +480,8 @@
 
   function focusSide() {
     if (sideShown) sideRef?.focus();
-    else say(sideOpen ? TOO_NARROW : "옆 면이 닫혀 있습니다. ⌘\\ 로 지금 파일을 놓습니다.");
+    else if (sideOpen) sayNarrow();
+    else say("옆 면이 닫혀 있습니다. ⌘\\ 로 지금 파일을 놓습니다.");
   }
 
   /** Have the side pane open something, opening it first. */
@@ -475,12 +490,15 @@
     await tick();
     const ok = sideRef ? await open(sideRef) : false;
     if (!ok && !sideFile) sideOpen = false;
-    else if (!sideShown) say(TOO_NARROW);
+    else if (!sideShown) sayNarrow();
   }
 
   /** ⌘\: put the file on screen aside, or put the side pane away. */
   function toggleSide() {
-    if (sideOpen) return sideShown ? closeSide() : say(TOO_NARROW);
+    if (sideOpen) {
+      if (!sideShown) say("감춰 둔 옆 면을 닫았습니다."); // nobody sees it go
+      return closeSide();
+    }
     if (!file) return say("옆 면에 놓을 파일이 없습니다. 파일을 먼저 여세요.");
     keepPlace();
     const { path } = file;
@@ -572,6 +590,7 @@
     } else if (o.via === "name") tabs.keep(path);
     if (file?.path === path) {
       changes.pane = false;
+      lastPane = "main";
       history.jump(place, fromLine, leaving);
       syncNav();
       code.revealRange(loc.start, loc.end);
@@ -983,7 +1002,7 @@
 
   function keepChat(to: Partial<ChatPanelState>, save = true) {
     chatSet = { ...chatSet, ...to };
-    if (save) backend.setChatPanel({ ...chatSet }).catch((e) => say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`));
+    if (save) backend.setChatPanel({ ...chatSet }).catch(notSaved);
   }
 
   function toggleChat(open = !chatSet.open) {
@@ -1072,6 +1091,7 @@
     repoError = "";
     const my = ++repoSeq;
     await savePlaces(); // of the folder that is left
+    if (my !== repoSeq) return; // the core opens the one it is asked for last
     try {
       const r = await backend.openRepo(path);
       // another one was asked for meanwhile: the screen shows the one the core has
@@ -1108,9 +1128,15 @@
       await tick();
       if (file && !file.outside) tree?.reveal(file.path); // the tree came after the file
     } catch (e) {
+      if (my !== repoSeq) return; // another one was picked: nobody waits for this one
       repoError = `열지 못했습니다: ${path} (${(e as Error).message ?? e})`;
-      recent = await backend.recentRepos();
+      loadRecent();
     }
+  }
+
+  /** Never waited for: the core looks for each of the folders on its disk. */
+  function loadRecent() {
+    backend.recentRepos().then((r) => (recent = r), () => {});
   }
 
   async function pickRepo() {
@@ -1157,7 +1183,12 @@
   }
 
   /** Any file that may be on screen. One outside the folder is read only when a language server named it (the core decides). */
-  const readAny = (path: string) => (isOutside(path) ? backend.readOutside(path) : backend.readFile(path));
+  async function readAny(path: string): Promise<FileData> {
+    if (!isOutside(path)) return backend.readFile(path);
+    const f = await backend.readOutside(path);
+    if (trustInfo?.trusted !== true) throw new Error("이 폴더를 신뢰하지 않습니다"); // taken back while it was read
+    return f;
+  }
 
   interface Opening {
     /** how it is asked for, which decides about its tab */
@@ -1169,11 +1200,13 @@
     step?: boolean;
     /** false: the caller puts it in back/forward */
     record?: boolean;
+    /** the change pane stays over it */
+    under?: boolean;
   }
 
   let openSeq = 0;
   /** Open a file in the main pane. True when it is on screen. */
-  async function openFile(path: string, { via = "jump", line, again = false, step = false, record = true }: Opening = {}): Promise<boolean> {
+  async function openFile(path: string, { via = "jump", line, again = false, step = false, record = true, under = false }: Opening = {}): Promise<boolean> {
     if (!repo) return false;
     const my = ++openSeq;
     const fromLine = file ? code.currentLine() : undefined;
@@ -1194,11 +1227,13 @@
       closeFile();
       fileError = why;
       tabs.active = "";
+      if (step) history.drop((p) => p === path); // the next step goes past it
+      syncNav();
       return false;
     }
     if (my !== openSeq) return false;
     keepPlace(); // of the file that is left
-    changes.pane = false; // what was asked for is the code
+    if (!under) changes.pane = false; // what was asked for is the code
     loadingPath = "";
     fileError = "";
     const prev = file;
@@ -1214,6 +1249,7 @@
     seen.visit(path);
     setGone(path, f.kind === "missing");
     file = f;
+    lastPane = "main"; // it is what one reads now, wherever the focus stayed (the tree)
     syncNav();
     authorsFor(f);
     if (newFile) {
@@ -1273,6 +1309,7 @@
     if (!file || f.path !== file.path) return;
     peek?.changed(new Set([path]));
     const wasText = file.kind === "text";
+    keepPlace(); // a file that goes has none any more, and can come back
     file = f;
     setGone(path, f.kind === "missing");
     authorsFor(f);
@@ -1282,15 +1319,15 @@
     overlays.forget(true);
     if (f.kind === "text") {
       if (wasText) code.reload(f);
-      else code.show(f, history.current?.line ?? 1);
+      else code.show(f, undefined, seen.get(path));
     } else code.clear();
     problemsFor(f);
     loadFileOutline();
     placesLater();
   }
 
-  /** Back is also the way to where one was last, when that is not on screen (its tab was closed, it could not be read). */
-  const awayFrom = () => (history.current && history.current.path !== file?.path ? history.current : null);
+  /** Back is also the way to where one was last, when nothing is on screen (its tab was closed, a file could not be read). */
+  const awayFrom = () => (!file && !loadingPath ? history.current : null);
 
   function syncNav() {
     canBack = history.canBack || !!awayFrom();
@@ -1299,11 +1336,13 @@
 
   async function goTo(by: 1 | -1) {
     if (surface() === "side") return sideRef?.step(by);
-    const from = file ? code.currentLine() : undefined;
+    // pressed again while a file is read, the one on screen is not the one that is left
+    const from = file && file.path === history.current?.path ? code.currentLine() : undefined;
     const p = by > 0 ? history.forward(from) : awayFrom() ?? history.back(from);
-    if (p) await openFile(p.path, { line: p.line, step: true, record: false });
-    if (p?.target !== undefined && file?.path === p.path) code.placeCaret({ line: p.target, col: p.col ?? 0 });
-    if (p?.graph) relations.restore(p.graph);
+    if (p && (await openFile(p.path, { line: p.line, step: true, record: false }))) {
+      if (p.target !== undefined) code.placeCaret({ line: p.target, col: p.col ?? 0 });
+      if (p.graph) relations.restore(p.graph);
+    }
     syncNav();
   }
 
@@ -1341,12 +1380,13 @@
     const next = tabs.close(path);
     placesLater();
     if (!front) return;
-    if (next) showTab(next);
+    if (next && pane) openFile(next, { step: true, under: true }); // the change is what one reads
+    else if (next) showTab(next);
     else closeFile();
   }
 
   function besideTab(by: 1 | -1) {
-    const to = tabs.beside(by);
+    const to = tabs.beside(by, tabs.has(loadingPath) ? loadingPath : tabs.active);
     if (to) showTab(to);
   }
 
@@ -1373,8 +1413,9 @@
   /** Where the files on screen are being read, now. */
   function keepPlace() {
     for (const [f, its] of [[sideFile, sideRef?.surface()], [file, code]] as const) {
+      if (f && its !== code && tabs.has(f.path)) continue; // where the file of a tab was read is the main pane's to say
       const at = f?.kind === "text" ? its?.where() : null;
-      if (at && at.path === f?.path) seen.update(at); // of a file in both panes the main one's
+      if (at && at.path === f?.path) seen.update(at);
     }
   }
 
@@ -1814,14 +1855,14 @@
       font = await loadCodeFont(typo.font);
       screenSet = await backend.screen().catch(() => screenSet);
       drawSize();
-      recent = await backend.recentRepos();
+      loadRecent();
       inlays = await backend.inlays().catch(() => inlays);
       viewSet = await backend.view().catch(() => viewSet);
       chatSet = await backend.chatPanel().catch(() => chatSet);
-      if (info.initialRepo) await openRepo(info.initialRepo);
-      else {
-        const cur = await backend.currentRepo();
-        if (cur) await openRepo(cur.path);
+      const cur = info.initialRepo ? null : await backend.currentRepo();
+      // a folder that was picked meanwhile is not pushed out
+      if (repoSeq === 0) {
+        if (info.initialRepo || cur) await openRepo(cur?.path ?? info.initialRepo);
         else if (info.reopen) {
           reopening = info.reopen;
           await openRepo(info.reopen);
@@ -2009,7 +2050,7 @@
   {/if}
 
   <StatusBar {canBack} {canForward} onback={() => goTo(-1)} onforward={() => goTo(1)}
-    {file} {crumbs} onjump={(to) => jumpTo(to)} {langName} {names} problems={said} onproblems={showProblems}
+    {file} {crumbs} onjump={(to) => jumpTo(to)} {langName} {names} problems={said} beside={sideShown} onproblems={showProblems}
     view={viewSet} onview={(k) => setView({ ...viewSet, [k]: !viewSet[k] })} {inlays} oninlay={toggleInlay} {authorNote}
     repo={!!repo} lang={fileLang} server={curLang} trust={trustInfo} onlang={() => (langDetail = !langDetail)}
     {listing} listingLoading={listing_loading} {font} fontFile={typo?.font.file ?? ""} />
@@ -2029,7 +2070,7 @@
     <LangDetail lang={fileLang} server={curLang} trusted={!!trustInfo?.trusted} ontrust={setTrust} onclose={() => (langDetail = false)} />
   {/if}
   {#if notice}
-    <div class="toast notice" role="status" data-testid="notice">{notice}</div>
+    <div class={["toast", "notice", { "over-settings": settingsOpen }]} role="status" data-testid="notice">{notice}</div>
   {/if}
 
   <!-- over everything: pickers and menus -->
@@ -2046,7 +2087,7 @@
 
   {#if quick}
     {#key quick}
-      <QuickOpen items={quick.items} start={quick.start} initial={quick.kind === "goto" ? ":" : ""} lines={quick.lines}
+      <QuickOpen items={quick.kind === "recent" ? quick.items : prepared} listing={quick.kind === "recent" || listing ? "" : listError ? "파일 목록을 얻지 못했습니다" : "파일 목록을 얻는 중입니다"} start={quick.start} initial={quick.kind === "goto" ? ":" : ""} lines={quick.lines}
         placeholder={quick.kind === "recent" ? "최근에 본 파일" : "파일 이름으로 찾기"} onpick={pickFromQuick} online={lineFromQuick} onclose={closeQuick} />
     {/key}
   {/if}
@@ -2258,6 +2299,10 @@
     transform: translateX(50%);
     background: #2b2d3a;
     border-color: #44475a;
+  }
+  /* What is said of a setting is said over the settings (SettingsSheet.svelte: 10). */
+  .toast.notice.over-settings {
+    z-index: 11;
   }
   .editor {
     flex: 1;

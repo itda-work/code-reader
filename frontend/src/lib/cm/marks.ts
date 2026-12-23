@@ -2,9 +2,9 @@
 // and the bracket that goes with the one at the cursor. None may move a letter:
 // only backgrounds, underlines and inner shadows, no border, padding or margin,
 // and no new gutter (the dot of an error is a background of the line number).
-import { bracketMatching, type MatchResult } from "@codemirror/language";
+import { bracketMatching, foldedRanges, foldState, type MatchResult } from "@codemirror/language";
 import { type EditorState, type Range, RangeSet, StateEffect, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, gutterLineClass, GutterMarker } from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, gutterLineClass, GutterMarker, gutterWidgetClass } from "@codemirror/view";
 import type { Problem } from "../bridge/types";
 import type { NameMarks } from "../samename";
 import { lookOf, type ProblemLook } from "./hoverRender";
@@ -48,12 +48,11 @@ export interface PlacedProblem {
 interface Problems {
   items: PlacedProblem[];
   deco: DecorationSet;
-  dots: RangeSet<GutterMarker>;
   /** the worst of each line, by line number */
   lines: Map<number, ProblemLook>;
 }
 
-const none: Problems = { items: [], deco: Decoration.none, dots: RangeSet.empty, lines: new Map() };
+const none: Problems = { items: [], deco: Decoration.none, lines: new Map() };
 /** Errors of the text on screen; those of another text must not be given here. */
 export const setProblems = StateEffect.define<Problem[]>();
 
@@ -85,6 +84,23 @@ export function placeProblem(state: EditorState, p: Problem): { from: number; to
   return { from, to };
 }
 
+/**
+ * What is underlined. Of one look, the places that overlap are one: a mark for
+ * each would lie inside the others, and WebKit draws no text 500 elements deep.
+ */
+function underlines(items: PlacedProblem[]): Range<Decoration>[] {
+  type Run = { look: ProblemLook; from: number; to: number };
+  const out: Run[] = [];
+  for (const look of looks) {
+    let last: Run | null = null;
+    for (const { from, to } of items.filter((i) => i.look === look && i.to > i.from).sort((a, b) => a.from - b.from)) {
+      if (last && from < last.to) last.to = Math.max(last.to, to);
+      else out.push((last = { look, from, to }));
+    }
+  }
+  return out.map((i) => underline[i.look].range(i.from, i.to));
+}
+
 function place(state: EditorState, problems: Problem[]): Problems {
   const items = problems.map((problem) => ({ ...placeProblem(state, problem), look: lookOf(problem), problem }));
   const lines = new Map<number, ProblemLook>();
@@ -92,11 +108,7 @@ function place(state: EditorState, problems: Problem[]): Problems {
     const n = state.doc.lineAt(i.from).number;
     if (looks.indexOf(i.look) > looks.indexOf(lines.get(n) ?? "module") || !lines.has(n)) lines.set(n, i.look);
   }
-  const marks: Range<Decoration>[] = items.filter((i) => i.to > i.from).map((i) => underline[i.look].range(i.from, i.to));
-  return {
-    items, lines, deco: Decoration.set(marks, true),
-    dots: RangeSet.of([...lines].map(([n, l]) => dot[l].range(state.doc.line(n).from)), true),
-  };
+  return { items, lines, deco: Decoration.set(underlines(items), true) };
 }
 
 export const problemField = StateField.define<Problems>({
@@ -106,7 +118,7 @@ export const problemField = StateField.define<Problems>({
     for (const e of tr.effects) if (e.is(setProblems)) v = e.value.length ? place(tr.state, e.value) : none;
     return v;
   },
-  provide: (f) => [EditorView.decorations.from(f, (v) => v.deco), gutterLineClass.from(f, (v) => v.dots)],
+  provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
 });
 
 /** The errors at pos. side 1 or -1: those under the character on that side; 0: also those pos only touches. */
@@ -115,8 +127,37 @@ export function problemsAt(state: EditorState, pos: number, side: -1 | 0 | 1 = 0
   return all.filter((i) => (side > 0 ? i.from <= pos && pos < i.to : side < 0 ? i.from < pos && pos <= i.to : i.from <= pos && pos <= i.to));
 }
 
+/** The errors that begin in from..to: those of a typeset comment or a fold, which draw no underline. */
+export const problemsIn = (state: EditorState, from: number, to: number): PlacedProblem[] =>
+  (state.field(problemField, false)?.items ?? []).filter((i) => from <= i.from && i.from <= to);
+
 /** The worst error of each line (the minimap's marks). */
 export const problemLines = (state: EditorState): ReadonlyMap<number, ProblemLook> => state.field(problemField, false)?.lines ?? none.lines;
+
+/** The worst of the lines from..to (offsets) are on, null for none. */
+export function worstIn(state: EditorState, from: number, to: number): ProblemLook | null {
+  const first = state.doc.lineAt(from).number, last = state.doc.lineAt(to).number;
+  let worst = -1;
+  for (const [n, l] of problemLines(state)) if (n >= first && n <= last) worst = Math.max(worst, looks.indexOf(l));
+  return looks[worst] ?? null;
+}
+
+/** The dot of a line is of the lines folded into it too, and a typeset comment has one for all of its own. */
+const dots = [
+  gutterLineClass.compute([problemField, foldState], (state) => {
+    if (!problemLines(state).size) return RangeSet.empty;
+    const at = new Map(problemLines(state));
+    foldedRanges(state).between(0, state.doc.length, (from, to) => {
+      const worst = worstIn(state, from, to);
+      if (worst) at.set(state.doc.lineAt(from).number, worst);
+    });
+    return RangeSet.of([...at].map(([n, l]) => dot[l].range(state.doc.line(n).from)), true);
+  }),
+  gutterWidgetClass.of((v, _w, b) => {
+    const worst = b.to > b.from ? worstIn(v.state, b.from, b.to) : null; // the peek stands between two lines
+    return worst && dot[worst];
+  }),
+];
 
 export const problemColor: Record<ProblemLook, string> = { error: "#ff5555", warning: "#d8a657", module: "#8b8da3" };
 
@@ -133,11 +174,13 @@ export const renderMatch = (m: MatchResult): Range<Decoration>[] =>
 const wavy = (color: string) => ({
   textDecoration: `underline wavy ${color} 1px`, textUnderlineOffset: "3px", textDecorationSkipInk: "none",
 });
-const spot = (color: string) => ({ backgroundImage: `radial-gradient(circle at 7px 50%, ${color} 3px, transparent 3.5px)` });
+// beside the number, which stands in the first row of a line that wraps or of a typeset comment
+const spot = (color: string) => ({ backgroundImage: `radial-gradient(circle at 7px calc(var(--code-line-height) / 2), ${color} 3px, transparent 3.5px)` });
 
 export const readingMarks = [
   nameField,
   problemField,
+  dots,
   bracketMatching({ renderMatch }),
   EditorView.theme({
     ".cm-name-read": { backgroundColor: "#3b4a63" },
@@ -152,5 +195,7 @@ export const readingMarks = [
     ".cm-lineNumbers .cm-dot-error": spot(problemColor.error),
     ".cm-lineNumbers .cm-dot-warning": spot(problemColor.warning),
     ".cm-lineNumbers .cm-dot-module": spot(problemColor.module),
+    // clear of the mark that opens the comment
+    ".cm-lineNumbers .cm-gutterElement:has(.cm-doc-num)": { backgroundPositionX: "-3px" },
   }),
 ];

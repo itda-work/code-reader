@@ -9,7 +9,7 @@ import type { SyntaxNode } from "@lezer/common";
 import type { InlineContext } from "@lezer/markdown";
 import type { CheckedPlace, Place } from "./bridge/types";
 import { findCites, type Cite } from "./cites";
-import { colour, el, Md, md, parseMd } from "./cm/docRender";
+import { colour, el, Md, md, parseMd, write } from "./cm/docRender";
 import { languageNamed } from "./cm/langs";
 import { linkKind, type DocBlock } from "./doctext";
 import { codeText } from "./trim";
@@ -57,14 +57,14 @@ class AnswerMd extends Md {
     this.cited(s, findCites(s), into);
   }
 
-  cited(s: string, cites: Cite[], into: HTMLElement) {
+  cited(s: string, cites: Cite[], into: HTMLElement, code = false) {
     let at = 0;
     for (const c of cites) {
-      if (c.from > at) into.append(document.createTextNode(s.slice(at, c.from)));
+      if (c.from > at) write(into, s.slice(at, c.from), code);
       into.append(this.view.cite(s.slice(c.from, c.to), { path: c.path, from: c.first, to: c.last }));
       at = c.to;
     }
-    if (at < s.length) into.append(document.createTextNode(s.slice(at)));
+    if (at < s.length) write(into, s.slice(at), code);
   }
 
   blockNode(n: SyntaxNode, into: HTMLElement) {
@@ -92,7 +92,7 @@ class AnswerMd extends Md {
     else if (c.name === "InlineCode") {
       const s = codeText(this.text(c));
       const code = el("code", "cm-doc-code");
-      this.cited(s, findCites(s, true), code);
+      this.cited(s, findCites(s, true), code, true);
       into.append(code);
     } else super.inlineNode(c, into);
   }

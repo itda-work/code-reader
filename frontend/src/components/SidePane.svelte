@@ -48,6 +48,8 @@
   let seq = 0;
   let visible: { from: number; to: number } | null = null;
   let selection: { from: number; fromCol: number; to: number; toCol: number } | null = null;
+  /** where the file was being read when it went from the disk */
+  let left: PlaceFile | null = null;
 
   $effect(() => code.setView({ ...view, minimap: false }));
   onDestroy(() => {
@@ -76,6 +78,7 @@
     const same = file?.path === f.path && file.kind === "text" && f.kind === "text";
     if (!same) visible = selection = null;
     const changed = file?.hash !== f.hash;
+    left = null;
     file = f;
     if (f.kind !== "text") code.clear();
     else if (!same) code.show(f, at, place);
@@ -132,10 +135,11 @@
     const f = await read(path).catch(() => null);
     if (my !== seq || !f || file?.path !== path) return;
     const was = file;
+    if (was.kind === "text") left = code.where();
     file = f;
     if (f.kind !== "text") code.clear();
     else if (was.kind === "text") code.reload(f);
-    else code.show(f, history.current?.line ?? 1);
+    else code.show(f, left ? undefined : history.current?.line, left ?? undefined);
     onfile(f);
   }
 

@@ -6,6 +6,8 @@ import type { SyntaxNode } from "@lezer/common";
 import type { HoverAnswer, Location, Problem } from "../bridge/types";
 import type { DocBlock } from "../doctext";
 import { canOpen } from "../nav";
+import { dotted } from "../paint";
+import { MODULE_HINT } from "../problems";
 import { colour, el, Md } from "./docRender";
 import { languageNamed } from "./langs";
 
@@ -60,16 +62,16 @@ export class HoverMd extends Md {
     this.inline(c, span, p.textFrom, p.textTo);
     if (live) {
       span.setAttribute("role", "button");
-      span.title = `${placeName(place)} (누르면 열기)`;
+      span.title = dotted(`${placeName(place)} (누르면 열기)`);
       span.onmousedown = (e) => {
         if (e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
         this.open(place, e.metaKey && e.altKey);
       };
-    } else if (place) span.title = `${placeName(place)} (열지 않음)`;
+    } else if (place) span.title = dotted(`${placeName(place)} (열지 않음)`);
     // an address is read, not followed; one that names no place says nothing
-    else if (!to && p.dest !== p.text) span.title = p.dest;
+    else if (!to && p.dest !== p.text) span.title = dotted(p.dest);
     into.append(span);
   }
 }
@@ -83,10 +85,10 @@ export function hoverDom(a: Pick<HoverAnswer, "text" | "lang" | "places" | "trun
   return root;
 }
 
-/** "error", "warning", or "module": one that is not installed here, which is no fault of the code. */
+/** "error", "warning", or "module": one that was not found, for it is not installed here or its name is wrong. */
 export type ProblemLook = "error" | "warning" | "module";
 export const lookOf = (p: Problem): ProblemLook => (p.missingModule ? "module" : p.severity);
-export const lookWord: Record<ProblemLook, string> = { error: "오류", warning: "경고", module: "설치 안 된 모듈" };
+export const lookWord: Record<ProblemLook, string> = { error: "오류", warning: "경고", module: "찾지 못한 모듈" };
 
 /** The errors of a place, the worst first. tool: who found them. */
 export function problemDom(items: Problem[], tool: string): HTMLElement {
@@ -99,5 +101,6 @@ export function problemDom(items: Problem[], tool: string): HTMLElement {
     if (from) row.append(el("span", "cm-hover-from", from));
     box.append(row);
   }
+  if (items.some((p) => lookOf(p) === "module")) box.append(el("div", "cm-hover-hint", MODULE_HINT));
   return box;
 }

@@ -3,9 +3,10 @@
 // CodeMirror's hover tooltip, with what that leaves open: it closes when the
 // code moves under it, and it does not take a line-end hint or a typeset
 // comment for the name in front of it.
+import { foldedRanges } from "@codemirror/language";
 import { type EditorState, Prec, type Extension } from "@codemirror/state";
 import {
-  activateHover, closeHoverTooltips, EditorView, hasHoverTooltips, hoverTooltip, keymap, repositionTooltips, type Tooltip, tooltips, ViewPlugin,
+  activateHover, closeHoverTooltips, EditorView, hasHoverTooltips, hoverTooltip, keymap, repositionTooltips, type Tooltip, tooltips, ViewPlugin, type ViewUpdate,
 } from "@codemirror/view";
 import type { HoverAnswer } from "../bridge/types";
 import type { Lang, Spot } from "../nav";
@@ -13,7 +14,7 @@ import { isKeywordAt, wordAt } from "../samename";
 import { docTheme } from "./docTypeset";
 import { el } from "./docRender";
 import { hoverDom, type OpenPlace, problemDom } from "./hoverRender";
-import { type PlacedProblem, problemsAt } from "./marks";
+import { type PlacedProblem, problemsAt, problemsIn } from "./marks";
 
 export interface HoverHooks {
   /** Asks the language server; null: there is none to ask. */
@@ -56,6 +57,14 @@ export function lookAt(state: EditorState, pos: number, side: -1 | 0 | 1): Found
   return { from: at.from, to: at.to, problems, word: !!word };
 }
 
+/** What a typeset comment or the dots of a fold stand for: the errors in it have no other place to be read at. */
+function shutAt(view: EditorView, pos: number, target: Element | null): { from: number; to: number } | null {
+  if (target?.closest(".cm-doc-block")) return view.lineBlockAt(pos);
+  let at: { from: number; to: number } | null = null;
+  if (target?.closest(".cm-foldPlaceholder")) foldedRanges(view.state).between(pos, pos, (from, to) => void (at = { from, to }));
+  return at;
+}
+
 /** Is the pointer's place one to stay silent at? */
 export function silentAt(target: Element | null, buttons: number): boolean {
   return buttons !== 0 || !!target?.closest(NOT_CODE);
@@ -65,6 +74,9 @@ export function silentAt(target: Element | null, buttons: number): boolean {
 class Guard {
   target: Element | null = null;
   buttons = 0;
+  /** the pointer is on this pane: an answer that comes after it left opens nothing */
+  inside = false;
+  private moved = 0;
   /** grows when what was asked for is not wanted any more */
   gen = 0;
   /** where the code stood when the box opened or was asked for; null: not yet at rest */
@@ -74,6 +86,7 @@ class Guard {
 
   constructor(readonly view: EditorView) {
     view.dom.addEventListener("mousemove", this.move, true);
+    view.dom.addEventListener("mouseleave", this.leave);
     view.scrollDOM.addEventListener("scroll", this.scroll, { passive: true });
     view.scrollDOM.addEventListener("wheel", this.wheel, { passive: true });
     view.dom.ownerDocument.addEventListener("mousedown", this.press, true);
@@ -84,7 +97,22 @@ class Guard {
     this.at = { top: this.view.scrollDOM.scrollTop, left: this.view.scrollDOM.scrollLeft };
   }
 
+  /** Another text comes in at its own place: that is no scrolling of the reader's, and what waits is asked again. */
+  update(u: ViewUpdate) {
+    if (u.docChanged) this.at = null;
+  }
+
+  /** CodeMirror asks again as soon as the view changes while an answer is awaited, also of a pointer on its way. */
+  get resting(): boolean {
+    return this.inside && Date.now() - this.moved >= HOVER_REST;
+  }
+
+  private leave = () => {
+    this.inside = false;
+  };
   private move = (e: MouseEvent) => {
+    this.inside = true;
+    this.moved = Date.now();
     this.target = e.target instanceof Element ? e.target : null;
     this.buttons = e.buttons;
   };
@@ -111,6 +139,7 @@ class Guard {
   destroy() {
     this.gen++;
     this.view.dom.removeEventListener("mousemove", this.move, true);
+    this.view.dom.removeEventListener("mouseleave", this.leave);
     this.view.scrollDOM.removeEventListener("scroll", this.scroll);
     this.view.scrollDOM.removeEventListener("wheel", this.wheel);
     this.view.dom.ownerDocument.removeEventListener("mousedown", this.press, true);
@@ -154,7 +183,15 @@ export class HoverBox {
     const g = view.plugin(this.guard);
     if (!g) return null;
     if (g.given) return g.given;
-    if (!this.hooks.on() || silentAt(g.target, g.buttons)) return null;
+    if (!g.resting || !this.hooks.on()) return null;
+    const shut = g.buttons === 0 && shutAt(view, pos, g.target);
+    if (shut) {
+      const problems = problemsIn(view.state, shut.from, shut.to);
+      if (!problems.length) return null;
+      g.rest();
+      return this.box({ from: shut.from, to: shut.to, problems, word: false }, { dom: null, why: "" });
+    }
+    if (silentAt(g.target, g.buttons)) return null;
     const at = lookAt(view.state, pos, side);
     // the docs of `let` in the way of every pause help nobody; F1 has them
     const name = at.word && !isKeywordAt(view.state, { from: at.from, to: at.to, text: view.state.sliceDoc(at.from, at.to) }, this.hooks.lang());
@@ -163,20 +200,25 @@ export class HoverBox {
     g.rest();
     const asked = name ? this.ask(view, pos) : Promise.resolve<Said>({ dom: null, why: "" });
     if (at.problems.length) return this.box(at, asked);
-    return asked.then((s) => (my === g.gen && s.dom ? this.box(at, s) : null));
+    return asked.then((s) => (my === g.gen && g.inside && s.dom ? this.box(at, s) : null));
   }
 
-  /** F1: the box at the start of the selection. Gives why there is none, "" when it opens (or is not wanted any more). */
-  async here(view: EditorView): Promise<string> {
+  /**
+   * F1: the box at the start of the selection. Gives why there is none, "" when it opens (or is not wanted any more).
+   * again: how often it is asked anew when the text is read again from the disk meanwhile: the answer was for another place.
+   */
+  async here(view: EditorView, again = 2): Promise<string> {
     const g = view.plugin(this.guard);
     if (!g) return "";
     this.close(view);
     const my = ++g.gen;
-    const pos = view.state.selection.main.from;
+    const { doc } = view.state, pos = view.state.selection.main.from;
+    const other = () => (again ? this.here(view, again - 1) : "파일이 계속 바뀌어 설명을 열지 못했습니다. 잠시 뒤 다시 열어 보세요.");
     const b = view.lineBlockAt(pos), top = view.scrollDOM.scrollTop - view.documentPadding.top;
     if (b.top < top || b.bottom > top + view.scrollDOM.clientHeight) view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "center" }) });
     await still(view);
     if (my !== g.gen) return "";
+    if (view.state.doc !== doc) return other();
     g.rest();
     const at = lookAt(view.state, pos, 0);
     const asked = this.ask(view, pos);
@@ -184,6 +226,7 @@ export class HoverBox {
     if (!at.problems.length) {
       said = await asked;
       if (my !== g.gen) return "";
+      if (view.state.doc !== doc) return other();
       if (!said.dom) return said.why;
     }
     g.given = this.box(at, said);
@@ -265,8 +308,9 @@ const hoverTheme = EditorView.theme({
     WebkitUserSelect: "text",
     userSelect: "text",
   },
-  ".cm-hover-box .cm-doc-prose": { borderLeft: "none", paddingLeft: "0" },
-  ".cm-hover-box .cm-doc-prose .cm-doc-pre": { padding: "0", backgroundColor: "transparent", fontSize: "calc(var(--code-font-size) * 0.875)", lineHeight: "1.5", whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
+  // not "anywhere": the box is as wide as its text asks for, and to find that width a long text without blanks takes seconds
+  ".cm-hover-box .cm-doc-prose": { borderLeft: "none", paddingLeft: "0", overflowWrap: "break-word" },
+  ".cm-hover-box .cm-doc-prose .cm-doc-pre": { padding: "0", backgroundColor: "transparent", fontSize: "calc(var(--code-font-size) * 0.875)", lineHeight: "1.5", whiteSpace: "pre-wrap" },
   ".cm-hover-link": { color: "#8be9fd", cursor: "pointer", textDecoration: "underline", textDecorationColor: "#5c6a90", textUnderlineOffset: "3px" },
   ".cm-hover-link .cm-doc-code": { color: "inherit" },
   ".cm-hover-link:hover": { textDecorationColor: "#8be9fd" },
@@ -285,4 +329,5 @@ const hoverTheme = EditorView.theme({
   ".cm-hover-module b": { color: "#a3a4b7" },
   ".cm-hover-message": { whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
   ".cm-hover-from": { marginLeft: "0.8em", color: "#7f86ad" },
+  ".cm-hover-hint": { marginTop: "4px", color: "#a3a4b7" },
 });

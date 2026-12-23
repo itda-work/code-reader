@@ -42,9 +42,9 @@ export class Recent {
     this.files = this.files.map((x) => (x.path === f.path ? f : x));
   }
 
-  /** A file in the side pane: known from now on, but after the one of the main pane. */
+  /** A file in the side pane: known from now on, but after the two last seen in the main pane (⌘E ⏎ goes between them). */
   aside(path: string) {
-    if (!this.get(path)) this.files = [...this.files.slice(0, 1), startOf(path), ...this.files.slice(1)].slice(0, MAX_FILES);
+    if (!this.get(path)) this.files = [...this.files.slice(0, 2), startOf(path), ...this.files.slice(2)].slice(0, MAX_FILES);
   }
 
   /** The file is on screen and has no place of its own (a picture, a file that is gone). */

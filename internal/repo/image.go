@@ -11,9 +11,17 @@ import (
 // Limits of ReadImage. The web view turns a picture into four bytes a pixel, so
 // a file of a few KB can ask for gigabytes: the pixels are counted from its head
 // before anything is drawn.
+//
+// Nothing else on the screen moves while it is decoded. A JPEG may go over all
+// its pixels again in any number of scans (131 KB with 990 of them took 22 s),
+// so scans times pixels have a limit: 30 of the largest picture, where
+// progressive ones have about 10. The frames after the first are not drawn, but
+// they are looked at: 80,000 of a WebP took 5 s, 10,000 no time.
 const (
 	MaxImageSize   = 8 << 20
 	MaxImagePixels = 40_000_000
+	MaxImageScans  = 30 * MaxImagePixels
+	MaxImageFrames = 10_000
 )
 
 // Why ReadImage gives no picture (Image.Reason).
@@ -21,10 +29,12 @@ const (
 	ImageNot       = "notImage"      // by its first bytes, or its head is broken
 	ImageTooLarge  = "tooLarge"      // more than MaxImageSize
 	ImageTooManyPx = "tooManyPixels" // more than MaxImagePixels
+	ImageTooSlow   = "tooSlow"       // more than MaxImageScans or MaxImageFrames
 	ImageMissing   = "missing"
 )
 
-// Image is a picture of the folder. Data is set only when Reason is "".
+// Image is a picture of the folder. Data is set only when Reason is ""; it is
+// the file without what no picture needs (drawnPNG).
 type Image struct {
 	Path   string `json:"path"`
 	Hash   string `json:"hash"` // sha256 of the bytes, "" when they were not all read
@@ -88,6 +98,10 @@ func (r *Repo) ReadImage(rel string) (Image, error) {
 		out.Width, out.Height, out.Reason = 0, 0, ImageNot
 	case !imageFits(out.Width, out.Height):
 		out.Reason = ImageTooManyPx
+	case imageScans(kind, data) > MaxImageScans/(out.Width*out.Height) || imageFrames(kind, data) > MaxImageFrames:
+		out.Reason = ImageTooSlow
+	case kind == "png":
+		out.Data = drawnPNG(data)
 	default:
 		out.Data = data
 	}
@@ -171,9 +185,89 @@ func jpegSize(b []byte) (w, h int) {
 	return w, h
 }
 
+// imageScans counts how often a picture goes over its pixels: the scans of a
+// JPEG, whatever stands between them, as a decoder looks for the next marker.
+func imageScans(kind string, b []byte) int {
+	if kind != "jpeg" {
+		return 1
+	}
+	n := 0
+	for i := 2; i+4 <= len(b); {
+		m := b[i+1]
+		switch {
+		case b[i] != 0xff: // the pixels of a scan, or nothing known
+			at := bytes.IndexByte(b[i:], 0xff)
+			if at < 0 {
+				return n
+			}
+			i += at
+			continue
+		case m == 0xff: // filling
+			i++
+			continue
+		case m <= 0x01 || m >= 0xd0 && m <= 0xd8: // a 0xff of the pixels, or no length
+			i += 2
+			continue
+		case m == 0xd9:
+			return n
+		case m == 0xda:
+			n++
+		}
+		i += 2 + max(2, int(binary.BigEndian.Uint16(b[i+2:])))
+	}
+	return n
+}
+
+// imageFrames counts the pictures of a moving one. Those of a PNG are not
+// counted: as many as fit in MaxImageSize take no time.
+func imageFrames(kind string, b []byte) int {
+	n := 0
+	switch kind {
+	case "gif":
+		_, _, n = gifFrames(b)
+	case "webp":
+		for b = b[min(len(b), 12):]; len(b) >= 8; {
+			if string(b[:4]) == "ANMF" {
+				n++
+			}
+			size := int(binary.LittleEndian.Uint32(b[4:]))
+			b = b[min(len(b), 8+size+size&1):]
+		}
+	}
+	return n
+}
+
+// drawnPNG takes the texts out of a PNG. Nobody sees them, and the web view
+// unpacks each: 900 of 8 KB, 7.9 MB each when unpacked, held the screen for 12 s
+// and took 6.6 GB. Colours (iCCP) and the turn of the camera (eXIf) stay. The
+// lengths are the file's own word: one that leads out of it ends the walk.
+func drawnPNG(b []byte) []byte {
+	out := append(make([]byte, 0, len(b)), b[:min(len(b), 8)]...)
+	for b = b[len(out):]; len(b) >= 8; {
+		name := string(b[4:8])
+		n := int(min(int64(len(b)), int64(binary.BigEndian.Uint32(b))+12))
+		if name == "IEND" {
+			n = len(b)
+		}
+		if name != "tEXt" && name != "zTXt" && name != "iTXt" {
+			out = append(out, b[:n]...)
+		}
+		b = b[n:]
+	}
+	return append(out, b...)
+}
+
 func gifSize(b []byte) (w, h int) {
-	if len(b) < 13 {
+	w, h, frames := gifFrames(b)
+	if frames == 0 {
 		return 0, 0
+	}
+	return w, h
+}
+
+func gifFrames(b []byte) (w, h, frames int) {
+	if len(b) < 13 {
+		return 0, 0, 0
 	}
 	u16 := func(at int) int { return int(binary.LittleEndian.Uint16(b[at:])) }
 	table := func(flags byte) int { // of colours
@@ -189,14 +283,13 @@ func gifSize(b []byte) (w, h int) {
 		return i + 1
 	}
 	w, h = u16(6), u16(8)
-	frames := 0
 	for i := 13 + table(b[10]); i < len(b); {
 		switch b[i] {
 		case 0x21: // extension: label, data
 			i = blocks(i + 2)
 		case 0x2c: // frame: left, top, width, height, flags, colours, code size, data
 			if i+10 > len(b) {
-				return 0, 0
+				return 0, 0, 0
 			}
 			frames++
 			w, h = max(w, u16(i+1)+u16(i+5)), max(h, u16(i+3)+u16(i+7))
@@ -205,10 +298,7 @@ func gifSize(b []byte) (w, h int) {
 			i = len(b)
 		}
 	}
-	if frames == 0 {
-		return 0, 0
-	}
-	return w, h
+	return w, h, frames
 }
 
 // webpSize looks at the chunks in b, and with deep into the frames of a moving

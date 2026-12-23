@@ -10,6 +10,7 @@ import type { Language } from "@codemirror/language";
 import { highlightCode } from "@lezer/highlight";
 import { rustLanguage } from "@codemirror/lang-rust";
 import { codePath, fenceIsRust, linkKind, pyInline, pyParagraphs, sourceAt, visibleRustLines, type DocBlock } from "../doctext";
+import { dot, dotted, HIDDEN_ALL } from "../paint";
 import { codeText, headingText } from "../trim";
 import { highlight } from "./theme";
 
@@ -18,19 +19,43 @@ export const md = mdParser.configure(GFM);
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
+  if (text !== undefined) write(e, text, tag === "pre" || tag === "code");
   return e;
+}
+
+/**
+ * Text goes into the page here, whoever wrote it. What cannot be seen, or
+ * turns the text around it, shows as a dot with its number as in the code; the
+ * character stays under it (app.css), so a copy is what was written. Running
+ * text keeps the two joiners, which hold an emoji or a word together.
+ */
+export function write(into: HTMLElement, s: string, code = false) {
+  let at = 0;
+  for (const m of s.matchAll(HIDDEN_ALL)) {
+    if (m[0] === "\r" || (!code && (m[0] === "\u200c" || m[0] === "\u200d"))) continue;
+    if (m.index > at) into.append(document.createTextNode(s.slice(at, m.index)));
+    const mark = document.createElement("span"), under = document.createElement("span");
+    mark.className = "cm-doc-unseen";
+    mark.dataset.dot = dot(m[0]);
+    under.append(document.createTextNode(m[0]));
+    mark.append(under);
+    into.append(mark);
+    at = m.index + 1;
+  }
+  if (at < s.length) into.append(document.createTextNode(at ? s.slice(at) : s));
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
 /** Put code into pre with the highlighting classes of the code surface, as spans. */
 export function colour(pre: HTMLElement, code: string, lang: Language) {
-  const nodes: Node[] = [];
+  const all = document.createDocumentFragment() as unknown as HTMLElement;
   highlightCode(code, lang.parser.parse(code), highlight, (text, cls) => {
-    nodes.push(cls ? el("span", cls, text) : document.createTextNode(text));
-  }, () => nodes.push(document.createTextNode("\n")));
-  pre.replaceChildren(...nodes);
+    const to = cls ? el("span", cls) : all;
+    write(to, text, true);
+    if (cls) all.append(to);
+  }, () => write(all, "\n"));
+  pre.replaceChildren(all);
 }
 
 /** Code with Rust highlighting. */
@@ -65,7 +90,7 @@ export class Md {
 
   /** Running text, already without marks. */
   put(s: string, into: HTMLElement) {
-    into.append(document.createTextNode(s));
+    write(into, s);
   }
 
   text(n: SyntaxNode | { from: number; to: number }) {
@@ -87,7 +112,7 @@ export class Md {
   /** Runs `draw` one level deeper, or gives the letters of n when that is too deep. */
   private deeper(into: HTMLElement, letters: () => string, draw: () => void): HTMLElement {
     if (this.depth >= DEPTH) {
-      into.append(document.createTextNode(letters()));
+      write(into, letters());
       return into;
     }
     this.depth++;
@@ -218,7 +243,7 @@ export class Md {
       case "InlineCode":
         return void into.append(el("code", "cm-doc-code", codeText(this.text(c))));
       case "Escape":
-        return void into.append(document.createTextNode(this.text(c).slice(1)));
+        return write(into, this.text(c).slice(1));
       case "Entity": {
         const t = this.text(c);
         const name = t.slice(1, -1);
@@ -228,7 +253,7 @@ export class Md {
           const cp = parseInt(num[1], name[1] === "x" || name[1] === "X" ? 16 : 10);
           if (cp > 0 && cp <= 0x10ffff) s = String.fromCodePoint(cp);
         }
-        return void into.append(document.createTextNode(s));
+        return write(into, s);
       }
       case "HardBreak":
         return void into.append(el("br"));
@@ -240,7 +265,7 @@ export class Md {
       }
       default:
         // HTML tags, autolinks, URLs, comments: their letters
-        into.append(document.createTextNode(this.text(c)));
+        write(into, this.text(c));
     }
   }
 
@@ -285,7 +310,7 @@ export class Md {
         span.dataset.col = String(at.col);
       }
       span.dataset.dest = p.dest;
-      span.title = p.dest;
+      span.title = dotted(p.dest);
       into.append(span);
       return;
     }
@@ -309,7 +334,8 @@ export function renderPython(block: DocBlock): HTMLElement {
     p.lines.forEach((line, i) => {
       if (i) para.append(el("br"));
       for (const seg of pyInline(line)) {
-        para.append(seg.code ? el("code", "cm-doc-code", seg.text) : document.createTextNode(seg.text));
+        if (seg.code) para.append(el("code", "cm-doc-code", seg.text));
+        else write(para, seg.text);
       }
     });
     root.append(para);

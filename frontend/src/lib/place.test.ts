@@ -32,7 +32,7 @@ test("the last seen file is first, with its place", () => {
   expect(r.files.length).toBe(MAX_FILES);
   r.aside("side");
   r.aside("f98"); // known: it keeps its turn
-  expect(r.files.slice(0, 4).map((f) => f.path)).toEqual(["f99", "side", "f98", "f97"]);
+  expect(r.files.slice(0, 4).map((f) => f.path)).toEqual(["f99", "f98", "side", "f97"]); // ⌘E ⏎ goes to the second
   expect(r.files.length).toBe(MAX_FILES);
   r.forget((p) => p !== "f99");
   expect(r.files.map((f) => f.path)).toEqual(["f99"]);

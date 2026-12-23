@@ -1,10 +1,10 @@
-import { matchBrackets } from "@codemirror/language";
+import { codeFolding, foldEffect, matchBrackets } from "@codemirror/language";
 import { rust } from "@codemirror/lang-rust";
 import { EditorState } from "@codemirror/state";
-import type { DecorationSet } from "@codemirror/view";
+import { type DecorationSet, gutterLineClass } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 import type { Problem } from "../bridge/types";
-import { nameField, placeProblem, problemField, problemLines, problemsAt, readingMarks, renderMatch, setNames, setProblems } from "./marks";
+import { nameField, placeProblem, problemField, problemLines, problemsAt, problemsIn, readingMarks, renderMatch, setNames, setProblems, worstIn } from "./marks";
 
 const text = "let a = MAX;   \n\nfn f() {\n  x\n}\nend";
 const state = EditorState.create({ doc: text, extensions: [rust(), readingMarks] });
@@ -53,6 +53,49 @@ describe("the marks of errors", () => {
   it("go when they are taken back and when the text is another", () => {
     expect(problemLines(s.update({ effects: setProblems.of([]) }).state).size).toBe(0);
     expect(problemLines(s.update({ changes: { from: 0, insert: "x" } }).state).size).toBe(0);
+  });
+});
+
+describe("many errors on one another", () => {
+  const long = EditorState.create({ doc: "foo(" + "a, ".repeat(3000) + ");\nx", extensions: [readingMarks] });
+  const put = (items: Problem[]) => {
+    const s = long.update({ effects: setProblems.of(items) }).state, out: [number, number, string][] = [];
+    s.field(problemField).deco.between(0, 1e9, (from, to, v) => void out.push([from, to, v.spec.class.slice(11)]));
+    return { s, out };
+  };
+  it("are one underline of each look, never one inside another", () => {
+    // as many as the core lets through, all from the same place
+    const nested = Array.from({ length: 2000 }, (_, i) => p(1, 0, 1, 4000 - i));
+    expect(put(nested).out).toEqual([[0, 4000, "error"]]);
+    expect(put([...nested, ...nested.map((x) => ({ ...x, severity: "warning" as const })), ...nested.map((x) => ({ ...x, missingModule: true }))]).out.length).toBe(3);
+    expect(put([p(1, 5, 1, 9), p(1, 0, 1, 6), p(1, 8, 1, 12)]).out).toEqual([[0, 12, "error"]]);
+  });
+  it("side by side they stay apart, and each is still found at its own place", () => {
+    const { s, out } = put([p(1, 0, 1, 3, { message: "a" }), p(1, 3, 1, 6, { message: "b" }), p(1, 0, 1, 9, { message: "c", severity: "warning" })]);
+    expect(out.sort((a, b) => a[2].localeCompare(b[2]) || a[0] - b[0])).toEqual([[0, 3, "error"], [3, 6, "error"], [0, 9, "warning"]]);
+    expect(problemsAt(s, 1, 1).map((i) => i.problem.message)).toEqual(["a", "c"]);
+  });
+});
+
+describe("errors where no line is drawn", () => {
+  const s = EditorState.create({ doc: text, extensions: [rust(), codeFolding(), readingMarks] })
+    .update({ effects: setProblems.of([p(1, 4, 1, 5, { severity: "warning" }), p(4, 2, 4, 3, { message: "in" }), p(5, 0, 5, 1, { missingModule: true })]) }).state;
+  const dots = (x: EditorState) => {
+    const out: [number, string][] = [];
+    for (const set of x.facet(gutterLineClass)) set.between(0, x.doc.length, (at, _to, m) => void out.push([x.doc.lineAt(at).number, m.elementClass]));
+    return out;
+  };
+  const from = s.doc.line(3).to, to = s.doc.line(5).from;
+  it("the line a fold hangs on has the dot of the worst that is folded", () => {
+    const at = (x: EditorState) => dots(x).filter(([n]) => n === 3);
+    expect(at(s)).toEqual([]);
+    expect(at(s.update({ effects: foldEffect.of({ from, to }) }).state)).toEqual([[3, "cm-dot-error"]]);
+    expect(dots(s)).toEqual([[1, "cm-dot-warning"], [4, "cm-dot-error"], [5, "cm-dot-module"]]);
+  });
+  it("a typeset comment asks for those of its lines", () => {
+    expect([worstIn(s, 0, from), worstIn(s, from, to), worstIn(s, to, to), worstIn(s, s.doc.length, s.doc.length)]).toEqual(["warning", "error", "module", null]);
+    expect(problemsIn(s, from, to - 1).map((i) => i.problem.message)).toEqual(["in"]);
+    expect(problemsIn(state, 0, 99)).toEqual([]);
   });
 });
 

@@ -69,7 +69,7 @@ export interface RepoImage {
   height: number;
   /** base64; null unless reason is "" */
   data: string | null;
-  reason: "" | "notImage" | "tooLarge" | "tooManyPixels" | "missing";
+  reason: "" | "notImage" | "tooLarge" | "tooManyPixels" | "tooSlow" | "missing";
 }
 
 /** A library's source file outside the folder that readOutside gives. */

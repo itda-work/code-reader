@@ -8,6 +8,8 @@
 
   interface Props {
     items: Prepared[];
+    /** why the list of files is not there, "" when it is */
+    listing?: string;
     /** the row chosen at first (⌘E: the file before the one on screen) */
     start?: number;
     /** what is typed at first */
@@ -20,7 +22,7 @@
     online: (at: Spot) => void;
     onclose: () => void;
   }
-  let { items, start = 0, initial = "", placeholder = "파일 이름으로 찾기", lines, onpick, online, onclose }: Props = $props();
+  let { items, listing = "", start = 0, initial = "", placeholder = "파일 이름으로 찾기", lines, onpick, online, onclose }: Props = $props();
 
   // the props of the moment it was opened
   // svelte-ignore state_referenced_locally
@@ -34,19 +36,24 @@
   const here = $derived(place?.path === "" ? place : null);
   const spot = $derived<Spot | null>(place?.line ? { line: place.line, col: (place.col ?? 1) - 1 } : null);
   // Each keystroke that extends the query only needs to look at the paths
-  // that matched the previous one.
-  let pool: { q: string; items: Prepared[] } = { q: "", items: [] };
+  // that matched the previous one, while the list is the same.
+  let pool: { q: string; items: Prepared[]; of: Prepared[] | null } = { q: "", items: [], of: null };
   const ranked = $derived.by(() => {
     if (here) return { r: [], ms: 0 };
     const t0 = performance.now();
     const q = normalizeQuery(place ? place.path : query);
-    const base = pool.items.length && pool.q && q.startsWith(pool.q) ? pool.items : items;
-    pool = { q, items: candidates(q, base) };
+    const base = pool.of === items && pool.items.length && pool.q && q.startsWith(pool.q) ? pool.items : items;
+    pool = { q, items: candidates(q, base), of: items };
     const r = rank(q, pool.items, 50);
     return { r, ms: performance.now() - t0 };
   });
   const results: Match[] = $derived(ranked.r);
   const lastMs = $derived(ranked.ms);
+
+  // a new list can have fewer rows
+  $effect(() => {
+    if (sel >= results.length) sel = Math.max(0, results.length - 1);
+  });
 
   onMount(() => input.focus());
 
@@ -118,7 +125,7 @@
         {:else if here}
           <div class="empty">줄 번호를 적으세요. 1부터 {lines.toLocaleString()}까지 있습니다. 칸은 뒤에 붙입니다: 120:5</div>
         {:else}
-          <div class="empty">맞는 파일이 없습니다</div>
+          <div class="empty">{listing || "맞는 파일이 없습니다"}</div>
         {/if}
       {/each}
     </div>

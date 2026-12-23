@@ -422,6 +422,20 @@ def outside():
     s.ev("trust taken back", "await __s.api('SetTrust', false); return true")
     s.wait("out of the library", f"__cr.state().path === 'src/pot.rs' && !__cr.shell().tabs.some((t) => t.includes('/made-up')) && !__cr.shell().side && !__cr.shell().recent.some((t) => t.includes('/made-up'))")
     s.ev("nor by back", "const h = __cr.history(); __s.ok(!h.entries.some((e) => e.path.startsWith('/')), h); return true")
+    # trust taken back while the file is being read: it does not come after that, in either pane
+    s.ev("reading takes its time", """
+      const read = __s.fake.ReadOutside; __s.fake.ReadOutside = async (p) => { await __s.sleep(500); return read(p); };
+      window.__trust = async (on) => { await __s.api('SetTrust', on); await __s.until(() => __cr.lsp().trusted === on, 'trust ' + on); };
+      window.__pot = async () => { await __cr.open('src/pot.rs', 'name'); __cr.place('boil_002'); document.querySelector('.code .cm-content').focus(); __s.log.length = 0; };
+      window.__gone = async () => { await __s.until(() => __s.calls('ReadOutside').length === 1, 'reading'); await __trust(false); await __s.sleep(900);
+        __s.ok(__cr.state().path === 'src/pot.rs' && !JSON.stringify([__cr.shell().tabs, __cr.shell().recent, __cr.shell().side, __cr.history()]).includes('/made-up'), 'the library is open'); };
+      await __trust(true); await __pot(); return true""")
+    s.key("control: with trust it comes", "cmd+b", f"__cr.state().path === '{LIB}'", 1)
+    s.ev("the folder's own file again", "await __pot(); return true")
+    s.key("the definition, and trust goes", "cmd+b")
+    s.ev("not in the main pane", "await __gone(); __s.ok(__s.notice().includes('신뢰'), __s.notice()); await __trust(true); await __pot(); return __s.notice()", "gone")
+    s.key("at the side, and trust goes", "ctrl+alt+b")
+    s.ev("not in the side pane", "await __gone(); __s.is(__cr.shell().side, null, 'side'); return true")
     got = run("outside", s, folder("outside"), "data-outside")
     allowed = {"ReadOutside", "Outline", "Definition", "Hover", "Highlights"}
     check({"UseCounts", "InlayTypes", "LastAuthors", "WatchFile", "Problems"} <= set(got.get("inside") or []), f"control: asked about a file inside it: {got.get('inside')}")
@@ -460,9 +474,15 @@ def server():
     s.key("aside", "cmd+\\", "__cr.shell().side", 1)
     s.key("to the side", "alt+cmd+ArrowRight", "__s.focus() === 'side'", 1)
     s.ev("a name there", "await __s.sleep(200); __cr.side.place('hot'); return true")
+    # the errors are of the main pane's file, and are said to be: the side has none of its own
+    s.ev("whose errors they are", """
+      const e = document.querySelector('[data-testid=verdict]'); __s.is([e.textContent, e.title.includes('옆 면')], ['본문: 오류 1 · 경고 1', true], 'status bar');
+      await __cr.open('src/cup.rs'); await __s.until(() => __cr.shell().verdict === 'cargo check 통과', 'cup'); __cr.side.place('hot'); document.querySelector('.side-view .cm-content').focus(); return e.textContent""", "whose")
+    s.key("the next one, asked for at the side", "F2", "__s.notice().startsWith('본문: cargo check 통과')", 1)
+    s.ev("the file before", "await __cr.open('src/pot.rs'); await __s.until(() => __cr.shell().verdict === '오류 1 · 경고 1', 'pot'); __cr.place('hot'); document.querySelector('.side-view .cm-content').focus(); return true")
     s.key("the box there", "F1", "document.querySelector('.side-view [data-testid=hover]') && !document.querySelector('.code [data-testid=hover]')", 1)
     s.key("away", "Escape", "!document.querySelector('[data-testid=hover]') && __cr.shell().side", 1)
-    s.key("the side away", "cmd+w", "!__cr.shell().side", 1)
+    s.key("the side away", "cmd+w", "!__cr.shell().side && document.querySelector('[data-testid=verdict]').textContent === '오류 1 · 경고 1'", 1)
     # from error to error
     s.key("the next error", "F2", "__cr.lsp().caret.line === 63 && document.querySelector('.code [data-testid=hover]')?.textContent.includes('cannot find')", 1)
     s.snap("81-error.png")
@@ -493,6 +513,18 @@ def server():
     s.ev("a size in them", "document.querySelector('[data-testid=set-bigger]').click(); await __s.until(() => __cr.shell().size === 17 && document.querySelector('[data-testid=set-size]').textContent === '17 px', 'size'); return true")
     s.key("the keys of the size, over them", "cmd+-", "__cr.shell().size === 16 && __cr.shell().settings", 1)
     s.ev("not to open the last folder", "document.querySelector('[data-testid=set-reopen]').click(); await __s.sleep(200); __s.is((await __s.api('Screen')).reopen, false, 'reopen'); return true")
+    # what cannot be saved is said over them, and holds until the app ends; only for the next start it is as it was
+    s.append({"sleep": 400})  # the size of before is saved a moment later
+    s.ev("nothing can be saved", """
+      for (const m of ['SetInlays', 'SetView', 'SetCodeSize', 'SetReopen']) __s.fake[m] = () => ({ error: `the disk is full (${m})` });
+      const seen = () => { const r = document.querySelector('[data-testid=notice]')?.getBoundingClientRect(); return !!r && [[0.05, 0.2], [0.5, 0.5], [0.95, 0.8]].every(([x, y]) => document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)?.closest('[data-testid=notice]')); };
+      const said = {}, look = async (id, m, words = '저장하지 못해 이번 실행에만 적용됩니다: ') => { document.querySelector(`[data-testid=${id}]`).click(); await __s.until(() => __s.notice().includes(`(${m})`), id); __s.ok(__s.notice().startsWith(words), id, __s.notice()); __s.ok(seen(), id + ': the words are covered'); said[id] = __s.notice(); await __s.api('Menu', 'closeTab'); await __s.until(() => !__cr.shell().settings, 'away'); __s.ok(__s.notice() !== '', 'gone with the settings'); await __s.api('Menu', 'settings'); await __s.until(() => __cr.shell().settings, 'settings'); };
+      const checked = (id) => document.querySelector(`[data-testid=${id}]`).checked, was = ['set-minimap', 'set-useCounts', 'set-reopen'].map(checked);
+      await look('set-minimap', 'SetView'); await look('set-useCounts', 'SetInlays'); await look('set-bigger', 'SetCodeSize'); await look('set-reopen', 'SetReopen', '설정을 저장하지 못했습니다: ');
+      __s.is(['set-minimap', 'set-useCounts', 'set-reopen'].map(checked), [!was[0], !was[1], was[2]], 'the boxes'); __s.is(__cr.shell().size, 17, 'size');
+      return said""", "unsaved")
+    s.snap("84-not-saved.png")
+    s.ev("it can again", "for (const m of ['SetInlays', 'SetView', 'SetCodeSize', 'SetReopen']) delete __s.fake[m]; await __s.api('Menu', 'smaller'); await __s.until(() => __cr.shell().size === 16, 'size'); return true")
     s.key("away", "cmd+w", "!__cr.shell().settings && __cr.state().path === 'src/pot.rs' && __s.focus() === 'code'", 1)
     s.key("again", "cmd+,", "__cr.shell().settings", 1)
     s.key("esc", "Escape", "!__cr.shell().settings", 1)
@@ -644,13 +676,157 @@ def menu():
     return run("menu", s, folder("menu"), "data-menu", size="1440x900")
 
 
+def late():
+    """Answers that take their time, and a file that cannot be read any more."""
+    repo = folder("late")
+    s = begin()
+    s.ev("the list of files takes its time", f"""
+      __s.fake.ListFiles = async () => {{ await __s.sleep(1500); }}; __cr.openRepo('{repo}');
+      await __s.until(() => __s.calls('ListFiles').length && __cr.state().repo && __cr.state().listing === null, 'a folder without its list'); return true""")
+    s.key("quick open", "cmd+p", "__cr.shell().quick === 'open'", 1)
+    s.ev("not said to be nowhere", "__s.type('cup.rs'); await __s.sleep(50); __s.ok(__cr.state().listing === null, 'the list came too soon'); return document.querySelector('.box .empty')?.textContent", "unlisted")
+    s.wait("the list came", "document.querySelector('.box .item.sel')?.textContent.trim() === 'src/cup.rs'")
+    s.ev("typing on", "delete __s.fake.ListFiles; __s.type('pot.rs'); await __s.until(() => document.querySelector('.box .item.sel')?.textContent.trim() === 'src/pot.rs', 'pot'); return true")
+    s.key("open it", "Enter", "__cr.state().path === 'src/pot.rs'", 1)
+    # a file that leads out of the folder by now
+    for p in ("src/cup.rs", "src/lid.py"):
+        name(s, p)
+    moved = f"import os; os.rename('{repo}/src/cup.rs', '{repo}/src/kept.rs'); os.symlink('/etc/hosts', '{repo}/src/cup.rs')"
+    s.append({"label": "cup.rs leads out", "sh": f'python3 -c "{moved}"'})
+    s.key("back: it cannot be opened", "cmd+[", "document.querySelector('.panel h2')?.textContent === '열 수 없습니다'", 1)
+    s.key("back goes past it", "cmd+[", "__cr.state().path === 'src/pot.rs'", 1)
+    s.key("and forward", "cmd+]", "__cr.state().path === 'src/lid.py'", 1)
+    s.append({"label": "cup.rs is itself again", "sh": f"python3 -c \"import os; os.rename('{repo}/src/kept.rs', '{repo}/src/cup.rs')\""})
+    # keys pressed faster than files are read
+    s.ev("reading takes its time", "for (const p of ['src/cup.rs', 'core.go']) await __cr.open(p, 'name'); __s.is(__s.tabs(), 'src/pot.rs src/cup.rs core.go src/lid.py', 'tabs'); __s.fake.ReadFile = async () => { await __s.sleep(400); }; return true")
+    s.key("the next tab", "shift+cmd+]")
+    s.key("and the next", "shift+cmd+]")
+    s.append({"sleep": 1200})
+    s.ev("two tabs, around the end", "return __cr.state().path", "two tabs")
+    s.key("back", "cmd+[")
+    s.key("and back", "cmd+[")
+    s.append({"sleep": 1200})
+    s.ev("two steps", "return __cr.state().path", "two back")
+    got = run("late", s, repo, "data-late")
+    check(got.get("unlisted") == "파일 목록을 얻는 중입니다", f"before the list is there: {got.get('unlisted')}")
+    check((got.get("two back"), got.get("two tabs")) == ("src/cup.rs", "src/pot.rs"), f"two quick presses: {got}")
+    return got
+
+
+def together():
+    """The main pane, the side pane, the changes and ⌘E: each keeps its own place."""
+    repo = folder("together")
+    s = begin()
+    s.ev("a file, aside too", "await __cr.open('src/pot.rs', 'name'); await __s.sleep(300); __cr.scrollTo(61); await __s.sleep(200); document.querySelector('.code .cm-content').focus(); return true")
+    s.key("aside", "cmd+\\", "__cr.shell().side?.path === 'src/pot.rs'", 1)
+    s.ev("the main pane goes on; the side is scrolled", "await __cr.open('src/cup.rs', 'name'); await __s.sleep(200); __cr.side.scrollTo(301); await __s.sleep(1500); __s.press(document.querySelector('[data-testid=tabs] [data-path=\"src/pot.rs\"]')); await __s.until(() => __cr.state().path === 'src/pot.rs', 'pot'); await __s.sleep(200); return [__cr.state().line, __cr.shell().side.line, __s.calls('SetPlaces').at(-1)[2].files.find((f) => f.path === 'src/pot.rs').line]", "tab")
+    # a file that only the side pane has keeps the place it had there; it does not come between two of the main pane
+    s.ev("another one aside", "await __cr.beside('src/lid.py', 121); await __s.sleep(1500); return __s.calls('SetPlaces').at(-1)[2].files.find((f) => f.path === 'src/lid.py').line", "aside")
+    for a, b in (("src/pot.rs", "src/cup.rs"), ("src/cup.rs", "src/pot.rs")):
+        s.key(f"⌘E ⏎ from {a}", "cmd+e", "__cr.shell().quick === 'recent'", 1)
+        s.key(f"to {b}", "Enter", f"__cr.state().path === '{b}'", 1)
+    # the conversation is about the file that was opened last
+    s.key("to the side", "alt+cmd+ArrowRight", "__s.focus() === 'side' && __cr.shell().chat.path === 'src/lid.py'", 1)
+    s.ev("a press in the tree", "if (!__s.row('src/cup.rs')) { __s.press(__s.row('src')); await __s.sleep(50); } __s.press(__s.row('src/cup.rs')); await __s.until(() => __cr.state().path === 'src/cup.rs', 'cup'); await __s.sleep(200); const c = __cr.shell().chat; __s.is([c.path, c.visible.from], ['src/cup.rs', __cr.state().line], 'chat'); return true")
+    s.key("control: to the side again", "alt+cmd+ArrowLeft", "__s.focus() === 'code'", 1)
+    s.key("to the side", "alt+cmd+ArrowRight", "__s.focus() === 'side' && __cr.shell().chat.path === 'src/lid.py'", 1)
+    # files that go and come back (another branch, and back)
+    s.ev("read on", "await __cr.open('src/pot.rs', 'name'); await __s.sleep(1300); __cr.scrollTo(401); __cr.side.scrollTo(201); await __s.sleep(100); return true")
+    both = lambda a, b: f"python3 -c \"import os; [os.rename('{repo}/src/'+n+{a!r}, '{repo}/src/'+n+{b!r}) for n in ('pot.rs', 'lid.py')]\""
+    s.append({"label": "both go", "sh": both("", ".off")})
+    s.wait("gone", "__cr.state().kind === 'missing' && __cr.shell().side.kind === 'missing'")
+    s.append({"sleep": 1500})
+    s.append({"label": "and come back", "sh": both(".off", "")})
+    s.wait("there again", "__cr.state().kind === 'text' && __cr.shell().side.kind === 'text'")
+    s.ev("where they were", "await __s.sleep(1500); return [__cr.state().line, __cr.shell().side.line, __cr.shell().recent.find((f) => f.startsWith('src/pot.rs'))]", "back")
+    # a tab closed while a change is read
+    s.ev("the side away, two tabs", "await __s.api('Menu', 'side'); await __s.until(() => !__cr.shell().side, 'away'); await __cr.open('src/cup.rs', 'name'); return __s.tabs()")
+    s.append({"label": "something changed", "sh": f"python3 -c \"p='{repo}/src/lid.py'; t=open(p).read(); open(p,'w').write(t.replace('size + 5', 'size - 5'))\""})
+    s.ev("trust", "await __s.api('SetTrust', true); return true")
+    s.key("the changes", "cmd+0", "__cr.changes().state === 'ok' && !__cr.changes().scanning && __cr.changes().items.length > 1 && !__cr.changes().counts.checking", 1)
+    s.key("the file", "ArrowDown")
+    s.key("its change", "ArrowDown", "__cr.shell().pane && __s.focus() === 'inbox'", 1)
+    CLOSE = "__s.press(document.querySelector('[data-testid=tabs] [data-path=\"src/cup.rs\"] .close'))"
+    s.ev("the tab under it is closed", f"{CLOSE}; await __s.until(() => __s.tabs() === 'src/pot.rs' && __cr.state().path === 'src/pot.rs', 'the next one under it'); await __s.sleep(300); return [__cr.shell().pane, __s.focus()]", "under")
+    s.snap("95-under.png")
+    s.key("away with the change", "Escape", "!__cr.shell().pane && __cr.state().path === 'src/pot.rs' && __cr.state().line === 401", 1)
+    got = run("together", s, repo, "data-together")
+    check(got.get("tab") == [61, 301, 61], f"the tab, the side, what is kept: {got.get('tab')}")
+    check(got.get("aside") == 121, f"the place of a file at the side: {got.get('aside')}")
+    check(got.get("back") == [401, 201, "src/pot.rs:401"], f"after they came back: {got.get('back')}")
+    check(got.get("under") == [True, "inbox"], f"a tab closed under the change: {got.get('under')}")
+    return got
+
+
+BAR = "Object.fromEntries([['path', '.path'], ['names', '.names'], ['verdict', '.problems'], ['lang', '.lang'], ['font', '.font']].map(([k, c]) => { const e = document.querySelector('.status ' + c), r = e?.getBoundingClientRect(); return [k, r && r.width ? { text: e.textContent.trim(), width: Math.round(r.width), whole: e.scrollWidth <= Math.ceil(r.width) + 1 && r.right <= innerWidth, warn: e.classList.contains('warn') } : null]; }))"
+
+
+def narrow():
+    """The side pane where there is no room for it, and the status bar in windows of every width."""
+    folder("narrow")
+
+    def small(size: str, tree: bool):
+        s = begin()
+        s.ev("a file", f"__cr.setSidebar({json.dumps(tree)}); await __cr.open('src/pot.rs', 'name'); document.querySelector('.code .cm-content').focus(); return true")
+        s.key("aside", "cmd+\\", "__cr.shell().side && !__cr.shell().side.shown && __s.notice()", 1)
+        s.ev("what can be done", "return __s.notice()", "said")
+        s.snap(f"96-{size}.png")
+        if tree:
+            s.ev("doing it", "__cr.setSidebar(false); await __s.until(() => __cr.shell().side.shown, 'side'); return true")
+        else:
+            s.key("again: away with it", "cmd+\\", "!__cr.shell().side && __s.notice() === '감춰 둔 옆 면을 닫았습니다.'", 1)
+            s.wait("not kept", "__s.calls('SetPlaces').at(-1)?.[2].side === ''")
+        return run(f"narrow-{size}", s, out / "narrow", f"data-narrow-{size}", size=size).get("said") or ""
+    wide, tight = small("900x700", True), small("700x600", False)
+    check("트리(⌘1)" in wide and "대화" not in wide, f"with the tree open: {wide}")
+    check("창을 넓히" in tight and "트리" not in tight and "대화" not in tight, f"with nothing to fold: {tight}")
+
+    def bar(size: str):
+        s = begin()
+        s.ev("a server that does not know the name", """
+          const rust = { lang: 'rust', server: 'rust-analyzer', state: 'ready', restarts: 0, gen: 0 }, hash = (await __s.api('ReadFile', 'src/pot.rs')).hash;
+          const p = (line, severity) => ({ path: 'src/pot.rs', start: { line, col: 8 }, end: { line, col: 11 }, severity, message: 'made up' });
+          __s.fake.Problems = (path) => path === 'src/cup.rs' ? { value: { state: 'missing', reason: '이 폴더와 바로 아래 폴더에 Cargo.toml이 없어 cargo check를 돌릴 수 없습니다.', whole: false, checkedAt: 0, tookMs: 0, stale: false, manual: false, file: 'none', hash: '', errors: 0, warnings: 0, items: [], truncated: false } } : ({ value: { state: 'done', tool: 'cargo check', whole: false, checkedAt: Date.now(), tookMs: 1200, stale: false, manual: false, file: 'checked', hash, errors: 1, warnings: 1, items: [p(63, 'error'), p(201, 'warning')], truncated: false } });
+          __s.fake.Languages = () => ({ value: [rust] }); for (const m of ['WatchFile', 'UseCounts', 'InlayTypes', 'Semantic']) __s.fake[m] = () => ({ value: { state: 'final', server: rust } });
+          __s.fake.Highlights = () => ({ value: { state: 'unavailable', server: rust, hash: '', truncated: false, items: [] } });
+          const sym = (name, kind, to, children = []) => ({ name, kind, location: { path: 'src/pot.rs', start: { line: 1, col: 0 }, end: { line: to, col: 0 } }, range: { start: { line: 1, col: 0 }, end: { line: to, col: 0 } }, children });
+          __s.fake.Outline = () => ({ value: { state: 'final', server: rust, symbols: [sym('KettleController', 'struct', 400, [sym('pour_into_cup', 'function', 300)])] } });
+          await __s.api('SetTrust', true); await __s.until(() => __cr.lsp().trusted, 'trust'); await __cr.open('src/pot.rs', 'name'); await __s.until(() => __cr.overlays().crumbs.length === 2, 'the symbols'); document.querySelector('.code .cm-content').focus(); __cr.place('hot'); return true""")
+        s.wait("the same letters", "__cr.shell().names === '같은 글자 160곳 (이름만 같을 수 있음)'")
+        s.ev("the bar", f"await __s.sleep(200); return {BAR}", "one")
+        s.snap(f"97-bar-{size}.png")
+        s.ev("beside the side pane", f"await __cr.beside('src/lid.py', 81); await __s.sleep(300); return {BAR}", "two")
+        s.snap(f"98-bar-side-{size}.png")
+        s.ev("a long word on the errors", f"await __cr.open('src/cup.rs', 'name'); __cr.place('hot'); await __s.until(() => __cr.shell().verdict.includes('Cargo.toml'), 'missing'); await __s.sleep(300); return {BAR}", "long")
+        s.snap(f"99-bar-long-{size}.png")
+        return run(f"bar-{size}", s, out / "narrow", f"data-bar-{size}", size=size)
+    with ThreadPoolExecutor(3) as pool:
+        bars = dict(zip(SIZES, pool.map(bar, SIZES)))
+    for size, got in bars.items():
+        for k, b in got.items():
+            w = int(size.split("x")[0])
+            check(b["path"] and b["path"]["width"] >= (100 if w >= 600 else 48), f"{size} {k}: the path has {b['path']}")
+            check(b["verdict"] and (b["verdict"]["whole"] or k == "long" and w < 1400), f"{size} {k}: the errors: {b['verdict']}")
+            check(b["lang"] and b["lang"]["whole"], f"{size} {k}: past the edge: {b['lang']}")
+            if w >= 1280 and k != "long":
+                check(b["path"]["whole"] and b["names"]["whole"], f"{size} {k}: cut: {b['path']} {b['names']}")
+            if b["font"]:
+                check(b["font"]["warn"] or w >= 1600, f"{size} {k}: the font takes the room: {b['font']}")
+            elif w >= 1920:
+                check(False, f"{size} {k}: there is room for the font")
+    return {"said": [wide, tight], "bars": bars}
+
+
+SIZES = ["1920x1080", "1280x860", "800x600", "480x600"]
+
+
 def folder(name: str) -> Path:
     repo = out / name
     fixture.make(repo)
     return repo
 
 
-RUNS = [keys, tabs, side, lines, places, sizes, pictures, outside, server, menu]
+RUNS = [keys, tabs, side, lines, places, sizes, pictures, outside, server, menu, late, together, narrow]
 with ThreadPoolExecutor(3) as pool:
     jobs = {f.__name__: pool.submit(f) for f in RUNS if not only or f.__name__ in only}
     saved = {}

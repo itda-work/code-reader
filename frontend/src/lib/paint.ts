@@ -24,8 +24,10 @@ export interface Piece {
 // Characters that cannot be seen, or that turn the text around them: shown as
 // a dot with its number, as the editor does.
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffc]/;
-const HIDDEN_ALL = new RegExp(HIDDEN.source, "g");
-const dot = (c: string) => `•${c.charCodeAt(0).toString(16)}`;
+export const HIDDEN_ALL = new RegExp(HIDDEN.source, "g");
+export const dot = (c: string) => `•${c.charCodeAt(0).toString(16)}`;
+/** The same as one string, for a title. */
+export const dotted = (s: string) => s.replace(HIDDEN_ALL, dot);
 
 export class Painted {
   private readonly starts: number[] = [0];

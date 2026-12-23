@@ -3,7 +3,7 @@
 // never saw the file and one that ran to its end all give one. So the words
 // come from one place, verdict(), and it never says that there are no errors.
 import type { Backend, Position, Problem, ProblemAnswer } from "./bridge/types";
-import { isOutside, langOf } from "./nav";
+import { isOutside, langOf, type Lang } from "./nav";
 
 /** unknown: grey, plain: the usual letters. There is no tone for good news. */
 export type Tone = "unknown" | "warn" | "bad" | "plain";
@@ -17,6 +17,9 @@ export interface Verdict {
   title: string;
 }
 
+/** What to do about a module that was not found: that it is not installed is only one way. */
+export const MODULE_HINT = "설치했는지, 이름이 맞는지 보세요.";
+
 const isCargo = (a: ProblemAnswer) => a.tool.startsWith("cargo");
 
 /** What each tool leaves out even when it ran to its end. */
@@ -25,7 +28,7 @@ function limits(a: ProblemAnswer): string {
   return a.tool ? `${a.tool}의 설정이 뺀 파일과 코드의 오류는 알 수 없습니다.` : "";
 }
 
-/** The numbers, "" when there are none. Modules that are not installed here are no faults of the code and are counted apart. */
+/** The numbers, "" when there are none. Modules that were not found may only be missing on this machine and are counted apart. */
 export function counts(a: ProblemAnswer): string {
   const missing = a.items.filter((p) => p.missingModule).length;
   // the core's numbers count also what a list that was cut leaves out
@@ -33,7 +36,7 @@ export function counts(a: ProblemAnswer): string {
   const errors = a.truncated ? Math.max(a.errors, of("error")) : of("error");
   const warnings = a.truncated ? Math.max(a.warnings, of("warning")) : of("warning");
   return [
-    errors ? `오류 ${errors}` : "", warnings ? `경고 ${warnings}` : "", missing ? `설치 안 된 모듈 ${missing}` : "",
+    errors ? `오류 ${errors}` : "", warnings ? `경고 ${warnings}` : "", missing ? `찾지 못한 모듈 ${missing}` : "",
   ].filter(Boolean).join(" · ");
 }
 
@@ -65,6 +68,7 @@ export function verdict(a: ProblemAnswer | null, scope: "file" | "folder" = "fil
   if (!a) return say("", "unknown");
   const byHand = a.manual ? "스스로 검사하지 않습니다. 오류 목록의 ‘지금 검사’로 돌립니다." : "";
   const before = a.checkedAt > 0;
+  const module = a.items.some((p) => p.missingModule) ? `찾지 못한 모듈은 ${MODULE_HINT}` : "";
   switch (a.state) {
     case "off":
       return say("오류 검사 끔", "unknown", "설정에서 켤 수 있습니다.");
@@ -78,15 +82,15 @@ export function verdict(a: ProblemAnswer | null, scope: "file" | "folder" = "fil
     case "running": {
       if (!before) return say("검사 중…", "unknown", a.reason);
       const r = result(a, scope);
-      return { ...say(`${r.text} · 다시 검사 중`, "unknown", "앞에 한 검사의 결과입니다.", a.reason, a.fileReason), dim: true };
+      return { ...say(`${r.text} · 다시 검사 중`, "unknown", "앞에 한 검사의 결과입니다.", module, a.reason, a.fileReason), dim: true };
     }
     case "failed": {
       const n = counts(a);
-      return say(n ? `⚠ 검사 실패 · 그때까지 ${n}` : "⚠ 검사 실패", "warn", a.reason || "까닭을 알 수 없습니다.", byHand);
+      return say(n ? `⚠ 검사 실패 · 그때까지 ${n}` : "⚠ 검사 실패", "warn", a.reason || "까닭을 알 수 없습니다.", module, byHand);
     }
     case "done": {
       const r = result(a, scope);
-      const more = [a.reason, a.fileReason, limits(a), byHand];
+      const more = [module, a.reason, a.fileReason, limits(a), byHand];
       if (a.stale) return { ...say(`${r.text} (바뀌기 전 결과)`, r.tone === "bad" ? "bad" : "unknown", "검사를 시작한 뒤에 파일이 바뀌었습니다.", ...more), dim: true };
       return say(r.text, r.tone, ...more);
     }
@@ -176,5 +180,50 @@ export class ProblemController {
     if (!a && !this.answer) return;
     this.answer = a;
     this.onchange(a);
+  }
+}
+
+/**
+ * Asks for the problems of a whole folder, one question of a language at a
+ * time: files change faster than a large folder is looked through. What is
+ * asked for meanwhile is asked once more after the answer.
+ */
+export class FolderProblems {
+  private lang: Lang = "";
+  private gen = 0;
+  private busy = false;
+  private again = false;
+
+  constructor(
+    private asker: (lang: Lang) => Promise<ProblemAnswer>,
+    private got: (a: ProblemAnswer) => void,
+    private failed: (why: string) => void,
+  ) {}
+
+  async ask(lang: Lang): Promise<void> {
+    if (lang !== this.lang) {
+      this.lang = lang;
+      this.gen++;
+      this.busy = this.again = false;
+    }
+    if (!lang) return;
+    if (this.busy) {
+      this.again = true;
+      return;
+    }
+    this.busy = true;
+    const my = this.gen;
+    try {
+      const a = await this.asker(lang);
+      if (my === this.gen) this.got(a);
+    } catch (e) {
+      if (my === this.gen) this.failed(`폴더 전체의 오류를 묻지 못했습니다: ${(e as Error)?.message ?? e}`);
+    }
+    if (my !== this.gen) return;
+    this.busy = false;
+    if (this.again) {
+      this.again = false;
+      return this.ask(lang);
+    }
   }
 }

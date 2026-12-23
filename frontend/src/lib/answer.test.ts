@@ -97,6 +97,17 @@ describe("what an answer can put on the screen", () => {
   });
 });
 
+describe("letters of an answer that cannot be seen", () => {
+  const dots = (s: string) => dom(atOnce(s)).all().filter((x) => x.className === "cm-doc-unseen").map((x) => x.dataset.dot);
+  it("are shown in the text, in code, in a fence and beside a place", () => {
+    for (const s of ["a\u202eb src/a.rs:12", "src/a.rs:12 \u202e", "`a\u202eb`", "```rust\na\u202eb\n```", "**\u202e**"]) {
+      expect(dots(s), s).toEqual(["•202e"]);
+      expect(dom(atOnce(s)).textContent, s).toContain("\u202e");
+    }
+    expect([dots("👩\u200d💻"), dots("`a\u200db`")]).toEqual([[], ["•200d"]]);
+  });
+});
+
 describe("places in an answer", () => {
   const found = (s: string, whole = false) => findCites(s, whole).map((c) => [s.slice(c.from, c.to), c.path, c.first, c.last]);
   it("are found in running text", () => {

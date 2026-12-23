@@ -4,9 +4,11 @@
   // here never says that the code is right.
   import { onMount, tick, untrack } from "svelte";
   import type { Location, Problem, ProblemAnswer } from "../lib/bridge/types";
+  import { write } from "../lib/cm/docRender";
   import { lookOf, lookWord } from "../lib/cm/hoverRender";
   import { LANGS, type Lang } from "../lib/nav";
-  import { sortProblems, verdict } from "../lib/problems";
+  import { dotted } from "../lib/paint";
+  import { FolderProblems, sortProblems, verdict } from "../lib/problems";
 
   interface Props {
     /** the file on screen, "" for none */
@@ -25,18 +27,18 @@
 
   let scope = $state<"file" | "folder">("file");
   let all = $state.raw<ProblemAnswer | null>(null);
-  /** why the last "check now" did not begin */
+  /** why the last "check now" did not begin, or the folder could not be asked */
   let refused = $state("");
   let sel = $state(0);
   let box: HTMLDivElement;
 
-  let seq = 0;
+  const asker = new FolderProblems((l) => folder(l), (a) => {
+    all = a;
+    refused = "";
+  }, (why) => (refused = why));
   $effect(() => {
     void version;
-    const l = lang;
-    if (scope !== "folder" || !l) return;
-    const my = ++seq;
-    folder(l).then((a) => my === seq && (all = a), () => {});
+    if (scope === "folder") asker.ask(lang);
   });
   let of: Lang | null = null;
   $effect.pre(() => {
@@ -74,7 +76,9 @@
     sel = 0;
   }
 
+  const running = $derived(shown?.state === "running");
   async function now() {
+    if (running) return; // the button stays on, or the keys would go nowhere
     refused = "";
     try {
       await check(lang);
@@ -82,6 +86,12 @@
       refused = `검사를 시작하지 못했습니다: ${(e as Error)?.message ?? e}`;
     }
   }
+
+  /** Text of the tool as the hover box draws it. */
+  const text = (s: string) => (e: HTMLElement) => {
+    e.replaceChildren();
+    write(e, s);
+  };
 
   function open(p: Problem | undefined) {
     if (p) onopen({ path: p.path || path, start: p.start, end: p.end });
@@ -126,7 +136,7 @@
     <span class="when">{when}</span>
     <span class="grow"></span>
     {#if canCheck}
-      <button disabled={shown?.state === "running"} onclick={now} data-testid="check-now">지금 검사</button>
+      <button aria-disabled={running} onclick={now} data-testid="check-now">지금 검사</button>
     {/if}
     <button class="icon" title="닫기 (esc)" onclick={onclose}>닫기</button>
   </header>
@@ -143,8 +153,8 @@
           data-look={lookOf(p)} data-line={p.start.line} onmousedown={() => (sel = order.indexOf(p))} onclick={() => open(p)}>
           <span class="ln">{p.start.line}</span>
           <span class={["look", lookOf(p)]}>{lookWord[lookOf(p)]}</span>
-          <span class="msg" title={p.message}>{p.message.split("\n")[0]}</span>
-          {#if p.code}<span class="code">{p.code}</span>{/if}
+          <span class="msg" title={dotted(p.message)} {@attach text(p.message.split("\n")[0])}></span>
+          {#if p.code}<span class="code" {@attach text(p.code)}></span>{/if}
         </div>
       {/each}
     {/each}
@@ -193,6 +203,9 @@
     padding: 0 8px;
     font-size: 12px;
     line-height: 18px;
+  }
+  header button[aria-disabled="true"] {
+    color: var(--dim);
   }
   .says {
     overflow: hidden;

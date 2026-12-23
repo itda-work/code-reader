@@ -78,10 +78,10 @@ export class Tabs {
     return this.active;
   }
 
-  /** The tab beside the one in front, around the ends; "" when there is no other. */
-  beside(by: 1 | -1): string {
+  /** The tab beside `from`, around the ends; "" when there is no other. */
+  beside(by: 1 | -1, from = this.active): string {
     const n = this.list.length;
-    const i = this.list.findIndex((t) => t.path === this.active);
+    const i = this.list.findIndex((t) => t.path === from);
     if (n < 2) return i < 0 ? this.list[0]?.path ?? "" : "";
     return this.list[i < 0 ? 0 : (i + by + n) % n].path;
   }

@@ -88,12 +88,14 @@
   }
 
   function onkey(e: KeyboardEvent) {
+    if (e.defaultPrevented) return; // a key of the app's own
     if (e.key === "Escape") onclose();
     else if (e.key === "Tab") {
       // the keyboard stays in the sheet while it is open
       const all = [...box.querySelectorAll<HTMLElement>("button:not(:disabled), input")];
       const at = all.indexOf(document.activeElement as HTMLElement);
-      all[(at + (e.shiftKey ? -1 : 1) + all.length) % all.length]?.focus();
+      // from no button (the sheet itself, or one that went off as it was pressed): the first or the last
+      all[at < 0 ? (e.shiftKey ? all.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + all.length) % all.length]?.focus();
     } else return;
     e.preventDefault();
     e.stopPropagation();
@@ -107,9 +109,12 @@
   </label>
 {/snippet}
 
+<!-- of the window, not of the sheet: a button that goes off as it is pressed leaves the keyboard nowhere -->
+<svelte:window onkeydowncapture={onkey} />
+
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="box" bind:this={box} tabindex="-1" role="dialog" aria-modal="true" aria-label="설정" onkeydown={onkey} data-testid="settings">
+  <div class="box" bind:this={box} tabindex="-1" role="dialog" aria-modal="true" aria-label="설정" data-testid="settings">
     <header><b>설정</b><span class="grow"></span><button class="icon" title="닫기 (esc)" onclick={onclose}>닫기</button></header>
     <div class="body">
       <section>

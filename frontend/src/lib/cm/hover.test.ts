@@ -68,6 +68,41 @@ describe("what the server says, as nodes", () => {
   });
 });
 
+describe("letters that cannot be seen, or that turn the text around them", () => {
+  const RLO = "\u202e", PDF = "\u202c", ZW = "\u200b", ZWJ = "\u200d", ZWNJ = "\u200c";
+  const dots = (e: El) => e.all().filter((x) => x.className === "cm-doc-unseen").map((x) => x.dataset.dot);
+  const all = [..."\u0000\u0007\u001f\u007f\u0085\u00ad\u061c\u200b\u200e\u200f\u2028\u2029\u202a\u202e\u2060\u2066\u2069\ufeff\ufffb"];
+  it("are shown wherever text is drawn, and stay under what shows them", () => {
+    for (const [name, text] of Object.entries({
+      prose: `Reads ${RLO}gpj.exe${PDF} x`, mark: `**a${RLO}b${PDF}**`, list: `- a\n- ${RLO}b${PDF}`, cell: `| a${RLO} |\n|---|\n| ${PDF}b |`,
+      "inline code": `\`a${RLO}b${PDF}\``, fence: "```rust\nconst A: &str = \"" + RLO + "x" + PDF + "\";\n```", "no language": "```\n" + RLO + "x" + PDF + "\n```",
+      link: `[a${RLO}b${PDF}](https://example.invalid/)`, address: `<https://example.invalid/a${RLO}b${PDF}>`, picture: `![a${RLO}b${PDF}](x.png)`, tag: `<b ${RLO}>a${PDF}</b>`,
+      escaped: `\\*${RLO}\\*${PDF}`, "too deep": ">".repeat(60) + ` ${RLO}x${PDF}`,
+    })) {
+      const e = box(text);
+      expect(dots(e), name).toEqual(["•202e", "•202c"]);
+      expect(e.textContent, name).toMatch(new RegExp(`${RLO}[^]*${PDF}`));
+    }
+    expect(dots(box(all.join("a")))).toEqual(all.map((c) => "•" + c.charCodeAt(0).toString(16)));
+    expect(dots(box(all.join("a"))).length).toBe(19);
+  });
+  it("in a title they are written out, since nothing can be laid under them", () => {
+    const [link] = box(`[a](https://example.invalid/${RLO}b)`).all().filter((x) => x.className.startsWith("cm-doc-other"));
+    expect(link.title).toBe("https://example.invalid/•202eb");
+  });
+  it("what holds an emoji or a word together stays whole in running text, and is shown in code", () => {
+    const words = `👨${ZWJ}👩${ZWJ}👧 می${ZWNJ}خواهم ♥\ufe0f`;
+    expect(show(box(words) as unknown as Node_)).toBe(`<div .cm-doc-prose>[<p>[${JSON.stringify(words)}]]`);
+    expect(dots(box("`a" + ZWJ + "b` " + "\n\n```rust\nlet a" + ZWNJ + "b = 1;\n```"))).toEqual(["•200d", "•200c"]);
+  });
+  it("control: text without them is one text node, as it was", () => {
+    const e = doc.el("p", "", "가 a\tb\nc\r");
+    expect(e.childNodes.length).toBe(1);
+    expect(e.textContent).toBe("가 a\tb\nc\r");
+    expect(dots(doc.el("p", "", `a${ZW}`) as unknown as El)).toEqual(["•200b"]);
+  });
+});
+
 describe("text made to break the drawing", () => {
   const deep = (e: El): number => 1 + Math.max(0, ...e.childNodes.map((c) => (c instanceof El ? deep(c) : 0)));
   it("quotes in quotes stop at DEPTH, and the letters stay", () => {
@@ -102,8 +137,15 @@ describe("errors at the place", () => {
   it("the worst first, each by its own word, the message as letters", () => {
     const e = draw.problemDom([p("없는 모듈", { missingModule: true }), p("w", { severity: "warning", code: "unused" }), p("<b>e</b>\n둘째 줄", { code: "E0308" })], "cargo check") as unknown as El;
     expect(e.childNodes.map((r) => (r as El).childNodes.map((c) => (c as El).textContent))).toEqual([
-      ["오류", "<b>e</b>\n둘째 줄", "cargo check · E0308"], ["경고", "w", "cargo check · unused"], ["설치 안 된 모듈", "없는 모듈", "cargo check"],
-    ]);
+      ["오류", "<b>e</b>\n둘째 줄", "cargo check · E0308"], ["경고", "w", "cargo check · unused"], ["찾지 못한 모듈", "없는 모듈", "cargo check"],
+    ].concat([["설치했는지, 이름이 맞는지 보세요."]]));
     expect([...tags(e)].sort()).toEqual(["b", "div", "span"]);
+  });
+  it("what a message or a code hides is shown", () => {
+    const e = draw.problemDom([p("a\u202eb", { code: "E\u200b1" })], "cargo check") as unknown as El;
+    expect(e.all().filter((x) => x.className === "cm-doc-unseen").map((x) => x.dataset.dot)).toEqual(["•202e", "•200b"]);
+    expect(e.textContent).toContain("a\u202eb");
+    // without a module that was not found nothing is said of one
+    expect(e.textContent).not.toContain("설치");
   });
 });

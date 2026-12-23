@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/itda-work/code-reader/internal/outside"
 	"github.com/itda-work/code-reader/internal/places"
 	"github.com/itda-work/code-reader/internal/repo"
+	"github.com/itda-work/code-reader/internal/trust"
 )
 
 // libraryCore has a trusted folder open where the definition of json.dumps can
@@ -66,6 +68,47 @@ func openLibrary(t *testing.T, c *Core, at lsp.Position) outside.Source {
 	}
 	t.Fatal("no answer")
 	return outside.Source{}
+}
+
+// Trust taken back while a library's file is read: what was read is not given.
+func TestReadOutsideWhileTrustGoes(t *testing.T) {
+	c, _, at := libraryCore(t)
+	src := openLibrary(t, c, at)
+	if _, err := c.ReadOutside(src.Path); err != nil {
+		t.Fatalf("control: %v", err)
+	}
+	// The trust file is a pipe for the first look at it, which finds trust. The
+	// file without it is in its place before that look has ended.
+	file := filepath.Join(c.dataDir, trust.FileName)
+	good, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file+".none", []byte(`{"version":1,"folders":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(file, file+".was"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	told := make(chan error, 1)
+	go func() {
+		w, err := os.OpenFile(file, os.O_WRONLY, 0) // waits for the look
+		if err == nil {
+			_, err = w.Write(good)
+			err = errors.Join(err, os.Rename(file+".none", file), w.Close())
+		}
+		told <- err
+	}()
+	f, err := c.ReadOutside(src.Path)
+	if e := <-told; e != nil {
+		t.Fatal(e)
+	}
+	if !errors.Is(err, lsp.ErrNotTrusted) || f.Content != "" {
+		t.Errorf("%v, %d bytes", err, len(f.Content))
+	}
 }
 
 // A library's file that is open: what a script in the web view can do with its

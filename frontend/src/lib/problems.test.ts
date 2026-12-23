@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Problem, ProblemAnswer } from "./bridge/types";
-import { counts, ProblemController, sortProblems, step, stepProblem, verdict } from "./problems";
+import { counts, FolderProblems, ProblemController, sortProblems, step, stepProblem, verdict } from "./problems";
 
 const at = (line: number, col = 0, more: Partial<Problem> = {}): Problem =>
   ({ path: "src/a.rs", start: { line, col }, end: { line, col: col + 1 }, severity: "error", message: `m${line}:${col}`, ...more });
@@ -37,8 +37,8 @@ describe("what may be said of the errors", () => {
     ["a file of no crate", of({ file: "none" }), "이 파일은 검사에 들지 않음", "unknown", false],
     ["changed during the run", of({ stale: true }), "cargo check 통과 (바뀌기 전 결과)", "unknown", true],
     ["errors of the text before", of({ stale: true, items: [at(1)] }), "오류 1 (바뀌기 전 결과)", "bad", true],
-    ["a module not installed here", of({ tool: "ty", file: "partial", items: [module] }), "설치 안 된 모듈 1 · 다 보지 못함", "unknown", false],
-    ["a module and an error", of({ tool: "ty", file: "partial", items: [module, at(4)] }), "오류 1 · 설치 안 된 모듈 1", "bad", false],
+    ["a module that was not found", of({ tool: "ty", file: "partial", items: [module] }), "찾지 못한 모듈 1 · 다 보지 못함", "unknown", false],
+    ["a module and an error", of({ tool: "ty", file: "partial", items: [module, at(4)] }), "오류 1 · 찾지 못한 모듈 1", "bad", false],
     ["a list that was cut", of({ items: [at(1)], errors: 900, warnings: 40, truncated: true }), "오류 900 · 경고 40", "bad", false],
     ["done, by nobody", of({ tool: "" }), "찾은 오류 0 · 다 보지 못함", "unknown", false],
     ["a state of a later core", of({ state: "resting" as never }), "아직 모름", "unknown", false],
@@ -71,6 +71,13 @@ describe("what may be said of the errors", () => {
     expect(verdict(of({ state: "failed", reason: "잠금 파일이 없습니다." })).title).toBe("잠금 파일이 없습니다.");
     expect(verdict(of({ state: "failed" })).title).toBe("까닭을 알 수 없습니다.");
     expect(verdict(of({ state: "waiting", manual: true })).title).toContain("지금 검사");
+  });
+
+  it("a module that was not found: what to look at, in every state that names one", () => {
+    for (const more of [{}, { stale: true }, { state: "running" }, { state: "failed", reason: "까닭" }] as Partial<ProblemAnswer>[]) {
+      expect(verdict(of({ tool: "ty", items: [module], ...more })).title, JSON.stringify(more)).toContain("찾지 못한 모듈은 설치했는지, 이름이 맞는지 보세요.");
+    }
+    expect(verdict(of({ items: [at(1)] })).title).not.toContain("모듈");
   });
 
   it("says nothing where nothing is looked for", () => {
@@ -174,5 +181,53 @@ describe("asking for the errors", () => {
     await new Promise((r) => setTimeout(r));
     await c.ask();
     expect(c.answer).toBe(passed);
+  });
+});
+
+describe("asking for the errors of a folder", () => {
+  /** Answers are given by hand, in any order. */
+  function setup() {
+    const asked: string[] = [], said: string[] = [], shown: ProblemAnswer[] = [], waiting: { yes: (a: ProblemAnswer) => void; no: (e: unknown) => void }[] = [];
+    const f = new FolderProblems((l) => (asked.push(l), new Promise((yes, no) => waiting.push({ yes, no }))), (a) => shown.push(a), (why) => said.push(why));
+    const then = () => new Promise((r) => setTimeout(r));
+    return { f, asked, said, shown, give: (i: number, a: ProblemAnswer) => (waiting[i].yes(a), then()), fail: (i: number, e: unknown) => (waiting[i].no(e), then()) };
+  }
+
+  it("files that change while it is asked: one question at a time, and one more after the answer", async () => {
+    const { f, asked, shown, give } = setup();
+    for (let i = 0; i < 9; i++) f.ask("rust");
+    expect(asked).toEqual(["rust"]);
+    const second = of({ items: [at(1)] });
+    await give(0, passed);
+    expect([asked.length, shown]).toEqual([2, [passed]]); // what came is shown meanwhile
+    await give(1, second);
+    expect([asked.length, shown]).toEqual([2, [passed, second]]);
+  });
+
+  it("a language after another does not wait, and gets no answer of the one before", async () => {
+    const { f, asked, shown, give } = setup();
+    f.ask("rust");
+    f.ask("rust");
+    f.ask("python");
+    expect(asked).toEqual(["rust", "python"]);
+    await give(0, passed);
+    expect([asked.length, shown]).toEqual([2, []]);
+    const ty = of({ tool: "ty" });
+    await give(1, ty);
+    expect(shown).toEqual([ty]);
+    f.ask("");
+    expect(asked.length).toBe(2);
+  });
+
+  it("a question that failed is said, and does not stop the next", async () => {
+    const { f, asked, said, shown, give, fail } = setup();
+    f.ask("rust");
+    f.ask("rust");
+    await fail(0, new Error("닫혔습니다"));
+    expect([said, asked.length]).toEqual([["폴더 전체의 오류를 묻지 못했습니다: 닫혔습니다"], 2]);
+    await give(1, passed);
+    expect(shown).toEqual([passed]);
+    f.ask("rust");
+    expect(asked.length).toBe(3);
   });
 });

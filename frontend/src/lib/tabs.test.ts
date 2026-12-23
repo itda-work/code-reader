@@ -70,6 +70,7 @@ test("the neighbours go around the ends", () => {
   t.open("b", "name");
   t.open("c", "name");
   expect([t.beside(1), t.beside(-1)]).toEqual(["a", "b"]);
+  expect([t.beside(1, "a"), t.beside(-1, "a")]).toEqual(["b", "c"]); // from the one that is being read, not in front yet
 });
 
 test("over the limit the one not seen for longest is closed", () => {

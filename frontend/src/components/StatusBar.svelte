@@ -25,6 +25,8 @@
     names: string;
     /** what may be said of the errors of the file; text "" for a file whose errors nothing looks for */
     problems: Verdict;
+    /** the side pane is in sight: whose errors these are is said, for it shows none */
+    beside: boolean;
     onproblems: () => void;
 
     view: ViewSettings;
@@ -48,7 +50,7 @@
     fontFile: string;
   }
   let {
-    canBack, canForward, onback, onforward, file, crumbs, onjump, langName, names, problems, onproblems, view, onview, inlays, oninlay, authorNote,
+    canBack, canForward, onback, onforward, file, crumbs, onjump, langName, names, problems, beside, onproblems, view, onview, inlays, oninlay, authorNote,
     repo, lang, server, trust, onlang, listing, listingLoading, font, fontFile,
   }: Props = $props();
 </script>
@@ -62,16 +64,16 @@
     <span class="path" data-testid="status-path">{file.outside ? `저장소 밖 · ${file.outside.label} · ${file.outside.rel}` : file.path}{#each crumbs as c}<span class="sep">{" › "}</span><button class="crumb" title="{c.name}의 선언으로"
           onclick={() => onjump({ ...c.location, end: c.location.start })}>{c.name}</button>{/each}</span>
     {#if file.kind === "text"}
-      <span>{langName || "일반 글"}</span>
-      {#if file.lineEnding === "crlf" || file.lineEnding === "mixed"}<span>{file.lineEnding.toUpperCase()}</span>{/if}
-      <span class={{ warn: file.invalidUtf8 }}>{file.invalidUtf8 ? "UTF-8 아님" : "UTF-8"}</span>
+      <span class="written">{langName || "일반 글"}</span>
+      {#if file.lineEnding === "crlf" || file.lineEnding === "mixed"}<span class="written">{file.lineEnding.toUpperCase()}</span>{/if}
+      <span class={["written", { warn: file.invalidUtf8 }]}>{file.invalidUtf8 ? "UTF-8 아님" : "UTF-8"}</span>
     {/if}
   {/if}
-  {#if names}<span class="names" data-testid="same-names">{names}</span>{/if}
+  {#if names}<span class="names" title={names} data-testid="same-names">{names}</span>{/if}
   <span class="grow"></span>
   {#if problems.text}
     <!-- no word of good news here: lib/problems.ts says what may be said -->
-    <button class={["icon", "problems", problems.tone, { faint: problems.dim }]} data-testid="verdict" title={[problems.title, "오류 목록 (⌘6)"].filter(Boolean).join("\n")} onclick={onproblems}>{problems.text}</button>
+    <button class={["icon", "problems", problems.tone, { faint: problems.dim }]} data-testid="verdict" title={[problems.title || problems.text, beside && "옆 면의 파일에는 오류를 표시하지 않습니다. 본문에서 열면 표시합니다.", "오류 목록 (⌘6)"].filter(Boolean).join("\n")} onclick={onproblems}>{beside ? "본문: " : ""}{problems.text}</button>
   {/if}
   {#if file?.kind === "text"}
     <span class="switches">
@@ -100,8 +102,8 @@
         title="타입을 적지 않은 변수의 추론된 타입 보이기/감추기" onclick={() => oninlay("inferredTypes")}>추론 타입</button>
       <button class={["icon", "switch", { off: !inlays.lastAuthor }]} aria-pressed={inlays.lastAuthor} data-testid="toggle-author"
         title="선언 줄 끝의 마지막 작성자 보이기/감추기 (신뢰한 폴더의 git 이력)" onclick={() => oninlay("lastAuthor")}>마지막 작성자</button>
-      {#if authorNote}<span class="warn author-note" data-testid="author-note" title={authorNote}>⚠ {authorNote}</span>{/if}
     </span>
+    {#if authorNote}<span class="warn author-note" data-testid="author-note" title={authorNote}>⚠ {authorNote}</span>{/if}
   {/if}
   {#if repo && (lang || trust?.trusted)}
     <button class={["icon", "lang", server?.state, { warn: !!server?.message }]} data-testid="lang-status"
@@ -110,7 +112,7 @@
       {#if server?.state === "indexing" || server?.state === "starting"}<span class="spin"></span>{/if}
     </button>
   {/if}
-  {#if listing}<span class="dim">{listing.files.length.toLocaleString()} 파일 · {listing.source === "git" ? "git" : "폴더"}{listing.truncated ? " (잘림)" : ""}</span>{/if}
+  {#if listing}<span class={["dim", "count", { cut: listing.truncated }]}>{listing.files.length.toLocaleString()} 파일 · {listing.source === "git" ? "git" : "폴더"}{listing.truncated ? " (잘림)" : ""}</span>{/if}
   {#if listingLoading && listing}<span class="spin"></span>{/if}
   {#if font}
     <span class={["font", { warn: font.fallback }]} data-testid="font-name" title={fontFile}>
@@ -168,6 +170,10 @@
     text-decoration: underline;
   }
   .names {
+    flex-shrink: 1000; /* before the path */
+    min-width: 92px; /* 같은 글자 160곳 */
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--dim);
   }
   .problems {
@@ -217,6 +223,44 @@
   }
   .font.warn {
     font-weight: 600;
+  }
+  /* In a narrow window the file and what is said of it stay. What goes, in this
+     order, is what the settings show, too, or what seldom matters; never a warning. */
+  @media (max-width: 1559px) {
+    .font:not(.warn) {
+      display: none;
+    }
+  }
+  @media (max-width: 1399px) {
+    .count:not(.cut) {
+      display: none;
+    }
+    .problems {
+      flex: none;
+      max-width: 280px; /* for a whole sentence why nothing was looked for */
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+  @media (max-width: 1099px) {
+    .switches,
+    .written:not(.warn) {
+      display: none;
+    }
+    .status .path {
+      min-width: 100px;
+    }
+  }
+  @media (max-width: 599px) {
+    .names {
+      display: none;
+    }
+    .status .path {
+      min-width: 48px;
+    }
+    .problems {
+      max-width: 180px; /* 찾은 오류 0 · 다 보지 못함 */
+    }
   }
   .spin {
     display: inline-block;

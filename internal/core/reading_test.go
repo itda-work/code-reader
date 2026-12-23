@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -281,15 +282,164 @@ func TestReopen(t *testing.T) {
 	want(start(), at("last"))
 	c.Close()
 
-	// gone, or a link to elsewhere now: nothing is opened in its place
+	// gone, or a link to elsewhere now: that is seen when it is opened, for the
+	// disk is not asked before; nothing is opened in its place, also when the
+	// link leads to a folder that was chosen, too
+	refuse := func(why error) {
+		t.Helper()
+		c := start()
+		want(c, at("last"))
+		if _, err := c.OpenRepo(at("last")); !errors.Is(err, why) || c.CurrentRepo() != nil {
+			t.Errorf("%v, open %v, want %v", err, c.CurrentRepo(), why)
+		}
+		want(start(), at("last")) // it is not an opening that did not end
+	}
 	if err := os.Rename(at("last"), at("away")); err != nil {
 		t.Fatal(err)
 	}
-	want(start(), "")
+	refuse(fs.ErrNotExist)
 	if err := os.Symlink(at("first"), at("last")); err != nil {
 		t.Fatal(err)
 	}
-	want(start(), "")
+	refuse(ErrNotChosen)
+	c = start(at("last")) // control: named by the user now, the link is followed
+	t.Cleanup(c.Close)
+	if info, err := c.OpenRepo(at("last")); err != nil || info.Path != at("first") {
+		t.Errorf("%+v %v", info, err)
+	}
+}
+
+// Folders asked for one over the other, on disks of different speed: what the
+// user picked last stays, with everything that belongs to it.
+func TestOvertaken(t *testing.T) {
+	base := realTemp(t)
+	at := func(n string) string { return filepath.Join(base, n) }
+	for _, n := range []string{"slow", "quick", "last"} {
+		write(t, at(n), map[string]string{"main.rs": "1\n"}, 0o644)
+	}
+	store := settings.NewStore(at("data"))
+	for _, n := range []string{"last", "quick", "slow"} {
+		if _, err := store.AddRecent(at(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := New(Options{DataDir: at("data"), FontCandidates: []fonts.Candidate{}, WatchInterval: 10 * time.Millisecond})
+	t.Cleanup(c.Close)
+	ev := &pathLog{}
+	c.SetEmitter(ev)
+	asked, answer := make(chan bool), make(chan bool)
+	c.open = func(dir string) (*repo.Repo, error) {
+		if dir == at("slow") {
+			asked <- true
+			<-answer
+		}
+		return repo.Open(dir)
+	}
+	begin := func() chan error { // the slow one, up to where its disk is asked
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.OpenRepo(at("slow"))
+			done <- err
+		}()
+		<-asked
+		return done
+	}
+	open := func(name string, want error) {
+		t.Helper()
+		if _, err := c.OpenRepo(at(name)); !errors.Is(err, want) {
+			t.Fatalf("%s: %v, want %v", name, err, want)
+		}
+	}
+	is := func(name string, first ...string) {
+		t.Helper()
+		if now := c.CurrentRepo(); now == nil || now.Path != at(name) {
+			t.Errorf("open: %v, want %s", now, name)
+		}
+		if got := c.RecentRepos(); filepath.Base(got[0]) != name {
+			t.Errorf("recent: %v, want %s first", got, name)
+		}
+	}
+
+	done := begin()
+	if got := places.LeftOpening(at("data")); got != at("slow") {
+		t.Errorf("marked %q while its disk is asked", got)
+	}
+	open("quick", nil)
+	f, _ := c.ReadFile("main.rs")
+	c.WatchFile("main.rs", f.Hash)
+	answer <- true
+	if err := <-done; !errors.Is(err, ErrOvertaken) {
+		t.Errorf("the slow one: %v", err)
+	}
+	is("quick")
+	if err := c.SetPlaces(at("quick"), places.Places{}); err != nil {
+		t.Error(err)
+	}
+	if got := places.LeftOpening(at("data")); got != "" {
+		t.Errorf("still marked: %q", got)
+	}
+	write(t, at("quick"), map[string]string{"main.rs": "two\n"}, 0o644)
+	for t0 := time.Now(); ev.main.Load() == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Since(t0) > 2*time.Second {
+			t.Fatal("the file on screen is not watched any more")
+		}
+	}
+
+	// one asked for later that cannot be opened takes nothing from the slow one
+	done = begin()
+	open("nowhere", ErrNotChosen)
+	answer <- true
+	if err := <-done; err != nil {
+		t.Errorf("control: the slow one alone: %v", err)
+	}
+	is("slow")
+
+	// it is not over when the later one is: a third one counts as well
+	done = begin()
+	open("quick", nil)
+	open("last", nil)
+	answer <- true
+	if err := <-done; !errors.Is(err, ErrOvertaken) {
+		t.Errorf("the slow one: %v", err)
+	}
+	is("last")
+}
+
+// Switched while the settings cannot be saved: it holds until the app ends, in
+// the next folder too.
+func TestViewNotSaved(t *testing.T) {
+	base := realTemp(t)
+	for _, n := range []string{"one", "two"} {
+		write(t, filepath.Join(base, n), map[string]string{"a.rs": "fn a() {}\n"}, 0o644)
+	}
+	data := filepath.Join(base, "data")
+	c := New(Options{DataDir: data, FontCandidates: []fonts.Candidate{}, Finder: &lsp.Finder{Only: true}})
+	t.Cleanup(c.Close)
+	is := func(off bool) {
+		t.Helper()
+		if e, err := c.Problems("a.rs"); err != nil || (e.State == lsp.CheckOff) != off {
+			t.Errorf("off %v: %+v %v", off, e, err)
+		}
+	}
+	pickAndOpen(t, c, filepath.Join(base, "one"))
+	is(false)
+	file := filepath.Join(data, settings.FileName)
+	good, _ := os.ReadFile(file)
+	os.WriteFile(file, []byte("{"), 0o600) // one that does not parse is not written over
+	v := c.View()
+	v.Problems = settings.ProblemsOff
+	if _, err := c.SetView(v); err == nil {
+		t.Fatal("control: it was saved")
+	}
+	is(true)
+	os.WriteFile(file, good, 0o600)
+	pickAndOpen(t, c, filepath.Join(base, "two"))
+	is(true)
+	v.Problems = settings.ProblemsAuto
+	if _, err := c.SetView(v); err != nil {
+		t.Fatal(err)
+	}
+	is(false)
 }
 
 func TestScreenSettings(t *testing.T) {

@@ -49,10 +49,14 @@ func (c *Core) PickRepo() (string, error) {
 		return "", err
 	}
 	real := realPath(dir)
-	c.mu.Lock()
-	c.chosen = append(c.chosen, real)
-	c.mu.Unlock()
+	c.choose(real)
 	return real, nil
+}
+
+func (c *Core) choose(real string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.chosen = append(c.chosen, real)
 }
 
 // mayOpen reports whether the user chose the folder at real, a real path: on
@@ -66,6 +70,11 @@ func (c *Core) mayOpen(real string) bool {
 	if ok || real == "" {
 		return ok
 	}
+	return c.openedBefore(real)
+}
+
+// openedBefore reports whether dir is in the recent list, letter for letter.
+func (c *Core) openedBefore(dir string) bool {
 	st, _ := c.store.Load()
-	return slices.Contains(st.RecentRepos, real)
+	return slices.Contains(st.RecentRepos, dir)
 }
