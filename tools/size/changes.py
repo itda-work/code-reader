@@ -60,12 +60,12 @@ STEPS = [
 ]
 
 
-def run(name: str, repo: Path) -> dict:
+def run(name: str, repo: Path, steps=STEPS) -> dict:
     d = out / f"data-{name}"
     d.mkdir()
     none = {"command": "/nonexistent/server"}
     (d / "settings.json").write_text(json.dumps({"version": 1, "languageServers": {"rust": none, "python": none}}))
-    (out / "steps.json").write_text(json.dumps(STEPS))
+    (out / "steps.json").write_text(json.dumps(steps))
     log = out / f"{name}.log"
     with open(log, "w") as w:
         p = subprocess.Popen([out / "harness", "-confirm", "yes", "-dist", root / "frontend/dist", "-data", d, repo], stdout=w, stderr=w)
@@ -82,19 +82,24 @@ def run(name: str, repo: Path) -> dict:
     res = json.loads(r.stdout)
     if not res["ok"]:
         sys.exit(f"{name}: {res['error']}")
-    return {**res["saved"]["m"], "pane": res["saved"]["pane"]}
+    return {**res["saved"]["m"], "pane": res["saved"].get("pane")}
 
 
-print("| 폴더 | 바뀐 파일 | 행 | 목록이 보임 | 모두 나눔 | 가장 긴 멈춤 | 첫 변경을 여는 멈춤 | 다시 훑기(3번) |")
-print("|---|---|---|---|---|---|---|---|")
-for name, repo in (
-    ("rust", lambda: folder("rust", "rs", rust, 300, 300)),
-    ("python", lambda: folder("python", "py", python, 300, 300)),
-    ("large", lambda: folder("large", "rs", lambda i, x: rust(i, x, 64), 20000, 100)),
-    # just under what is split, far over it, and a built file of one line
-    ("490KB", lambda: one("490KB", "a.rs", lambda x: rust(1, x, 5850))),
-    ("3MB", lambda: one("3MB", "a.rs", lambda x: rust(1, x, 34500))),
-    ("one-line", lambda: one("one-line", "dist/app.js", line)),
-):
-    m = run(name, repo())
-    print(f"| {name} | {m['files']} | {m['rows']} | {m['scan']:.0f} ms | {m['split']:.0f} ms | {m['gap']:.0f} ms | {m['pane']:.0f} ms | {', '.join(f'{x:.0f}' for x in m['again'])} ms |", flush=True)
+def main():
+    print("| 폴더 | 바뀐 파일 | 행 | 목록이 보임 | 모두 나눔 | 가장 긴 멈춤 | 첫 변경을 여는 멈춤 | 다시 훑기(3번) |")
+    print("|---|---|---|---|---|---|---|---|")
+    for name, repo in (
+        ("rust", lambda: folder("rust", "rs", rust, 300, 300)),
+        ("python", lambda: folder("python", "py", python, 300, 300)),
+        ("large", lambda: folder("large", "rs", lambda i, x: rust(i, x, 64), 20000, 100)),
+        # just under what is split, far over it, and a built file of one line
+        ("490KB", lambda: one("490KB", "a.rs", lambda x: rust(1, x, 5850))),
+        ("3MB", lambda: one("3MB", "a.rs", lambda x: rust(1, x, 34500))),
+        ("one-line", lambda: one("one-line", "dist/app.js", line)),
+    ):
+        m = run(name, repo())
+        print(f"| {name} | {m['files']} | {m['rows']} | {m['scan']:.0f} ms | {m['split']:.0f} ms | {m['gap']:.0f} ms | {m['pane']:.0f} ms | {', '.join(f'{x:.0f}' for x in m['again'])} ms |", flush=True)
+
+
+if __name__ == "__main__":
+    main()

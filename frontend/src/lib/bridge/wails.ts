@@ -49,10 +49,17 @@ export function wailsBackend(): Backend {
       const s = await app.Changes(base);
       return { ...s, files: s.files ?? [], notes: s.notes ?? [] };
     },
-    recentCommits: async () => ((await app.RecentCommits()) ?? []).map((c: any) => ({ ...c, parents: c.parents ?? [] })),
+    commitChanges: async (commits) => {
+      const s = await app.CommitChanges(commits);
+      return { ...s, files: s.files ?? [], notes: s.notes ?? [] };
+    },
+    recentCommits: async (more) => ((await app.RecentCommits(more)) ?? []).map((c: any) => ({ ...c, parents: c.parents ?? [] })),
     changeText: (set, p) => app.ChangeText(set, p),
-    readMarks: async (paths) => (await app.ReadMarks(paths)) ?? {},
-    setRead: (set, p, token, units) => app.SetRead(set, p, token, units),
+    readMarks: async (set, paths) => (await app.ReadMarks(set, paths)) ?? {},
+    readText: async (set, p, key) => (await app.ReadText(set, p, key)) ?? null,
+    keptTexts: () => app.KeptTexts(),
+    clearTexts: (all) => app.ClearTexts(all),
+    setRead: (set, p, token, units, undo) => app.SetRead(set, p, token, units, undo),
     setBase: (base) => app.SetBase(base),
     watchChanges: (on) => app.WatchChanges(on),
     onChangesMoved: (cb) => w.runtime!.EventsOn("changes:moved", () => cb()),

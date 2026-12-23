@@ -81,10 +81,17 @@ export function httpBackend(): Backend {
       const s = await call<any>("Changes", base);
       return { ...s, files: s.files ?? [], notes: s.notes ?? [] };
     },
-    recentCommits: async () => ((await call<any[]>("RecentCommits")) ?? []).map((c) => ({ ...c, parents: c.parents ?? [] })),
+    commitChanges: async (commits) => {
+      const s = await call<any>("CommitChanges", commits);
+      return { ...s, files: s.files ?? [], notes: s.notes ?? [] };
+    },
+    recentCommits: async (more) => ((await call<any[]>("RecentCommits", more)) ?? []).map((c) => ({ ...c, parents: c.parents ?? [] })),
     changeText: (set, p) => call("ChangeText", set, p),
-    readMarks: async (paths) => (await call<Record<string, Record<string, ReadMark>>>("ReadMarks", paths)) ?? {},
-    setRead: (set, p, token, units) => call("SetRead", set, p, token, units),
+    readMarks: async (set, paths) => (await call<Record<string, Record<string, ReadMark>>>("ReadMarks", set, paths)) ?? {},
+    readText: async (set, p, key) => (await call<string | null>("ReadText", set, p, key)) ?? null,
+    keptTexts: () => call("KeptTexts"),
+    clearTexts: (all) => call("ClearTexts", all),
+    setRead: (set, p, token, units, undo) => call("SetRead", set, p, token, units, undo),
     setBase: (base) => call("SetBase", base),
     watchChanges: (on) => call("WatchChanges", on),
     onChangesMoved: on(movedListeners),

@@ -18,10 +18,12 @@
 ## 코드에서 지킬 것
 
 - 연 저장소는 신뢰하지 않는다. git은 `internal/gitlist`에서만 부르고, 방어 옵션과 환경을 붙이는 `gitlist.Command`로만 만든다. git 객체(작성자, 이력)는 `internal/gitlist/history.go`의 `runHistory`로만 읽고, 그 함수가 신뢰를 확인한다. 쓸 수 있는 git 명령은 `checkArgs`에 적힌 것뿐이다.
-- 파일 내용이 화면에 닿는 문은 둘이다. 지금 내용은 `repo.Read`, 변경함의 옛 내용과 지금 내용은 `internal/changes`의 `ChangeText`(마지막 훑기의 목록에 있는 경로만). git 객체의 내용을 읽는 `gitlist.Blob`은 `internal/changes`만 부른다. 작업 트리와의 비교는 Go에서 파일을 읽어 해시한다. 작업 트리를 보는 git 명령(`status`, `diff`, `diff-index`)은 저장소의 필터를 실행하므로 허용 목록에 넣지 않는다. 목록에는 연 폴더 안에 실제로 있다고 확인한 이름만 넣는다.
+- 파일 내용이 화면에 닿는 문은 셋이다. 지금 내용은 `repo.Read`, 변경함과 커밋의 두 쪽은 `internal/changes`의 `Text`(바인딩 `ChangeText`), 읽음으로 표시할 때 남긴 글은 `ReadText`다. 뒤의 둘은 마지막 훑기의 목록에 있는 경로만 받는다. 화면은 git 객체나 사본을 해시로 부르지 못한다. git 객체의 내용을 읽는 `gitlist.Blob`은 `internal/changes`만 부른다. 작업 트리와의 비교는 Go에서 파일을 읽어 해시한다. 작업 트리를 보는 git 명령(`status`, `diff`, `diff-index`)은 저장소의 필터를 실행하므로 허용 목록에 넣지 않는다. 목록에는 연 폴더 안에 실제로 있다고 확인한 이름만 넣는다.
 - 변경함의 기준은 사용자가 고를 때만 옮긴다. 읽음 표시 파일(`internal/readmarks`)을 쓸 수 없으면 HEAD로 대신하지 않고 `noBase`로 다시 묻는다.
+- 커밋의 읽음 표시는 옛 해시와 새 해시의 짝이고, 옮긴 행에는 그 파일의 토큰도 넣는다. 작업 트리의 표시, 기준과 섞지 않는다. 고른 커밋은 모두 코어로 보낸다. 이력에 함께 들지 않는 것이 있으면 코어가 거절한다.
+- 읽은 글의 사본은 `internal/readmarks/texts.go`에서만 쓰고 읽고 지운다. 코어가 스스로 읽은 글만 남기고 `chat.Secret`에 걸리는 이름은 남기지 않는다. 이 앱이 만든 꼴의 이름만 지우고 링크를 따라가지 않는다. 사본이 없거나 쓰지 못해도 표시는 그대로다. 화면은 그 글에서 찾은 선언의 해시가 표시에 있고 표시의 기준이 지금 기준일 때만 쓴다. 되돌리기는 화면이 `undo`로 알리고, 돌아온 표시는 코어에서 다시 읽는다.
 - 언어 서버는 `internal/lsp/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 신뢰(`internal/trust`)를 확인한다. 띄울 명령은 앱 설정에서만 정한다.
-- Claude Code는 `internal/chat/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 읽기만 하게 하는 옵션과 환경을 모두 붙인다. 질문은 초기화 이벤트가 기대와 맞을 때만 보낸다. 대화로 넘기지 않는 파일의 목록은 `internal/chat/secret.go` 하나다.
+- Claude Code는 `internal/chat/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 읽기만 하게 하는 옵션과 환경을 모두 붙인다. 질문은 초기화 이벤트가 기대와 맞을 때만 보낸다. 대화로 넘기지 않는 파일의 목록은 `internal/chat/secret.go` 하나다. 앱 데이터 폴더도 거기서 통째로 닫는다.
 - 앱 코드에서 다른 프로그램을 띄우는 곳은 `gitlist`, `lsp/spawn.go`, `chat/spawn.go` 셋뿐이다. cgo는 창을 옮기는 `drag_darwin.go`에만 쓴다(`guard_test.go`가 지킨다).
 - 웹뷰 안의 스크립트는 바인딩을 모두 부를 수 있다고 본다. 신뢰 켜기와 폴더 고르기는 코어가 웹뷰 밖의 시스템 창으로 묻고, `OpenRepo`는 사용자가 고른 폴더만 연다. 내용 보안 정책은 `internal/webpolicy`에만 적는다.
 - 저장소의 글과 AI의 답은 DOM 노드로만 그린다. `innerHTML`류를 쓰지 않는다(`nohtml.test.ts`가 지킨다).

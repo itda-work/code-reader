@@ -88,6 +88,8 @@ func TestAllowList(t *testing.T) {
 		{"ls-tree", "-r", "-z", "HEAD"}, {"ls-tree", "-r", "-z", someHash[:12]}, {"ls-tree", "-r", "-z", someHash, "../x"}, {"ls-tree", "-r", someHash},
 		{"ls-files", "-v"}, {"ls-files", "-v", "-z", "--recurse-submodules"},
 		append(slices.Clone(logArgs), "HEAD", "--"), append(slices.Clone(logArgs), someHash), append(slices.Clone(logArgs), someHash, "--", "a.rs"),
+		append(slices.Clone(moreLogArgs), "HEAD", "--"), append(slices.Clone(moreLogArgs), someHash, "--", "a.rs"),
+		append(logOf(101), someHash, "--"), append(logOf(10_000), someHash, "--"), append(logOf(-1), someHash, "--"),
 		{"log", "-z", "--format=%G?", someHash, "--"},
 		{"check-attr", "-z", "--stdin", "-a"}, {"check-attr", "filter", "a.rs"}, append(slices.Clone(checkAttrArgs), "a.rs"),
 	}
@@ -104,7 +106,7 @@ func TestAllowList(t *testing.T) {
 		{"blame", "--no-textconv", "--porcelain", someHash, "--", "a.rs"},
 		{"blame", noIgnoreRevs, "--no-textconv", "--porcelain", someHash, "--", ":(top)a.rs"},
 		{"ls-tree", "-r", "-z", someHash}, {"cat-file", "blob", someHash}, sparseArgs, checkAttrArgs, oddFilterArgs,
-		append(slices.Clone(logArgs), someHash, "--"),
+		append(logOf(100), someHash, "--"), append(logOf(1000), someHash, "--"),
 		{"cat-file", "blob", strings.Repeat("ab", 32)}, // a SHA-256 repository
 	}
 	untrusted := trust.NewStore(filepath.Join(base, "other-data"))

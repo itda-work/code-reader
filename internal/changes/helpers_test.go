@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/itda-work/code-reader/internal/readmarks"
 	"github.com/itda-work/code-reader/internal/repo"
 	"github.com/itda-work/code-reader/internal/trust"
 )
@@ -95,7 +96,9 @@ func inboxIn(t *testing.T, dir, data string, trusted bool) *env {
 	if trusted {
 		must(t, e.store.Set(r.Path(), true))
 	}
-	e.Inbox = New(Options{Repo: r, Trust: e.store, DataDir: data, Interval: 50 * time.Millisecond, OnMoved: func() { e.moved.Add(1) }})
+	e.Inbox = New(Options{Repo: r, Trust: e.store, DataDir: data, Interval: 50 * time.Millisecond,
+		Secret:  func(p string) bool { return strings.Contains("/"+p, "/.env") }, // the real list is tried in internal/core
+		OnMoved: func() { e.moved.Add(1) }})
 	t.Cleanup(func() { e.Close(); r.Close() })
 	return e
 }
@@ -112,6 +115,11 @@ func (e *env) text(s Set, path string) Sides {
 	v, err := e.Text(context.Background(), s.ID, path)
 	must(e.t, err)
 	return v
+}
+
+// marksOf gives the marks of paths for the last scan.
+func (e *env) marksOf(paths ...string) map[string]readmarks.FileMarks {
+	return e.ReadMarks(e.lastID, paths)
 }
 
 // says gives a set as "state kind:path[<oldPath][/fold] ...".

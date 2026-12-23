@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -185,7 +186,7 @@ func (c *Chat) State() State {
 
 // Attach tells what would go with q.
 func (c *Chat) Attach(q Question) (Attached, error) {
-	a, _, err := Attach(c.o.Repo, q)
+	a, _, err := Attach(c.o.Repo, c.o.DataDir, q)
 	return a, err
 }
 
@@ -246,7 +247,7 @@ func (c *Chat) Close() {
 
 // Ask sends a question. The answer comes as events.
 func (c *Chat) Ask(q Question) (Asked, error) {
-	att, text, err := compose(c.o.Repo, q)
+	att, text, err := compose(c.o.Repo, c.o.DataDir, q)
 	if err != nil {
 		return Asked{}, err
 	}
@@ -413,8 +414,9 @@ func (c *Chat) start(t *turn) (*session, *Problem) {
 	if !ok {
 		return nil, notInstalled(set.Command)
 	}
+	os.MkdirAll(c.o.DataDir, 0o700) // it cannot be closed (dataName) before it is there
 	c.mu.Lock()
-	l := launch{bin: bin, path: f.Dirs(), root: c.o.Repo.Path(), model: set.Model, language: set.Language, resume: c.id}
+	l := launch{bin: bin, path: f.Dirs(), root: c.o.Repo.Path(), data: c.o.DataDir, model: set.Model, language: set.Language, resume: c.id}
 	c.mu.Unlock()
 	version, p := c.version(t, l)
 	if p != nil {

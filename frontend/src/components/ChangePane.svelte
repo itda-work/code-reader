@@ -3,8 +3,8 @@
   // the code font, with the removed lines in their place. Only the lines in
   // view are rendered; every line has the code's line height and none wraps.
   import { untrack } from "svelte";
-  import type { Entry, Shown } from "../lib/changes.svelte";
-  import { changeWords, nameEnds } from "../lib/changewords";
+  import type { Entry, Shown, Since } from "../lib/changes.svelte";
+  import { changeWords, classWord, nameEnds, sizeWords } from "../lib/changewords";
   import { paneLines, placeOf, textOf } from "../lib/changeview";
   import { languageFor } from "../lib/cm/langs";
   import { COLOURED, LINE_DRAWN, Painted, plain, stats } from "../lib/paint";
@@ -15,11 +15,18 @@
     /** null: the keys are on the file's name */
     shown: Shown | null;
     lineHeight: number;
+    /** the change since it was read, for a row that was read once */
+    since?: Since | null;
+    /** shown from the base all the same */
+    fromBase?: boolean;
+    /** of commits, not of the work tree */
+    commits?: boolean;
+    onturn?: () => void;
     onmark: () => void;
     onopen: () => void;
     onclose: () => void;
   }
-  let { entry, shown, lineHeight, onmark, onopen, onclose }: Props = $props();
+  let { entry, shown, lineHeight, since = null, fromBase = false, commits = false, onturn, onmark, onopen, onclose }: Props = $props();
 
   let box = $state<HTMLDivElement>();
   let scrollTop = $state(0);
@@ -31,11 +38,13 @@
   const row = $derived(shown?.row ?? null);
   const path = $derived(entry.path);
   const here = $derived(!!shown && shown.state !== "left");
-  const change = $derived(row?.change ?? null);
-  const sides = $derived(entry.sides);
+  const view = $derived(since?.state === "ok" && !fromBase ? since.view : null);
+  const change = $derived(view ? view.change : row?.change ?? null);
+  const units = $derived(view ? view.units : entry.units);
+  const sides = $derived(since?.state === "wait" ? null : view?.sides ?? entry.sides);
   /** the row is the file itself */
   const whole = $derived(row?.key === "" && !change);
-  const lines = $derived(sides && here && (change || whole) ? paneLines(change, whole ? null : entry.units, sides) : []);
+  const lines = $derived(sides && here && (change || whole) ? paneLines(change, whole ? null : units, sides) : []);
   const oldText = $derived(sides ? textOf(sides, "old") : null);
   const newText = $derived(sides ? textOf(sides, "new") : null);
   const painted = $derived({ old: new Painted(oldText ?? "", lang), new: new Painted(newText ?? "", lang) });
@@ -44,19 +53,20 @@
   const digits = $derived(Math.max(3, String(lines.reduce((m, l) => Math.max(m, l.oldNo, l.newNo), 0)).length));
   // wide signs take two places
   const widest = $derived(lines.reduce((m, l) => Math.max(m, l.text.length < m / 2 ? 0 : l.text.slice(0, LINE_DRAWN).replace(/\t/g, "    ").replace(/[\u1100-\uffdc]/g, "  ").length), 0));
-  const words = $derived(shown ? [change?.cls === "changed" && entry.units?.parsed ? "바뀜" : "", changeWords(entry, shown)].filter(Boolean).join(" · ") : "");
+  const words = $derived(view ? classWord(view.change) : shown ? [change?.cls === "changed" && entry.units?.parsed ? "바뀜" : "", changeWords(entry, shown)].filter(Boolean).join(" · ") : "");
   const stateWord = $derived(entry.file.kind === "unknown" ? "" : shown ? { unread: "안 읽음", again: "다시 바뀜", reverted: "읽은 뒤 되돌아감", gone: "읽은 뒤 사라짐", read: "읽음", left: "" }[shown.state] : "");
 
   const notes = $derived.by(() => {
     const out: string[] = [];
     if (!sides || !shown) return out;
     if (entry.file.kind === "unknown") out.push(entry.reason || "바뀌었는지 알 수 없습니다");
-    if (sides.state === "missingOld") out.push(`${entry.reason}. 지금 내용만 보입니다.`);
-    if (shown.state === "again") out.push("읽은 뒤에 다시 바뀌었습니다. 어느 줄이 그런지는 모르므로 기준부터의 변경을 모두 보입니다.");
+    if (sides.state === "missingOld") out.push(`${entry.reason}. ${commits ? "커밋의" : "지금"} 내용만 보입니다.`);
+    if (since?.state === "no") out.push(`${since.reason}${shown.state === "again" ? " 기준부터의 변경을 모두 보입니다." : ""}`);
+    if (view && !lines.some((l) => l.kind === "old" || l.kind === "new")) out.push("줄은 읽은 것과 같습니다. 이름이 같은 선언 가운데 놓인 순서나 줄에 보이지 않는 것이 바뀌었습니다.");
     if (shown.state === "reverted") out.push(whole && entry.file.kind !== "same" ? "읽었던 BOM이나 줄 끝의 변경이 되돌려졌습니다." : "읽었던 변경이 되돌려져 지금은 기준과 같습니다.");
     if (shown.state === "gone") out.push("읽었던 선언이 지금은 없고 기준에도 없습니다.");
     if (shown.state === "left") out.push("더는 기준과 다르지 않습니다.");
-    if (row?.unsure) out.push("구문 오류가 있거나 이름이 같은 선언이 너무 많아, 어느 선언이 바뀌었는지는 짐작입니다.");
+    if (row?.unsure || view?.change?.unsure) out.push("구문 오류가 있거나 이름이 같은 선언이 너무 많아, 어느 선언이 바뀌었는지는 짐작입니다.");
     for (const w of (whole && here && entry.units?.edges.split(",")) || []) {
       if (w === "bom+") out.push("파일 맨 앞에 바이트 순서 표시(BOM)가 더해졌습니다.");
       else if (w === "bom-") out.push("파일 맨 앞의 바이트 순서 표시(BOM)가 없어졌습니다.");
@@ -84,7 +94,7 @@
     if (link) return `링크 → ${link}`;
     if (!f || f.kind === "missing") return "없음";
     // git was stopped at the limit: how long it is, is not known
-    const size = f.size < 0 ? "" : f.size < 1024 ? `${f.size} B` : f.size < 1 << 20 ? `${(f.size / 1024).toFixed(1)} KB` : `${(f.size / (1 << 20)).toFixed(1)} MB`;
+    const size = f.size < 0 ? "" : sizeWords(f.size);
     return `${{ text: "글", binary: "글이 아닌 파일", tooLarge: "4 MB를 넘는 파일", notFile: "보통 파일이 아님", missing: "" }[f.kind]}${size && ` · ${size}`}`;
   }
   const bare = $derived(!!sides && !!shown && whole && !lines.length && shown.state !== "left");
@@ -95,8 +105,8 @@
     languageFor(my).then((p) => my === path && (lang = p.support?.language ?? null)).catch(() => {});
   });
 
-  // Another row starts at its top; the same row that changed on disk stays where it is.
-  const where = $derived(`${path}\n${shown?.id}`);
+  // Another row, or the other text to start from, starts at its top; the same row that changed on disk stays where it is.
+  const where = $derived(`${path}\n${shown?.id}\n${view ? "read" : since?.state}`);
   $effect(() => {
     where;
     untrack(() => {
@@ -117,10 +127,10 @@
   }
   /** The line of the file the code opens at. */
   export function place(): number {
-    return placeOf(lines, change, entry.units);
+    return placeOf(lines, change, units);
   }
   export function probe() {
-    return { path: entry.path, key: row?.key ?? null, state: shown?.state ?? null, words, notes, lines: lines.map((l) => `${l.kind[0]} ${l.oldNo}/${l.newNo} ${l.text}`), drawn: last - first, parsed: stats.parsed };
+    return { path: entry.path, key: row?.key ?? null, state: shown?.state ?? null, since: since?.state ?? null, view: view ? "read" : "base", words, notes, lines: lines.map((l) => `${l.kind[0]} ${l.oldNo}/${l.newNo} ${l.text}`), drawn: last - first, parsed: stats.parsed };
   }
 
   const pieces = (l: (typeof lines)[number]) =>
@@ -133,6 +143,12 @@
     {#if words}<span class="dim">{words}</span>{/if}
     {#if stateWord}<span class={["state", shown?.state]} data-testid="change-state">{stateWord}</span>{/if}
     <span class="grow"></span>
+    {#if since}
+      <span class="turn" role="group" aria-label="무엇부터의 변경을 볼지" title={since.state === "no" ? since.reason : "⌥⌘0으로 바꾸기"} data-testid="change-turn">
+        <button aria-pressed={!!view || since.state === "wait"} disabled={since.state !== "ok"} onclick={() => fromBase && onturn?.()}>읽은 뒤부터</button><button aria-pressed={!view && since.state !== "wait"} disabled={since.state === "wait"} onclick={() => view && onturn?.()}>기준부터</button>
+        {#if since.state === "ok"}<kbd>⌥⌘0</kbd>{/if}
+      </span>
+    {/if}
     {#if shown && entry.file.kind !== "unknown"}
       <button onclick={onmark} title="읽음으로 표시하고 다음 안 읽은 것으로">{shown.state === "read" || shown.state === "left" ? "다음" : "읽음"} <kbd>⌘⏎</kbd></button>
     {/if}
@@ -159,8 +175,8 @@
       <p class="empty">{shown.state === "left" ? "" : "여는 중…"}</p>
     {:else if bare}
       <dl>
-        <dt>기준</dt><dd>{what("old")}</dd>
-        <dt>지금</dt><dd>{what("new")}</dd>
+        <dt>{commits ? "커밋 전" : view ? "읽은 글" : "기준"}</dt><dd>{what("old")}</dd>
+        <dt>{commits ? "커밋 뒤" : "지금"}</dt><dd>{what("new")}</dd>
       </dl>
     {:else}
       <div class="lines" style:height="{lines.length * lineHeight}px" style:--digits={digits} style:min-width="calc({widest + 2 * digits + 8}ch + 16px)">
@@ -171,7 +187,7 @@
     {/if}
   </div>
   <footer>
-    <span><kbd>⏎</kbd> 코드에서 열기</span><span><kbd>⌥⌘↓</kbd> <kbd>⌥⌘↑</kbd> 다음·이전 안 읽은 것</span><span><kbd>Space</kbd> 아래로</span><span><kbd>⇧⌘⏎</kbd> 표시 되돌리기</span><span><kbd>esc</kbd> 코드로</span>
+    <span><kbd>⏎</kbd> {commits ? "지금 파일에서 열기" : "코드에서 열기"}</span><span><kbd>⌥⌘↓</kbd> <kbd>⌥⌘↑</kbd> 다음·이전 안 읽은 것</span><span><kbd>Space</kbd> 아래로</span><span><kbd>⇧⌘⏎</kbd> 표시 되돌리기</span><span><kbd>esc</kbd> 코드로</span>
   </footer>
 </section>
 
@@ -241,6 +257,32 @@
     flex: none;
     padding: 2px 8px;
     font-size: 12px;
+  }
+  .turn {
+    display: flex;
+    flex: none;
+    align-items: center;
+  }
+  .turn button {
+    color: var(--muted);
+    border-radius: 0;
+  }
+  .turn button:first-child {
+    border-radius: 4px 0 0 4px;
+  }
+  .turn button + button {
+    border-left: none;
+    border-radius: 0 4px 4px 0;
+  }
+  .turn button[aria-pressed="true"] {
+    color: var(--bg);
+    background: var(--accent);
+  }
+  .turn button:disabled:not([aria-pressed="true"]) {
+    opacity: 0.5;
+  }
+  .turn kbd {
+    margin-left: 6px;
   }
   .icon {
     background: none;

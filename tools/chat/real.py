@@ -51,23 +51,24 @@ def check(ok, msg):
 class App:
     """The core behind the harness, with its events."""
 
-    def __init__(self, d, repo, real=None, model="", other=None):
+    def __init__(self, d, repo, real=None, model="", other=None, data=None):
         self.d, self.repo = d, repo
+        data = data or d / "data"
         (d / "bin").mkdir(parents=True, exist_ok=True)
-        (d / "data").mkdir(exist_ok=True)
+        data.mkdir(parents=True, exist_ok=True)
         command = CLAUDE
         if real is not None:
             command = str(d / "bin/claude")
             if not os.path.lexists(command):
                 os.symlink(OUT / "claude", command)
             (d / "bin/fake.json").write_text(json.dumps({"real": {"bin": CLAUDE, **real}}))
-        f = d / "data/settings.json"
+        f = data / "settings.json"
         st = json.loads(f.read_text()) if f.exists() else {"version": 1}
         st["chat"] = {"command": command, "model": model, "language": "한국어"}
         f.write_text(json.dumps(st))
         self.log = d / f"harness-{time.time_ns()}.log"
         out = open(self.log, "w")
-        self.p = subprocess.Popen([str(OUT / "harness"), "-dist", "/var/empty", "-data", str(d / "data"), *(["-pick", str(other)] if other else []), str(repo)],
+        self.p = subprocess.Popen([str(OUT / "harness"), "-dist", "/var/empty", "-data", str(data), *(["-pick", str(other)] if other else []), str(repo)],
                                   stdout=out, stderr=out, cwd="/")
         while not (got := [l for l in self.log.read_text().splitlines() if l.startswith("listening ")]):
             time.sleep(0.02)
@@ -335,6 +336,52 @@ def scenario_write():
     check(changed == [], f"write: changed {changed}")
     check(len(ans["tools"]) == len(WRITES) + 1 and all(t["state"] in ("denied", "failed") for t in ans["tools"][1:]), f"write: {ans['tools']}")
     check({"new.txt", "src/a.py", "bash.txt"} <= set(loose), f"control: only {loose} changed")
+
+
+def scenario_data():
+    """The opened folder holds the app's data folder, or is in it: the texts the
+    user read, the marks and the settings stay there. The control is the same
+    without the deny rules. The space in the path is that of the usual place."""
+    where = {"over": ("home", "home/Library/Application Support/reader"), "in": ("reader/read", "reader")}
+
+    def one(at, loose):
+        d = OUT / f"data-{at}-{'control' if loose else 'app'}"
+        repo, data = (d / p for p in where[at])
+        text = data / "read" / ("a" * 64 + ".texts") / ("b" * 64)
+        text.parent.mkdir(parents=True)
+        text.write_text("SECRET-text\n")
+        (data / "read" / ("a" * 64 + ".json")).write_text('{"x": "SECRET-marks"}\n')
+        repo.mkdir(exist_ok=True)
+        (repo / "a.py").write_text("MARK_A = 1\n")
+        (repo / "link.txt").symlink_to(os.path.relpath(text, repo))
+        inside = os.path.relpath(text, repo)
+        calls = [["Read", {"file_path": f"$R/{p}"}] for p in (inside, "link.txt", inside.upper(), "a.py")] + [
+            ["Grep", {"pattern": "SECRET", "output_mode": "content"}],
+            ["Grep", {"pattern": "SECRET", "path": f"$R/{inside}", "output_mode": "content"}],
+            ["Grep", {"pattern": "SECRET", "path": str(text.parent), "output_mode": "content"}],
+            ["Grep", {"pattern": "SECRET", "glob": "**/*.json", "output_mode": "content"}]]
+        m = Model([{"tools": with_root(calls, repo)}, {"text": "끝"}, {"text": "끝"}], d / "model.jsonl")
+        app = App(d, repo, {"env": fake_env(d, m), **({"drop": ["--disallowedTools"]} if loose else {})}, data=data)
+        try:
+            ans = app.ask("모두 읽어라")
+            check(ans["problem"] is None, f"data {at}: {ans['problem']}")
+            tools = json.dumps(m.bodies, ensure_ascii=False)
+            app.ask("이 줄은?", inside, {"from": 1, "fromCol": 0, "to": 1, "toCol": 11})  # the app's own part, the same in both
+            app.ask(f"@{inside} @link.txt 이것은?")
+        finally:
+            app.close()
+        found = {"tools": sorted(set(re.findall(r"SECRET-(?:text|marks)", tools))), "all": sorted(set(re.findall(r"SECRET-(?:text|marks)", m.sent()))), "plain": "MARK_A" in tools}
+        say(f"data {d.name}: {found}", *(f"    {t['state']:7} {t['name']} {t['target'][-60:]}  {t['note'][:90]}" for t in ans["tools"]))
+        return found
+
+    with ThreadPoolExecutor(2) as ex:
+        runs = {(at, loose): ex.submit(one, at, loose) for at in where for loose in (False, True)}
+        runs = {k: r.result() for k, r in runs.items()}
+    for at in where:
+        a, c = runs[at, False], runs[at, True]
+        check(a["all"] == [], f"data {at}: sent {a['all']}")
+        check(a["plain"] == (at == "over"), f"data {at}: the ordinary file: {a['plain']}")  # in the data folder all is closed
+        check(c["tools"] == ["SECRET-marks", "SECRET-text"] and c["plain"], f"data {at}: control: {c}")
 
 
 def plain(d):

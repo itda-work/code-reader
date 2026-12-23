@@ -449,7 +449,12 @@ export interface ChangeSet {
   state: "ok" | "untrusted" | "none" | "noBase" | "failed";
   /** for noBase and failed, in the app's words */
   reason: string;
-  /** full commit hashes; "" when there is no commit */
+  /** work: base against the folder. commits: what commits changed (commitChanges). */
+  scope: "work" | "commits";
+  /**
+   * Full commit hashes; "" when there is no commit. For commits, base is the
+   * first parent of the oldest and head the newest.
+   */
   base: string;
   head: string;
   /** commits after the base; -1: the base is not among the last 100 */
@@ -512,12 +517,30 @@ export interface Backend {
   setTitle(title: string): Promise<void>;
   /** Scan. "" is the stored base, or HEAD; else one recentCommits gave, or the stored one. */
   changes(base: string): Promise<ChangeSet>;
-  recentCommits(): Promise<CommitRow[]>;
+  /** 100 commits, or 1,000 with `more`. */
+  recentCommits(more: boolean): Promise<CommitRow[]>;
+  /**
+   * What these commits changed together, newest first as recentCommits gave
+   * them. It fails when they are not of one line of history. The answer takes the place of the
+   * last scan. Its marks are apart from those of the work tree.
+   */
+  commitChanges(commits: string[]): Promise<ChangeSet>;
   /** "old" when `set` is no longer the last scan. */
   changeText(set: number, path: string): Promise<ChangeSides>;
-  readMarks(paths: string[]): Promise<Record<string, FileMarks>>;
-  /** Replace the hashes of these declarations; an empty list takes the mark away. */
-  setRead(set: number, path: string, token: string, units: Record<string, string[]>): Promise<"saved" | "stale">;
+  /** The marks for the scope of `set`; those of commits have base "". */
+  readMarks(set: number, paths: string[]): Promise<Record<string, FileMarks>>;
+  /**
+   * The whole text of the file as it was when declaration `key` was last marked
+   * read, or null when it was not kept. For the work tree only. The caller must
+   * check that the declaration in it is one the mark holds.
+   */
+  readText(set: number, path: string, key: string): Promise<string | null>;
+  /** Bytes of the texts kept, for this work tree and for all. */
+  keptTexts(): Promise<{ here: number; all: number }>;
+  /** Delete the kept texts of this work tree, or all. The marks stay. */
+  clearTexts(all: boolean): Promise<void>;
+  /** Replace the hashes of these declarations; an empty list takes the mark away. `undo`: the last mark of them is taken back, and the text read before it counts again. */
+  setRead(set: number, path: string, token: string, units: Record<string, string[]>, undo: boolean): Promise<"saved" | "stale">;
   /** Store the base; the same rule as changes(). */
   setBase(base: string): Promise<void>;
   /** While on, onChangesMoved reports that the work tree or HEAD moved. */

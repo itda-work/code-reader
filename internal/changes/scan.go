@@ -31,7 +31,7 @@ const recent = 2 * time.Second
 type tree struct {
 	commit string
 	files  map[string]gitlist.Entry
-	odd    int
+	odd    map[string]gitlist.Entry
 }
 
 // remembered is a hash worked out earlier. against is what it was compared
@@ -45,6 +45,7 @@ type remembered struct {
 type found struct {
 	path  string
 	entry gitlist.Entry // of the base; ID "" when it is not there
+	now   gitlist.Entry // what a new file is, for pair
 	node  repo.Node
 	sum   repo.Sum
 	err   error
@@ -95,7 +96,7 @@ func (b *Inbox) look(ctx context.Context, asked string) (Set, map[string]File, e
 		return set, nil, err
 	}
 	if set.Head != set.Base {
-		log, err := gitlist.Commits(ctx, b.o.Trust, b.folder(), set.Head)
+		log, err := gitlist.Commits(ctx, b.o.Trust, b.folder(), set.Head, false)
 		if err != nil {
 			return set, nil, err
 		}
@@ -206,6 +207,9 @@ func (b *Inbox) look(ctx context.Context, asked string) (Set, map[string]File, e
 		}
 		add(f.path, Changed, f.entry)
 	}
+	for i, f := range added {
+		added[i].now = gitlist.Entry{Mode: f.node.Mode(), ID: f.sum.ID}
+	}
 	for _, f := range pair(gone, added) {
 		out = append(out, f)
 		if f.Kind == Added {
@@ -238,36 +242,50 @@ func (b *Inbox) look(ctx context.Context, asked string) (Set, map[string]File, e
 			}
 		}
 	}
-	slices.SortFunc(out, func(x, y File) int { return strings.Compare(x.Path, y.Path) })
-	if len(out) > MaxFiles {
-		set.Skipped = len(out) - MaxFiles
-		out = out[:MaxFiles]
-	}
-	set.Skipped += base.odd
-	set.Files = out
+	files := set.hold(out, len(base.odd))
 
 	if prefix != "" {
 		set.Notes = append(set.Notes, "연 폴더 안의 변경만 봅니다")
 	}
-	note := func(n int, format string) {
-		if n > 0 {
-			set.Notes = append(set.Notes, fmt.Sprintf(format, n))
-		}
+	set.note(modules+nested, "하위 저장소 %d개는 안을 보지 않았습니다")
+	set.note(away, "스파스 체크아웃으로 꺼내지 않은 파일 %d개는 지운 것으로 보지 않았습니다")
+	set.noteModes(modes, runs)
+	set.note(len(base.odd), "기준에 이 폴더에 둘 수 없는 이름의 파일이 %d개 있어 뺐습니다")
+	return set, files, nil
+}
+
+// hold puts files into the set by their paths, as many as it takes, and gives
+// them by path. odd is how many were left out before.
+func (s *Set) hold(files []File, odd int) map[string]File {
+	slices.SortFunc(files, func(x, y File) int { return strings.Compare(x.Path, y.Path) })
+	s.Skipped = odd
+	if n := len(files) - MaxFiles; n > 0 {
+		s.Skipped += n
+		files = files[:MaxFiles]
 	}
-	note(modules+nested, "하위 저장소 %d개는 안을 보지 않았습니다")
-	note(away, "스파스 체크아웃으로 꺼내지 않은 파일 %d개는 지운 것으로 보지 않았습니다")
+	s.Files = files
+	by := make(map[string]File, len(files))
+	for _, f := range files {
+		by[f.Path] = f
+	}
+	return by
+}
+
+func (s *Set) note(n int, format string) {
+	if n > 0 {
+		s.Notes = append(s.Notes, fmt.Sprintf(format, n))
+	}
+}
+
+// noteModes names the files whose mode changed with their content, and the new
+// ones that may be run: no kind says it.
+func (s *Set) noteModes(modes, runs []string) {
 	if len(modes) > 0 {
-		set.Notes = append(set.Notes, "실행 권한도 바뀐 파일: "+some(modes))
+		s.Notes = append(s.Notes, "실행 권한도 바뀐 파일: "+some(modes))
 	}
 	if len(runs) > 0 {
-		set.Notes = append(set.Notes, "실행할 수 있는 새 파일: "+some(runs))
+		s.Notes = append(s.Notes, "실행할 수 있는 새 파일: "+some(runs))
 	}
-	note(base.odd, "기준에 이 폴더에 둘 수 없는 이름의 파일이 %d개 있어 뺐습니다")
-	files := make(map[string]File, len(out))
-	for _, f := range out {
-		files[f.Path] = f
-	}
-	return set, files, nil
 }
 
 // some names the first few of paths and counts the rest.
@@ -359,18 +377,16 @@ func (b *Inbox) hash(ctx context.Context, lists ...[]found) error {
 // pair makes files of what went and what came. The same content under a new
 // name is one renamed file; of several, the one that kept its last name.
 func pair(gone, added []found) []File {
-	type content struct{ mode, id string }
-	left := map[content][]found{}
+	left := map[gitlist.Entry][]found{}
 	for _, f := range gone {
-		k := content{f.entry.Mode, f.entry.ID}
-		left[k] = append(left[k], f)
+		left[f.entry] = append(left[f.entry], f)
 	}
 	var out []File
 	taken := map[string]bool{}
 	for _, keepName := range []bool{true, false} {
 		for _, f := range added {
-			k := content{f.node.Mode(), f.sum.ID}
-			if taken[f.path] || f.sum.ID == "" {
+			k := f.now
+			if taken[f.path] || k.ID == "" {
 				continue
 			}
 			i := slices.IndexFunc(left[k], func(g found) bool { return !keepName || path.Base(g.path) == path.Base(f.path) })
@@ -380,12 +396,12 @@ func pair(gone, added []found) []File {
 			g := left[k][i]
 			left[k] = slices.Delete(left[k], i, i+1)
 			taken[f.path] = true
-			out = append(out, File{Path: f.path, OldPath: g.path, Kind: Renamed, old: g.entry})
+			out = append(out, File{Path: f.path, OldPath: g.path, Kind: Renamed, old: g.entry, new: f.now})
 		}
 	}
 	for _, f := range added {
 		if !taken[f.path] {
-			out = append(out, File{Path: f.path, Kind: Added})
+			out = append(out, File{Path: f.path, Kind: Added, new: f.now})
 		}
 	}
 	for _, fs := range left {

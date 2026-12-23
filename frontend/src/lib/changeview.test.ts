@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ChangeSides, FileData } from "./bridge/types";
-import { hunks, paneLines, placeOf, type PaneLine } from "./changeview";
+import { hunks, paneLines, placeNow, placeOf, sinceView, type PaneLine } from "./changeview";
 import { diffLines } from "./linediff";
+import { rowsOf } from "./readstate";
+import { sha256 } from "./sha256";
 import { Painted, plain } from "./paint";
 import { eagerLanguage } from "./cm/langs";
 import { splitFile } from "./units";
@@ -77,5 +79,39 @@ describe("colours", () => {
   });
   it("shows signs that hide or turn text", () => {
     expect(plain("a\u202eb<b>", "")).toEqual([{ text: "a", cls: "" }, { text: "•202e", cls: "hidden-char" }, { text: "b<b>", cls: "" }]);
+  });
+});
+
+describe("from a commit to the file of now", () => {
+  const { c } = of(A, A.replace("a();", "b();"), "fill"), then = A.replace("a();", "b();");
+  const go = (now: string) => placeNow("a.rs", c, 5, then, now);
+  it("the same line, the declaration, or the top of the file, and says which", () => {
+    expect(go(then)).toEqual({ line: 5, found: true, differs: false });
+    expect(go(then.replace(/\n/g, "\r\n")).differs).toBe(false); // git may have changed the line ends
+    expect(go("// new\n" + then)).toEqual({ line: 6, found: true, differs: true });
+    expect(go("// new\n" + A.replace("a();", "z();"))).toEqual({ line: 5, found: true, differs: true }); // where fn fill begins
+    expect(go("fn other() {}\n")).toEqual({ line: 1, found: false, differs: true });
+    expect(placeNow("a.rs", c, 1, null, then)).toEqual({ line: 4, found: true, differs: true }); // taken out by the commit, there again
+  });
+  it("a text without declarations goes by its line", () => {
+    const u = splitFile("a.md", "a\nb\n", "a\nc\n").changes[0];
+    expect(placeNow("a.md", u, 2, "a\nc\n", "x\na\nc\n")).toEqual({ line: 3, found: true, differs: true });
+    expect(placeNow("a.md", u, 2, "a\nc\n", "x\n")).toEqual({ line: 1, found: false, differs: true });
+  });
+});
+
+describe("a kept text that is not the one that was read", () => {
+  const marks = (text: string) => ({ "fn b": { hashes: [splitFile("a.rs", null, text).changes.find((c) => c.key === "fn b")!.new!.hash], base: "b" } });
+  it("is not used for a declaration that is gone", () => {
+    const read = "fn a() {}\nfn b() { 1 }\n", now = "fn a() {}\n", u = splitFile("a.rs", now, now), m = marks(read);
+    const [row] = rowsOf(u, m, "b", "t");
+    const go = (kept: string) => sinceView("a.rs", row, m["fn b"].hashes, kept, u, sides(now, now));
+    expect([row.state, typeof go(read), typeof go(read.replace("1", "2")), typeof go(now)]).toEqual(["gone", "object", "string", "string"]);
+  });
+  it("nor for a file that is one row", () => {
+    const [row] = rowsOf(null, { "": { hashes: [sha256("a\n")], base: "b" } }, "b", sha256("c\n"));
+    const go = (kept: string | null, s = sides("x\n", "c\n")) => sinceView("a.txt", row, [sha256("a\n")], kept, null, s);
+    expect([row.state, typeof go("a\n"), typeof go("b\n"), typeof go(null)]).toEqual(["again", "object", "string", "string"]);
+    expect(go("a\n", { ...sides("x\n", "c\n"), newLink: "/etc/x" })).toContain("글이 아니라"); // what a link points at is not compared
   });
 });

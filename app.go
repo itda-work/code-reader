@@ -208,22 +208,42 @@ func (a *App) SetChatPanel(p settings.ChatPanel) (settings.ChatPanel, error) {
 // Changes tells what differs between base and the folder ("": the stored base, or HEAD).
 func (a *App) Changes(base string) (changes.Set, error) { return a.core.Changes(base) }
 
-// RecentCommits lists the commits that may be chosen as the base.
-func (a *App) RecentCommits() ([]changes.CommitRow, error) { return a.core.RecentCommits() }
+// CommitChanges tells what commits, newest first, changed together.
+func (a *App) CommitChanges(commits []string) (changes.Set, error) {
+	return a.core.CommitChanges(commits)
+}
 
-// ChangeText gives both sides of a file of the last Changes.
+// RecentCommits lists the last commits: 100, or 1,000 with more.
+func (a *App) RecentCommits(more bool) ([]changes.CommitRow, error) {
+	return a.core.RecentCommits(more)
+}
+
+// ChangeText gives both sides of a file of the last Changes or CommitChanges.
 func (a *App) ChangeText(set int, path string) (changes.Sides, error) {
 	return a.core.ChangeText(set, path)
 }
 
-// ReadMarks gives what was read of each of these files.
-func (a *App) ReadMarks(paths []string) (map[string]readmarks.FileMarks, error) {
-	return a.core.ReadMarks(paths)
+// ReadMarks gives what was read of each of these files, for what set compares.
+func (a *App) ReadMarks(set int, paths []string) (map[string]readmarks.FileMarks, error) {
+	return a.core.ReadMarks(set, paths)
 }
 
-// SetRead saves which declarations of path are read ("saved" or "stale").
-func (a *App) SetRead(set int, path, token string, units map[string][]string) (string, error) {
-	return a.core.SetRead(set, path, token, units)
+// ReadText gives a file as it was when its declaration key was last marked read,
+// or null.
+func (a *App) ReadText(set int, path, key string) (*string, error) {
+	return a.core.ReadText(set, path, key)
+}
+
+// KeptTexts tells how much is kept of what was read.
+func (a *App) KeptTexts() (changes.Kept, error) { return a.core.KeptTexts() }
+
+// ClearTexts deletes the texts kept for this work tree, or all.
+func (a *App) ClearTexts(all bool) error { return a.core.ClearTexts(all) }
+
+// SetRead saves which declarations of path are read ("saved" or "stale"); undo
+// takes the last marks of them back.
+func (a *App) SetRead(set int, path, token string, units map[string][]string, undo bool) (string, error) {
+	return a.core.SetRead(set, path, token, units, undo)
 }
 
 // SetBase stores the base.

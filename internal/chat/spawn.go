@@ -17,6 +17,7 @@ type launch struct {
 	bin      string   // absolute path of the user's Claude Code
 	path     []string // folders for PATH, none of them inside the opened folder
 	root     string   // the opened folder
+	data     string   // the app's data folder, which stays closed
 	model    string   // "" for Claude Code's own default
 	language string   // of the answers
 	resume   string   // session to go on with, "" for a new one
@@ -61,7 +62,15 @@ func options(l launch) ([]string, error) {
 		"--settings", sessionSettings,
 		"--append-system-prompt", systemPrompt(l.language),
 	}
-	args = append(append(args, "--disallowedTools"), denyRules()...)
+	data, err := dataName(l.root, l.data)
+	if err != nil {
+		return nil, err
+	}
+	var more []string
+	if data != "" {
+		more = []string{data}
+	}
+	args = append(append(args, "--disallowedTools"), denyRules(more...)...)
 	if l.model != "" {
 		if !modelName.MatchString(l.model) {
 			return nil, errModel

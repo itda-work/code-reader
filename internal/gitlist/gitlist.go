@@ -240,7 +240,7 @@ func checkArgs(args []string) (needsTrust bool, err error) {
 		return true, nil
 	case len(args) == 4 && slices.Equal(args[:3], lsTreeArgs) && isHash(args[3]),
 		len(args) == 3 && slices.Equal(args[:2], catBlobArgs) && isHash(args[2]),
-		len(args) == len(logArgs)+2 && slices.Equal(args[:len(logArgs)], logArgs) &&
+		len(args) == len(logArgs)+2 && (slices.Equal(args[:len(logArgs)], logArgs) || slices.Equal(args[:len(logArgs)], moreLogArgs)) &&
 			isHash(args[len(logArgs)]) && args[len(logArgs)+1] == "--":
 		return true, nil
 	case len(args) > 0 && args[0] == "blame":

@@ -23,6 +23,7 @@
   import ChangeInbox from "./components/ChangeInbox.svelte";
   import ChangePane from "./components/ChangePane.svelte";
   import { Changes } from "./lib/changes.svelte";
+  import { placeNow, textOf } from "./lib/changeview";
   import {
     answerKey, centre, needed, ROOT, select as selectNode, showMore, toggle as toggleNode, type GraphView, type RelKind, type VNode,
   } from "./lib/graph";
@@ -177,7 +178,7 @@
   let selected = $state<ChatContext["selection"]>(null);
 
   // the change inbox (⌘0): it takes the tree's place, its pane the code's
-  const changes = new Changes(backend, { say });
+  const changes = new Changes(backend, { say, unsay: (msg) => notice === msg && say("") });
   let inboxRef = $state<ChangeInbox>();
   let paneRef = $state<ChangePane>();
   let sidebarBefore = true; // the side panel as it was when the inbox opened
@@ -192,6 +193,12 @@
     sidebar = true;
     await tick();
     inboxRef?.focus();
+  }
+
+  /** The menu of commits, from wherever the keys are. */
+  async function commitMenu() {
+    if (!changes.menu) await showInbox();
+    await inboxRef?.toggleMenu();
   }
 
   function hideInbox() {
@@ -215,6 +222,7 @@
 
   /** ⏎: the code of the change on screen. Its pane goes away; ⌘⏎ brings it back. */
   async function openChange() {
+    if (changes.range) return openNow();
     const it = pane;
     if (it?.t !== "row") return;
     const { path, sides, file: f } = it.entry;
@@ -225,6 +233,33 @@
     else await jumpTo({ path, start: { line, col: 0 }, end: { line, col: 0 } }, false);
     changes.pane = false;
     code.focus();
+  }
+
+  /** ⏎ on a change of a commit: the file as it is now, where the declaration is in it. */
+  async function openNow() {
+    const it = pane;
+    if (it?.t !== "row" || !it.entry.sides) return;
+    const { path, sides } = it.entry;
+    const line = paneRef?.place() ?? 1;
+    let f: FileData;
+    try {
+      f = await backend.readFile(path);
+    } catch (e) {
+      return say(`열지 못했습니다: ${(e as Error).message ?? e}`);
+    }
+    if (pane?.id !== it.id) return; // went on meanwhile
+    if (f.kind === "missing") return say("지금은 없는 파일이라 열지 않았습니다");
+    let words = "";
+    if (f.kind !== "text") await openFile(path);
+    else {
+      const to = placeNow(path, it.shown.row.change, line, textOf(sides, "new"), f.content);
+      await jumpTo({ path, start: { line: to.line, col: 0 }, end: { line: to.line, col: 0 } }, false);
+      if (to.differs) words = "지금 파일은 이 커밋과 다릅니다";
+      if (!to.found) words += ". 바뀐 곳을 지금 파일에서 찾지 못해 파일 처음을 엽니다";
+    }
+    changes.pane = false;
+    code.focus();
+    if (words) say(words);
   }
 
   /** Next, previous, mark: the change is on screen, so the keys its pane names go to it, wherever they were. */
@@ -238,17 +273,25 @@
 
   /** The inbox's keys. None is heard in the conversation or in a field. */
   function inboxKey(e: KeyboardEvent): boolean {
-    if (!repo || e.ctrlKey || quick || picker !== null || menu !== null || treeMenu !== null || changes.menu) return false;
+    if (!repo || e.ctrlKey || quick || picker !== null || menu !== null || treeMenu !== null) return false;
     const a = document.activeElement as HTMLElement | null;
     if (a?.closest("input, textarea, [contenteditable=true], .chat")) return false;
     const mods = `${e.shiftKey ? "S" : ""}${e.altKey ? "A" : ""}${e.metaKey ? "M" : ""}`;
+    // by the place of the key: with ⇧ or a Korean layout its letter is another one
+    if (mods === "SM" && e.code === "Digit0") {
+      if (!e.repeat) commitMenu();
+      return true;
+    }
+    if (changes.menu) return false;
     if (mods === "M" && e.code === "Digit0") {
       if (changes.open && a?.closest(".side, .change")) hideInbox();
       else showInbox();
       return true;
     }
     if (!changes.open) return false;
-    if ((mods === "AM" && e.key === "ArrowDown") || (mods === "" && e.key === "F7")) thenKeys(changes.step(1));
+    if (mods === "AM" && e.code === "Digit0") {
+      if (!e.repeat) changes.turn();
+    } else if ((mods === "AM" && e.key === "ArrowDown") || (mods === "" && e.key === "F7")) thenKeys(changes.step(1));
     else if ((mods === "AM" && e.key === "ArrowUp") || (mods === "S" && e.key === "F7")) thenKeys(changes.step(-1));
     else if (mods === "M" && e.key === "Enter") {
       if (!e.repeat) thenKeys(changes.markCurrent()); // a key held down reads nothing
@@ -1203,6 +1246,8 @@
       e.stopPropagation();
       return;
     }
+    // the menu of commits has ⏎, ⌥⏎, arrows and esc for itself
+    if (changes.menu && !e.metaKey && !e.ctrlKey && document.activeElement?.closest(".inbox .menu")) return;
     if (pane && codeKey(e) && !(document.activeElement as HTMLElement | null)?.closest("input, textarea, .chat")) {
       say("변경을 보는 중입니다. ⏎로 코드를 연 뒤에 쓰세요.");
       e.preventDefault();
@@ -1501,7 +1546,7 @@
           })),
         }),
         changes: () => ({
-          open: changes.open, pane: pane ? paneRef?.probe() ?? null : null, state: changes.set?.state ?? null, base: changes.set?.base ?? null,
+          open: changes.open, range: changes.range ? [changes.range.first.hash, changes.range.last.hash, changes.range.n] : null, pane: pane ? paneRef?.probe() ?? null : null, state: changes.set?.state ?? null, base: changes.set?.base ?? null,
           scanning: changes.scanning, counts: { ...changes.counts }, allRead: changes.allRead, error: changes.error, cursor: changes.cursor,
           items: changes.items.map((i) => i.t === "row" ? `${i.shown.state} ${i.entry.path} › ${[...i.shown.row.container, i.shown.row.label].join(" › ")}`
             : i.t === "file" ? `file ${i.entry.path} ${i.entry.status}` : i.t),
@@ -1619,7 +1664,7 @@
         {#if changes.open}
           <span class="tabs" role="tablist" title={repo.path}>
             <button class="tab" role="tab" aria-selected="false" title="파일 트리 (⌘1)" onclick={showTree}>파일</button>
-            <button class="tab on" role="tab" aria-selected="true" title="변경함 (⌘0)" onclick={() => inboxRef?.focus()} data-testid="change-tab">변경{changes.counts.unread ? ` ${changes.counts.unread}` : ""}</button>
+            <button class="tab on" role="tab" aria-selected="true" title={changes.range ? "커밋이 바꾼 것 (⌘0)" : "변경함 (⌘0)"} onclick={() => inboxRef?.focus()} data-testid="change-tab">{changes.range ? "커밋" : "변경"}{changes.counts.unread ? ` ${changes.counts.unread}` : ""}</button>
           </span>
         {:else}
           <span class="repo" title={repo.path}>{repo.name}</span>
@@ -1672,6 +1717,7 @@
     {#if pane}
       <div class={["change-pane", { "with-panel": !!panel || searchOpen || !!rel }]} style={rel && relHeight && !relMax ? `bottom: ${relHeight}px` : ""}>
         <ChangePane bind:this={paneRef} entry={pane.entry} shown={pane.t === "row" ? pane.shown : null} lineHeight={typo?.profile.lineHeight ?? 23}
+          since={changes.since} fromBase={changes.fromBase} commits={!!changes.range} onturn={() => changes.turn()}
           onmark={() => changes.markCurrent()} onopen={openChange} onclose={hidePane} />
       </div>
     {/if}
@@ -1735,7 +1781,7 @@
             <span><kbd>⌘P</kbd> <kbd>⇧⌘O</kbd> 파일 빠른 열기</span>
             <span><kbd>⌥⌘O</kbd> 심볼 빠른 열기</span>
             <span><kbd>⌘1</kbd> 파일 트리 (트리에서 다시 누르면 접기)</span>
-            <span><kbd>⌘0</kbd> 변경함: 바뀐 것을 선언 단위로 읽기</span>
+            <span><kbd>⌘0</kbd> 변경함: 바뀐 것을 선언 단위로 읽기 · <kbd>⇧⌘0</kbd> 기준이나 커밋 고르기</span>
             <span><kbd>⌘[</kbd> <kbd>⌘]</kbd> 뒤로·앞으로</span>
             <span><kbd>⌘F</kbd> 파일 안 찾기 · <kbd>⇧⌘F</kbd> 폴더 본문 검색</span>
             <span><kbd>⌘B</kbd> 또는 <kbd>⌘</kbd>클릭 정의로 · <kbd>⌥⌘B</kbd> 구현 · <kbd>⌥F7</kbd> 사용처 · <kbd>⌘F12</kbd> 개요</span>

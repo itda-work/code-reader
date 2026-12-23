@@ -56,15 +56,16 @@ type Question struct {
 // Attached says what goes with a question, for the screen to show.
 type Attached struct {
 	Path     string `json:"path"`
-	Secret   bool   `json:"secret"` // on the list of secret files: nothing goes along
+	Secret   bool   `json:"secret"` // a secret file, or one of the app's own data: nothing goes along
 	Visible  *Lines `json:"visible"`
 	Selected *Lines `json:"selected"`
 	Bytes    int    `json:"bytes"` // of the selected text
 	Cut      bool   `json:"cut"`   // only the first MaxSelection bytes go
 }
 
-// Attach works out what would go with q, and the selected text itself.
-func Attach(r *repo.Repo, q Question) (Attached, string, error) {
+// Attach works out what would go with q, and the selected text itself. data is
+// the app's data folder.
+func Attach(r *repo.Repo, data string, q Question) (Attached, string, error) {
 	if q.Path == "" {
 		return Attached{}, "", nil
 	}
@@ -72,7 +73,7 @@ func Attach(r *repo.Repo, q Question) (Attached, string, error) {
 	if err != nil {
 		return Attached{}, "", err
 	}
-	if secretFile(r, name) {
+	if secretFile(r, data, name) {
 		return Attached{Path: name, Secret: true}, "", nil
 	}
 	out := Attached{Path: name}
@@ -116,13 +117,16 @@ func Attach(r *repo.Repo, q Question) (Attached, string, error) {
 }
 
 // secretFile checks the name and, for a link, where it leads.
-func secretFile(r *repo.Repo, name string) bool {
+func secretFile(r *repo.Repo, data, name string) bool {
 	if Secret(name) {
 		return true
 	}
 	real, err := filepath.EvalSymlinks(filepath.Join(r.Path(), name))
 	if err != nil {
 		return false // not there, or refused by Read
+	}
+	if _, ok := within(data, real); ok {
+		return true
 	}
 	rel, err := filepath.Rel(r.Path(), real)
 	if err != nil || strings.HasPrefix(rel, "..") {
@@ -168,7 +172,7 @@ func upto16(s string, col int) string { return s[:at16(s, col)] }
 //
 // The message always starts with "[", never with the user's text: Claude Code
 // takes a message that starts with "/" for a command.
-func compose(r *repo.Repo, q Question) (Attached, string, error) {
+func compose(r *repo.Repo, data string, q Question) (Attached, string, error) {
 	text := strings.TrimSpace(q.Text)
 	switch {
 	case text == "":
@@ -176,7 +180,7 @@ func compose(r *repo.Repo, q Question) (Attached, string, error) {
 	case len(text) > maxQuestion:
 		return Attached{}, "", ErrTooLong
 	}
-	att, sel, err := Attach(r, q)
+	att, sel, err := Attach(r, data, q)
 	if err != nil {
 		return att, "", err
 	}

@@ -57,6 +57,7 @@ e2e: frontend
 	zsh tools/e2e/lock.sh lock-$(STAMP)
 	zsh tools/e2e/chat.sh chat-$(STAMP)
 	zsh tools/e2e/changes.sh changes-$(STAMP)
+	zsh tools/e2e/commits.sh commits-$(STAMP)
 	zsh tools/e2e/dev.sh dev-$(STAMP)
 
 size: frontend
@@ -65,5 +66,6 @@ size: frontend
 	zsh tools/size/relations.sh relations-$(STAMP)
 	zsh tools/size/reading.sh reading-$(STAMP)
 	zsh tools/size/changes.sh changes-$(STAMP)
+	zsh tools/size/commits.sh commits-$(STAMP)
 	zsh tools/size/modules.sh modules-rust-$(STAMP) rust
 	zsh tools/size/modules.sh modules-python-$(STAMP) python

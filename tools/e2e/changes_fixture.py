@@ -65,9 +65,12 @@ NEW = {
 }
 
 
-def git(root: Path, *args: str) -> str:
+def git(root: Path, *args: str, at: int | None = None) -> str:
+    """at: the time a commit gets, so that a list of them has one order"""
     # gc would go on in the background after a large commit, in the way of what is timed
     env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    if at is not None:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"{at} +0900"
     return subprocess.run(["git", "-C", str(root), "-c", "user.name=A &amp; B", "-c", "user.email=agent@example.invalid",
                            "-c", "gc.auto=0", *args],
                           env=env, check=True, capture_output=True, text=True).stdout.strip()

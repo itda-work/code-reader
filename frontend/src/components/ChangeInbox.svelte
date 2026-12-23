@@ -3,9 +3,13 @@
   // rows in view are rendered. Keyboard: ↑↓ move (the change shows beside),
   // ⏎ opens it in the code, Space turns the change pane's page. The keys that
   // work from everywhere are in App.svelte.
+  //
+  // The menu at the top chooses what is read: from a commit to the work tree,
+  // or what one commit, or several that follow each other, changed. The kept
+  // texts are deleted there too, so it opens whatever the folder is.
   import { tick, untrack } from "svelte";
-  import { needsReading, type Changes, type Entry, type Item, type Shown } from "../lib/changes.svelte";
-  import { nameEnds, stateWords } from "../lib/changewords";
+  import { FIRST_COMMITS, needsReading, type Changes, type Entry, type Item, type Shown } from "../lib/changes.svelte";
+  import { nameEnds, shortHash as short, sizeWords, stateWords } from "../lib/changewords";
 
   interface Props {
     changes: Changes;
@@ -23,7 +27,17 @@
   let height = $state(400);
   let el = $state<HTMLDivElement>();
   let menuBox = $state<HTMLDivElement>();
+  // the commits chosen in the menu: from the one the keys are on to the other end
   let pick = $state(0);
+  let far = $state(0);
+  /** the delete button the keys are on */
+  let about = $state<"" | "here" | "all">("");
+  /** deleting all was asked for once; the second time does it */
+  let sure = $state(false);
+  /** where the pointer was last: a list that moves under a still pointer chooses nothing */
+  let pointer = "";
+  const several = $derived(Math.abs(pick - far) + 1);
+  const chosen = (i: number) => i >= Math.min(pick, far) && i <= Math.max(pick, far);
 
   const items = $derived(changes.items);
   const first = $derived(Math.max(0, Math.floor(scrollTop / ROW) - 10));
@@ -31,6 +45,10 @@
   const at = $derived(items.findIndex((i) => i.id === changes.cursor));
   const c = $derived(changes.counts);
   const set = $derived(changes.set);
+  const range = $derived(changes.range);
+  /** there is a base, or one to choose */
+  const known = $derived(set?.state === "ok" || set?.state === "noBase");
+  const reading = $derived(new Set(range?.all.map((k) => k.hash)));
 
   export function focus() {
     el?.focus();
@@ -119,6 +137,10 @@
       case " ":
         onpage(e.shiftKey ? -1 : 1);
         break;
+      case "Escape": // with the change pane open it closes that (App.svelte)
+        if (!range) return;
+        toWork();
+        break;
       default:
         return;
     }
@@ -126,16 +148,20 @@
   }
 
   // ---- the base ----
-  const short = (h: string) => h.slice(0, 7);
   const day = (at: number) => new Date(at * 1000).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 
-  async function toggleMenu() {
-    pick = 0;
-    changes.openMenu();
-    if (changes.menu) {
-      await tick();
-      menuBox?.focus();
-    }
+  export async function toggleMenu() {
+    pick = far = 0;
+    about = pointer = "";
+    sure = false;
+    const opened = changes.openMenu();
+    if (!changes.menu) return el?.focus();
+    await tick();
+    menuBox?.focus();
+    const i = await opened;
+    pick = far = i;
+    await tick();
+    menuBox?.querySelector(".commit.at")?.scrollIntoView({ block: "center" });
   }
   function closeMenu() {
     changes.menu = false;
@@ -147,19 +173,81 @@
     changes.setBase(h);
     el?.focus();
   }
+  /** What the chosen commits changed, and nothing after them. */
+  function readChosen() {
+    const all = changes.commits?.slice(Math.min(pick, far), Math.max(pick, far) + 1);
+    if (!all?.length) return;
+    changes.readCommits(all);
+    el?.focus();
+  }
+  function toWork() {
+    changes.toWork();
+    el?.focus();
+  }
+  function pointAt(e: MouseEvent, i: number) {
+    const was = pointer;
+    pointer = `${e.screenX},${e.screenY}`;
+    if (was && was !== pointer && several === 1 && !e.shiftKey) pick = far = i;
+  }
+  function clickCommit(e: MouseEvent, i: number) {
+    if (e.shiftKey) pick = i;
+    else if (several > 1) pick = far = i; // several were chosen: a click ends that, and does not move the base unasked
+    else choose(i);
+  }
+  async function more() {
+    const at = changes.commits?.[pick]?.hash;
+    menuBox?.focus(); // the button goes away
+    await changes.listMore();
+    const i = changes.commits?.findIndex((k) => k.hash === at) ?? -1;
+    if (several === 1) pick = far = Math.max(0, i);
+  }
+  async function clear(e: MouseEvent, all: boolean) {
+    if (e.detail > 1) return; // the second half of a double click
+    if (all && !sure) {
+      (e.currentTarget as HTMLElement).focus(); // a click alone does not, in this web view
+      sure = true;
+      return;
+    }
+    menuBox?.focus();
+    await changes.clearTexts(all);
+  }
+  /** The web view does not go to buttons with Tab by itself. */
+  function nextStop(dir: 1 | -1) {
+    const stops = [menuBox!, ...menuBox!.querySelectorAll<HTMLElement>(".texts button:not(:disabled)")];
+    const i = Math.max(0, stops.indexOf(document.activeElement as HTMLElement));
+    stops[(i + dir + stops.length) % stops.length].focus();
+  }
   function menuKey(e: KeyboardEvent) {
     const n = changes.commits?.length ?? 0;
-    if (e.key === "Escape") closeMenu();
-    else if (e.key === "ArrowDown") pick = Math.min(n - 1, pick + 1);
-    else if (e.key === "ArrowUp") pick = Math.max(0, pick - 1);
-    else if (e.key === "Enter") choose(pick);
-    else return;
+    const go = (to: number) => {
+      pick = Math.min(Math.max(0, n - 1), Math.max(0, to));
+      if (!e.shiftKey) far = pick;
+    };
+    if (e.metaKey || e.ctrlKey) return;
+    const button = (e.target as HTMLElement).closest("button");
+    if (button && e.key.startsWith("Arrow")) menuBox?.focus();
+    if (e.key === "Escape") sure ? (sure = false) : closeMenu();
+    else if (e.key === "Tab") nextStop(e.shiftKey ? -1 : 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(n - 1);
+    else if (e.key === "ArrowDown") {
+      if (pick >= n - 1 && n >= FIRST_COMMITS && !changes.more) more();
+      else go(pick + 1);
+    }
+    else if (e.key === "ArrowUp") go(pick - 1);
+    else if (e.key === "Enter") {
+      if (button && !e.repeat && !e.altKey) return; // the button's own; held down it is one press
+      if (button || e.repeat) {}
+      else if (e.altKey || several > 1) readChosen();
+      else choose(pick);
+    } else return;
     e.preventDefault();
     e.stopPropagation();
-    tick().then(() => menuBox?.querySelector(".commit.sel")?.scrollIntoView({ block: "nearest" }));
+    tick().then(() => menuBox?.querySelector(".commit.at")?.scrollIntoView({ block: "nearest" }));
   }
 
   // ---- words ----
+  const failed = $derived(range ? "이 커밋이 바꾼 것을 알 수 없습니다" : "바뀐 것을 찾지 못했습니다");
   function tally(e: Entry): string {
     if (e.status === "left") return "더는 다르지 않음";
     if (e.status === "failed") return "읽지 못함";
@@ -193,44 +281,87 @@
   {#if before}<span class="dir">{before}</span>{/if}<span class="head">{ends[0]}</span><span class="end">{ends[1]}</span>
 {/snippet}
 
-<div class="inbox" data-testid="change-inbox">
-  {#if set?.state === "ok" || set?.state === "noBase"}
-    <div class="base">
-      <button class="pick" onclick={toggleMenu} title="무엇부터의 변경을 볼지 고르기" aria-expanded={changes.menu} data-testid="change-base">
-        {#if set.state === "noBase"}기준을 고르세요{:else if set.base}기준 <code>{short(set.base)}</code>{:else}기준 없음{/if} ▾
+<div class={["inbox", { "of-commits": range }]} data-testid="change-inbox">
+  {#if range}
+    <div class="base" data-testid="change-range">
+      <button class="pick" onclick={toggleMenu} title="무엇을 읽을지 고르기 (⇧⌘0)" aria-expanded={changes.menu} data-testid="change-base">
+        {#if range.n > 1 && (set?.state === "failed" || changes.error)}고른 커밋 {range.n}개{:else if range.n > 1}커밋 {range.n}개 <code>{short(range.first.hash)}…{short(range.last.hash)}</code>{:else}커밋 <code>{short(range.last.hash)}</code>{/if} ▾
       </button>
-      {#if set.state === "ok"}
-        <span class="dim" data-testid="change-ahead">
-          {#if !set.base}커밋이 없어 모두 새 파일입니다{:else if set.ahead > 0}기준 뒤 커밋 {set.ahead}개{:else if set.ahead < 0}기준이 최근 커밋 100개 안에 없습니다{/if}
-        </span>
-      {/if}
-      <span class="grow"></span>
       {#if changes.scanning}<span class="spin" title="바뀐 것을 찾는 중"></span>{/if}
+      <button class="back" onclick={toWork} title="작업 트리의 변경함으로 돌아가기 (변경 면이 닫힌 목록에서 esc)" data-testid="change-to-work">작업 트리로</button>
+      <span class="subject" title={range.n > 1 ? `${range.first.subject}\n…\n${range.last.subject}` : range.last.subject}>{range.last.subject || "(제목 없음)"}</span>
     </div>
-    {#if changes.menu}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="backdrop" onmousedown={closeMenu}></div>
-      <div class="menu" bind:this={menuBox} tabindex="-1" role="listbox" aria-label="기준 커밋" onkeydown={menuKey} data-testid="change-commits">
-        {#if !changes.commits}
-          <p class="note"><span class="spin"></span> 커밋을 읽는 중…</p>
-        {:else if !changes.commits.length}
-          <p class="note">커밋이 없습니다.</p>
-        {:else}
-          {#each changes.commits as k, i (k.hash)}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <div class={["commit", { sel: i === pick, now: k.hash === set.base }]} role="option" aria-selected={i === pick} tabindex="-1"
-              title={`${k.hash}\n${k.author}`} onmousemove={() => (pick = i)} onclick={() => choose(i)}>
-              <span class="subject">{#if i === 0}<b>여기서 새로 시작</b>{" · "}{/if}{k.subject || "(제목 없음)"}</span>
-              <span class="dim"><code>{short(k.hash)}</code>{k.hash === set.base ? " · 지금 기준" : ""} · {day(k.at)} · {k.author}</span>
-            </div>
-          {/each}
-        {/if}
-      </div>
+  {:else}
+  <div class="base">
+    <button class="pick" onclick={toggleMenu} title={known ? "무엇부터의 변경을 볼지 고르기 (⇧⌘0)" : "읽은 글 사본의 크기를 보고 지우기 (⇧⌘0)"} aria-expanded={changes.menu} data-testid="change-base">
+      {#if !set && !changes.error}기준{:else if !known}읽은 글 사본{:else if set?.state === "noBase"}기준을 고르세요{:else if set?.base}기준 <code>{short(set.base)}</code>{:else}기준 없음{/if} ▾
+    </button>
+    {#if set?.state === "ok"}
+      <span class="dim" data-testid="change-ahead">
+        {#if !set.base}커밋이 없어 모두 새 파일입니다{:else if set.ahead > 0}기준 뒤 커밋 {set.ahead}개{:else if set.ahead < 0}기준이 최근 커밋 100개 안에 없습니다{/if}
+      </span>
     {/if}
+    <span class="grow"></span>
+    {#if changes.scanning}<span class="spin" title="바뀐 것을 찾는 중"></span>{/if}
+  </div>
+  {/if}
+  {#if changes.menu}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="backdrop" onmousedown={closeMenu}></div>
+    <div class="menu" bind:this={menuBox} tabindex="-1" role="listbox" aria-label="커밋" aria-multiselectable="true" onkeydown={menuKey} data-testid="change-commits">
+      {#if changes.commits?.length}
+      <p class="help" data-testid="change-menu-help">
+        {#if several > 1}
+          <span><kbd>⏎</kbd> 고른 커밋 {several}개가 바꾼 것만</span><span><kbd>↑</kbd><kbd>↓</kbd> 하나만 고르기</span>
+        {:else}
+          <span><kbd>⏎</kbd> 여기부터 작업 트리까지</span><span><kbd>⌥⏎</kbd> 이 커밋이 바꾼 것만</span><span><kbd>⇧↑</kbd><kbd>⇧↓</kbd> 이어진 여러 커밋 고르기</span>
+        {/if}
+      </p>
+      {/if}
+      <div class="commits">
+      {#if changes.noCommits}
+        <p class="note" data-testid="change-no-commits">{changes.noCommits}</p>
+      {:else if !changes.commits}
+        <p class="note"><span class="spin"></span> 커밋을 읽는 중…</p>
+      {:else if !changes.commits.length}
+        <p class="note">커밋이 없습니다.</p>
+      {:else}
+        {#each changes.commits as k, i (k.hash)}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <div class={["commit", { sel: chosen(i), at: i === pick }]} role="option" aria-selected={chosen(i)} tabindex="-1"
+            title={`${k.hash}\n${k.author}`} onmousemove={(e) => pointAt(e, i)} onclick={(e) => clickCommit(e, i)}>
+            <span class="subject">{#if i === 0}<b>여기서 새로 시작</b>{" · "}{/if}{k.subject || "(제목 없음)"}</span>
+            <span class="dim"><code>{short(k.hash)}</code>{#if reading.has(k.hash)}{" · "}<b class="now">읽는 중</b>{:else if !range && k.hash === set?.base}{" · "}<b class="now">지금 기준</b>{/if}{#if changes.done.has(k.hash)}{" · "}<b class="done">다 읽음</b>{/if}{k.parents.length > 1 ? " · 병합" : ""} · {day(k.at)} · {k.author}</span>
+            {#if i === pick}
+              <button class="only" tabindex="-1" onclick={(e) => { e.stopPropagation(); readChosen(); }} data-testid="change-only">{several > 1 ? `이 커밋 ${several}개` : "이 커밋만"}</button>
+            {/if}
+          </div>
+        {/each}
+        {#if !changes.more && changes.commits.length >= FIRST_COMMITS}
+          <button class="more" tabindex="-1" onclick={more} data-testid="change-more">더 보기</button>
+        {/if}
+      {/if}
+      </div>
+      {#if changes.sizes}
+        <div class="texts" data-testid="change-texts">
+          <span class="wide">읽은 글 사본 {sizeWords(changes.sizes.here)} · 모든 저장소 {sizeWords(changes.sizes.all)}</span>
+          <button tabindex="-1" class={{ on: about === "here" }} disabled={!changes.sizes.here} onclick={(e) => clear(e, false)} onfocus={() => (about = "here")} onblur={() => (about = "")}
+            title="이 저장소에서 읽은 글의 사본을 지웁니다">지우기</button>
+          <button tabindex="-1" class={{ sure, on: about === "all" }} disabled={!changes.sizes.all} onclick={(e) => clear(e, true)} onfocus={() => (about = "all")} onblur={() => { about = ""; sure = false; }}
+            title="모든 저장소에서 읽은 글의 사본을 지웁니다">{sure ? "정말 모두 지우기" : "모두 지우기"}</button>
+          {#if changes.sizes.all && !about}<span><kbd>⇥</kbd> 지우는 단추로</span>{/if}
+          <span class="wide" role="status" data-testid="change-texts-help">
+            {#if sure}모든 저장소의 사본 {sizeWords(changes.sizes.all)}를 지우며 되돌릴 수 없습니다. <kbd>⏎</kbd> 한 번 더 누르면 지웁니다. <kbd>esc</kbd> 그만두기{:else}
+            {#if about === "here"}<kbd>⏎</kbd> 이 저장소의 사본 {sizeWords(changes.sizes.here)}를 지웁니다.{:else if about === "all"}<kbd>⏎</kbd> 모든 저장소의 사본 {sizeWords(changes.sizes.all)}를 지울지 묻습니다.{/if}
+            지워도 읽음 표시는 남습니다. 읽은 뒤 바뀐 줄만 따로 볼 수 없게 됩니다.{/if}
+          </span>
+        </div>
+      {/if}
+    </div>
   {/if}
 
   {#if changes.error}
-    <p class="note error">바뀐 것을 찾지 못했습니다: {changes.error} <button onclick={() => changes.rescan()}>다시</button></p>
+    <p class="note error">{failed}: {changes.error} <button onclick={() => changes.rescan()}>다시</button></p>
   {/if}
   {#if !set}
     {#if !changes.error}<p class="note"><span class="spin"></span> 바뀐 것을 찾는 중…</p>{/if}
@@ -247,13 +378,14 @@
       <button onclick={toggleMenu}>기준 고르기</button>
     </div>
   {:else if set.state === "failed"}
-    <p class="note error">바뀐 것을 찾지 못했습니다: {set.reason} <button onclick={() => changes.rescan()}>다시</button></p>
+    <p class="note error" data-testid="change-failed">{failed}: {set.reason} <button onclick={() => changes.rescan()}>다시</button></p>
+    {#each set.notes as n}<p class="line dim">{n}</p>{/each}
   {:else}
     <div class="counts" data-testid="change-counts">
       {#if changes.allRead && (c.read || c.folded)}
-        <b class="done" data-testid="change-all-read">모두 읽었습니다</b>{#if c.read}<span>읽음 {c.read}</span>{/if}
+        <b class="done" data-testid="change-all-read">{changes.doneWords}</b>{#if c.read}<span>읽음 {c.read}</span>{/if}
       {:else if changes.allRead}
-        <span>기준 뒤로 바뀐 것이 없습니다</span>
+        <span>{range ? "바뀐 것이 없습니다" : "기준 뒤로 바뀐 것이 없습니다"}</span>
       {:else}
         <span>안 읽음 <b>{c.unread}</b></span><span>읽음 {c.read}</span><span class={{ warn: c.unknown }}>알 수 없음 {c.unknown}</span>
         {#if c.waiting}<span>아직 나누지 않은 파일 {c.waiting}개</span>{/if}
@@ -325,8 +457,19 @@
   .counts b {
     color: var(--fg);
   }
-  .counts .done {
+  .counts .done,
+  .commit .done {
     color: #95f38b;
+  }
+  .commit .now {
+    color: var(--fg);
+  }
+  .texts .sure {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+  .texts .on {
+    outline: 2px solid var(--accent);
   }
   .line {
     margin: 0;
@@ -359,16 +502,84 @@
     left: 6px;
     right: 6px;
     z-index: 20;
-    max-height: min(420px, 80%);
+    display: flex;
+    flex-direction: column;
+    max-height: min(480px, 85%);
     padding: 4px;
-    overflow: auto;
     background: #2b2d3a;
     border: 1px solid #44475a;
     border-radius: 6px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
     outline: none;
   }
+  .help,
+  .texts {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px;
+    margin: 0;
+    padding: 4px 8px 6px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+  .texts {
+    gap: 4px 6px;
+    padding: 6px 8px 4px;
+    border-top: 1px solid #44475a;
+  }
+  .texts .wide {
+    flex-basis: 100%;
+  }
+  .texts button,
+  .more {
+    padding: 0 6px;
+    font-size: 11px;
+    line-height: 18px;
+  }
+  button:disabled {
+    opacity: 0.5;
+  }
+  .commits {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+  .more {
+    display: block;
+    margin: 4px 8px;
+  }
+  .only {
+    position: absolute;
+    right: 6px;
+    bottom: 3px;
+    padding: 0 6px;
+    font-size: 11px;
+    line-height: 16px;
+  }
+  .of-commits .base {
+    column-gap: 2px;
+    padding-bottom: 4px;
+    background: #2f3350;
+    box-shadow: inset 3px 0 0 #bd93f9;
+  }
+  .of-commits .base .subject {
+    flex-basis: 100%;
+    overflow: hidden;
+    color: var(--fg);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .back {
+    margin-left: auto;
+    padding: 0 6px;
+    font-size: 11px;
+    line-height: 18px;
+  }
   .commit {
+    position: relative;
     display: flex;
     flex-direction: column;
     padding: 3px 8px;
@@ -378,6 +589,12 @@
   }
   .commit.sel {
     background: #3b4a6b;
+  }
+  .commit.sel.at {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .commit.at .dim {
+    padding-right: 84px;
   }
   .commit.sel .dim {
     color: var(--muted);

@@ -1,9 +1,11 @@
 // What the change pane draws for one row of the inbox: the lines of a
 // declaration with the removed ones in their place, or, for a file nobody
 // split, its changed lines with a little around them. No DOM here.
-import type { ChangeSides } from "./bridge/types";
-import { diffLines, type DiffLine } from "./linediff";
-import type { FileUnits, Unit, UnitChange } from "./units";
+import type { ChangeSides, FileData } from "./bridge/types";
+import { diffLines, matchLines, type DiffLine } from "./linediff";
+import { sinceRead, type Row } from "./readstate";
+import { sha256 } from "./sha256";
+import { splitFile, TooLarge, type FileUnits, type Unit, type UnitChange } from "./units";
 
 export interface PaneLine {
   kind: "same" | "old" | "new" | "gap";
@@ -135,4 +137,57 @@ export function placeOf(lines: PaneLine[], c: UnitChange | null, units: FileUnit
     if (u) return u.to;
   }
   return 1;
+}
+
+/** A row against the text it was read in: what paneLines takes. */
+export interface SinceView {
+  change: UnitChange | null;
+  units: FileUnits | null;
+  sides: ChangeSides;
+}
+
+/**
+ * The change of a row since it was read, or in words why it cannot be told.
+ * kept: the text the core kept with the mark that holds these hashes.
+ */
+export function sinceView(path: string, row: Row, hashes: string[], kept: string | null, units: FileUnits | null, sides: ChangeSides): SinceView | string {
+  if (kept === null) return "읽은 글의 사본이 남아 있지 않아 읽은 뒤 바뀐 줄을 따로 보일 수 없습니다.";
+  const old: FileData = { path, kind: "text", size: kept.length, content: kept, invalidUtf8: false, invalidBytes: 0, lineEnding: "", hash: "", modTime: 0 };
+  const s: ChangeSides = { ...sides, state: "ok", reason: "", old, oldLink: "" };
+  const now = textOf(s, "new");
+  if (s.new && now === null) return "지금은 글이 아니라 읽은 글과 견줄 수 없습니다.";
+  const other = "남은 사본의 것이 읽음으로 표시한 그것인지 확실하지 않아 읽은 뒤 바뀐 줄을 따로 보일 수 없습니다.";
+  // the mark of a whole text is the hash of its bytes
+  if (!row.key) return hashes.includes(sha256(kept)) ? { change: null, units: null, sides: s } : other;
+  try {
+    const u = splitFile(path, kept, now);
+    const change = sinceRead(row, hashes, u, units);
+    return change ? { change, units: u, sides: s } : other;
+  } catch (e) {
+    if (!(e instanceof TooLarge)) throw e;
+    return `${e.message} 선언으로 나누지 않으므로 읽은 뒤 바뀐 줄을 따로 보일 수 없습니다.`;
+  }
+}
+
+/**
+ * Where a row of a commit is in the file as it is now. line: its place in the
+ * text of the commit. found: the declaration, or for a file without any the
+ * line, is still there; differs: the file has another text than the commit.
+ */
+export function placeNow(path: string, c: UnitChange | null, line: number, then: string | null, now: string): { line: number; found: boolean; differs: boolean } {
+  const a = then === null ? [] : linesOf(then), b = linesOf(now);
+  const differs = then === null || a.length !== b.length || a.some((l, i) => l !== b[i]);
+  if (!differs) return { line, found: true, differs };
+  const same = matchLines(a, b).indexOf(line - 1) + 1;
+  const u = c && (c.new ?? c.old)!;
+  if (!u || u.kind === "file") return { line: same || 1, found: same > 0, differs };
+  let at: Unit[] = [];
+  try {
+    at = splitFile(path, null, now).changes.flatMap((x) => (x.new?.key === u.key ? [x.new] : []));
+  } catch (e) {
+    if (!(e instanceof TooLarge)) throw e;
+  }
+  const to = at.find((x) => x.ordinal === u.ordinal) ?? at[0];
+  if (!to) return { line: 1, found: false, differs };
+  return { line: same >= to.from && same <= to.to ? same : to.from, found: true, differs };
 }

@@ -101,11 +101,11 @@ func TestTraps(t *testing.T) {
 		if v.State != OK || v.New == nil || f.Kind != Added && (v.Old == nil || v.Old.Content != "line "+f.Path+"\n") {
 			t.Errorf("%s: %+v", f.Path, v)
 		}
-		if _, err := e.SetRead(s.ID, f.Path, v.Token, map[string][]string{"": {v.Token}}); err != nil {
+		if _, err := e.SetRead(s.ID, f.Path, v.Token, map[string][]string{"": {v.Token}}, false); err != nil {
 			t.Error(err)
 		}
 	}
-	if _, err := e.Recent(context.Background()); err != nil {
+	if _, err := e.Recent(context.Background(), false); err != nil {
 		t.Error(err)
 	}
 	if got := ran(); len(got) != 0 {
@@ -230,13 +230,13 @@ func TestTrust(t *testing.T) {
 	if v, err := e.Text(context.Background(), 1, "a.rs"); err != nil || v.State != Untrusted || v.New != nil {
 		t.Errorf("%+v %v", v, err)
 	}
-	if _, err := e.Recent(context.Background()); !errors.Is(err, gitlist.ErrNotTrusted) {
+	if _, err := e.Recent(context.Background(), false); !errors.Is(err, gitlist.ErrNotTrusted) {
 		t.Errorf("recent: %v", err)
 	}
 	if err := e.SetBase(context.Background(), ""); !errors.Is(err, gitlist.ErrNotTrusted) {
 		t.Errorf("set base: %v", err)
 	}
-	if m := e.ReadMarks([]string{"a.rs"}); len(m["a.rs"]) != 0 {
+	if m := e.marksOf("a.rs"); len(m["a.rs"]) != 0 {
 		t.Errorf("marks: %v", m)
 	}
 	e.Watch(true)
@@ -299,7 +299,7 @@ func TestDoor(t *testing.T) {
 		if v, err := e.Text(ctx, s.ID, p); !errors.Is(err, ErrNotInSet) || v.New != nil || v.Old != nil {
 			t.Errorf("%q: %+v %v", p, v, err)
 		}
-		if _, err := e.SetRead(s.ID, p, repo.Gone, map[string][]string{"": {"x"}}); !errors.Is(err, ErrNotInSet) {
+		if _, err := e.SetRead(s.ID, p, repo.Gone, map[string][]string{"": {"x"}}, false); !errors.Is(err, ErrNotInSet) {
 			t.Errorf("mark %q: %v", p, err)
 		}
 	}
@@ -314,7 +314,7 @@ func TestDoor(t *testing.T) {
 	if s2 := e.scanFrom(second); s2.State != OK { // HEAD, which the set gave out
 		t.Errorf("%+v", s2)
 	}
-	rows, err := e.Recent(ctx)
+	rows, err := e.Recent(ctx, false)
 	if err != nil || len(rows) != 2 || rows[0].Hash != second || rows[1].Hash != first || rows[1].Subject != "one" || rows[0].Parents[0] != first {
 		t.Fatalf("%+v %v", rows, err)
 	}
@@ -331,11 +331,11 @@ func TestDoor(t *testing.T) {
 	if v := e.text(s, "a.rs"); v.State != Old || v.New != nil {
 		t.Errorf("an old set: %+v", v)
 	}
-	if got, err := e.SetRead(s.ID, "a.rs", "x", nil); got != "stale" || err != nil {
+	if got, err := e.SetRead(s.ID, "a.rs", "x", nil, false); got != "stale" || err != nil {
 		t.Errorf("marking an old set: %q %v", got, err)
 	}
 	for _, bad := range []map[string][]string{{"k": {""}}, {"k": {"a b"}}, {"k": {strings.Repeat("a", 200)}}, {strings.Repeat("k", 5000): {"a"}}} {
-		if _, err := e.SetRead(s3.ID, "a.rs", e.text(s3, "a.rs").Token, bad); !errors.Is(err, ErrBadMark) {
+		if _, err := e.SetRead(s3.ID, "a.rs", e.text(s3, "a.rs").Token, bad, false); !errors.Is(err, ErrBadMark) {
 			t.Errorf("a mark that is none: %v", err)
 		}
 	}
@@ -513,7 +513,7 @@ func TestNamedCases(t *testing.T) {
 			t.Error("control: plain git still gives the parent")
 		}
 		e := inbox(t, dir)
-		rows, err := e.Recent(context.Background())
+		rows, err := e.Recent(context.Background(), false)
 		if err != nil || len(rows) != 2 || len(rows[0].Parents) != 1 {
 			t.Errorf("%+v %v", rows, err)
 		}
@@ -596,7 +596,8 @@ func TestNamedCases(t *testing.T) {
 		mark(t, e, s, "deep/b.rs", "k", "h1")
 		// the whole work tree opened with the same data shares the mark
 		whole := inboxIn(t, dir, e.data, true)
-		if m := whole.ReadMarks([]string{"sub/deep/b.rs"}); m["sub/deep/b.rs"]["k"].Hashes == nil {
+		whole.scanFrom("")
+		if m := whole.marksOf("sub/deep/b.rs"); m["sub/deep/b.rs"]["k"].Hashes == nil {
 			t.Errorf("%v", m)
 		}
 	})
@@ -686,7 +687,7 @@ func TestNothingWritten(t *testing.T) {
 
 func mark(t *testing.T, e *env, s Set, path, key string, hashes ...string) {
 	t.Helper()
-	got, err := e.SetRead(s.ID, path, e.text(s, path).Token, map[string][]string{key: hashes})
+	got, err := e.SetRead(s.ID, path, e.text(s, path).Token, map[string][]string{key: hashes}, false)
 	if err != nil || got != "saved" {
 		t.Fatalf("marking %s: %q %v", path, got, err)
 	}
@@ -706,7 +707,7 @@ func TestMarkedFilesStayListed(t *testing.T) {
 	mark(t, e, s, "new.rs", "fn n", "n1")
 	mark(t, e, s, "a.rs", "fn b", "b1") // the other key stays
 	mark(t, e, s, "a.rs", "fn a", "h2") // replaced, not added to
-	m := e.ReadMarks([]string{"a.rs", "none.rs"})
+	m := e.marksOf("a.rs", "none.rs")
 	if h := m["a.rs"]["fn a"]; len(h.Hashes) != 1 || h.Hashes[0] != "h2" || h.Base != first || m["a.rs"]["fn b"].Hashes[0] != "b1" {
 		t.Errorf("%+v", m)
 	}
@@ -727,7 +728,7 @@ func TestMarkedFilesStayListed(t *testing.T) {
 	// under another base the mark does not list the file
 	put(t, dir, "c.rs", "c\n")
 	second := commit(t, dir, "two")
-	if _, err := e.Recent(context.Background()); err != nil {
+	if _, err := e.Recent(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
 	if got := says(e.scanFrom(second)); got != "ok" {
@@ -759,11 +760,11 @@ func TestStale(t *testing.T) {
 	put(t, dir, "big.txt", big[1:]+"y")
 	put(t, dir, "gone.rs", "back again\n")
 	for p, tok := range tokens {
-		got, err := e.SetRead(s.ID, p, tok, map[string][]string{"": {"other"}})
+		got, err := e.SetRead(s.ID, p, tok, map[string][]string{"": {"other"}}, false)
 		if err != nil || got != "stale" {
 			t.Errorf("%s: %q %v", p, got, err)
 		}
-		if h := e.ReadMarks([]string{p})[p][""].Hashes; len(h) != 1 || h[0] != tok {
+		if h := e.marksOf(p)[p][""].Hashes; len(h) != 1 || h[0] != tok {
 			t.Errorf("%s: the mark moved to %v", p, h)
 		}
 	}
@@ -810,7 +811,7 @@ func TestPinnedBase(t *testing.T) {
 	if s = lost.scanFrom(""); s.State != NoBase || s.Reason == "" || s.Head != second {
 		t.Errorf("%+v", s)
 	}
-	if _, err := lost.Recent(context.Background()); err != nil {
+	if _, err := lost.Recent(context.Background(), false); err != nil {
 		t.Error(err)
 	}
 	must(t, lost.SetBase(context.Background(), first))
@@ -854,16 +855,16 @@ func TestMarksProblem(t *testing.T) {
 	if len(files) != 1 {
 		t.Fatal(files)
 	}
-	must(t, os.WriteFile(files[0], []byte(`{"version":2,"files":{"a.rs":{"k":{"hashes":["h"]}}}}`), 0o600))
+	must(t, os.WriteFile(files[0], []byte(`{"version":3,"files":{"a.rs":{"k":{"hashes":["h"]}}}}`), 0o600))
 	if s = e.want("newer", "noBase"); s.Reason == "" {
 		t.Errorf("%+v", s)
 	}
 	must(t, e.SetBase(context.Background(), s.Head))
 	s = e.want("newer, chosen", "ok changed:a.rs")
-	if s.MarksProblem == "" || len(e.ReadMarks([]string{"a.rs"})["a.rs"]) != 0 {
+	if s.MarksProblem == "" || len(e.marksOf("a.rs")["a.rs"]) != 0 {
 		t.Errorf("%+v", s)
 	}
-	if got, err := e.SetRead(s.ID, "a.rs", e.text(s, "a.rs").Token, map[string][]string{"k": {"h"}}); err == nil {
+	if got, err := e.SetRead(s.ID, "a.rs", e.text(s, "a.rs").Token, map[string][]string{"k": {"h"}}, false); err == nil {
 		t.Errorf("saved into a newer file: %q", got)
 	}
 }
@@ -885,7 +886,7 @@ func TestShapes(t *testing.T) {
 	if j := asJSON(t, e.scanFrom("")); !strings.Contains(j, `"files":[]`) || !strings.Contains(j, `"notes":[]`) {
 		t.Error(j)
 	}
-	rows, err := e.Recent(context.Background())
+	rows, err := e.Recent(context.Background(), false)
 	if j := asJSON(t, rows); err != nil || j != "[]" {
 		t.Error(j, err)
 	}

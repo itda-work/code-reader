@@ -1,4 +1,5 @@
 // In-memory backend for unit tests and for opening the screen without an app.
+import { sha256 } from "../sha256";
 import type { Answer, Backend, ChangeSet, CommitRow, FileData, FileMarks, LangStatus, TypographyInfo } from "./types";
 
 export const defaultTypography: TypographyInfo = {
@@ -14,12 +15,6 @@ export const defaultTypography: TypographyInfo = {
   font: { family: "Menlo", url: "", source: "system", fallback: true, wanted: "Droid Sans Mono Slashed", file: "" },
 };
 
-const fnv = (s: string) => {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
-  return (h >>> 0).toString(16);
-};
-
 const noServer: LangStatus = { lang: "", server: "", state: "missing", restarts: 0, gen: 0 };
 const noAnswer: Answer = { state: "unavailable", reason: "no language server", server: noServer, items: [], outside: 0 };
 
@@ -32,6 +27,11 @@ export interface FakeBackend extends Backend {
   /** Commit the files as they are now. */
   commit(subject: string): void;
   marks: Map<string, FileMarks>;
+  /** what was read of commits */
+  commitMarks: Map<string, FileMarks>;
+  /** The texts kept, by path, key and the hashes of the mark they were kept with. */
+  kept: Map<string, string>;
+  watching: boolean;
 }
 
 /** A small made-up job of an agent: what the base holds, and what is there now. */
@@ -128,7 +128,7 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
   let repoOpen = opened;
   const text = (p: string, c: string): FileData => ({
     path: p, kind: "text", size: c.length, content: c, invalidUtf8: false, invalidBytes: 0,
-    lineEnding: c.includes("\n") ? "lf" : "", hash: `${c.length}:${fnv(c)}`, modTime: 0,
+    lineEnding: c.includes("\n") ? "lf" : "", hash: sha256(c), modTime: 0,
   });
   const read = (p: string): FileData => {
     const c = map.get(p);
@@ -137,26 +137,42 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
   };
   const moved = new Set<() => void>();
   const marks = new Map<string, FileMarks>();
+  const commitMarks = new Map<string, FileMarks>();
+  const kept = new Map<string, string>();
+  /** as the core: by path and key the marks that others took the place of */
+  const past = new Map<string, FileMarks[string][]>();
+  const slot = (path: string, key: string, hashes: string[]) => [path, key, ...hashes].join("\n");
+  const bytes = () => [...new Set(kept.values())].reduce((n, t) => n + t.length, 0);
   const commits: FakeBackend["commits"] = [];
   const commit = (subject: string, held: Record<string, string>) => {
     const n = commits.length + 1;
-    const row = { hash: n.toString(16).padStart(40, "a1b2c3d4e5"), parents: n > 1 ? [commits[n - 2].row.hash] : [], at: 1_766_000_000 + n * 600, author: "sample", subject };
+    const row = { hash: sha256(`${n} ${subject}`).slice(0, 40), parents: n > 1 ? [commits[n - 2].row.hash] : [], at: 1_766_000_000 + n * 600, author: "sample", subject };
     commits.push({ row, files: held });
   };
   if (old) commit("Pour tea", old);
   let base = "";
   let trusted = !!old;
-  let set: ChangeSet = { id: 0, state: "none", reason: "", base: "", head: "", ahead: 0, files: [], skipped: 0, notes: [], marksProblem: "" };
+  /** what a commit view shows on each side, by path */
+  let shown: { old: Record<string, string>; now: Record<string, string> } | null = null;
+  const tokenOf = (path: string) => {
+    if (!shown) return map.has(path) ? sha256(map.get(path)!) : "gone";
+    return [shown.old[path], shown.now[path]].map((t) => (t === undefined ? "-" : sha256(t).slice(0, 40))).join(":");
+  };
+  let set: ChangeSet = { id: 0, scope: "work", state: "none", reason: "", base: "", head: "", ahead: 0, files: [], skipped: 0, notes: [], marksProblem: "" };
   const at = () => commits.find((c) => c.row.hash === base) ?? commits[0];
-  return {
+  const fake: FakeBackend = {
     kind: "fake",
     commits,
     marks,
+    commitMarks,
+    kept,
+    watching: false,
     commit(subject) { commit(subject, Object.fromEntries(map)); moved.forEach((cb) => cb()); },
     changes: async (b) => {
       const head = commits[commits.length - 1]?.row.hash ?? "";
       const id = set.id + 1;
-      const none = { id, reason: "", base: "", head, ahead: 0, files: [], skipped: 0, notes: [], marksProblem: "" };
+      shown = null;
+      const none = { id, scope: "work" as const, reason: "", base: "", head, ahead: 0, files: [], skipped: 0, notes: [], marksProblem: "" };
       if (!commits.length) return (set = { ...none, state: "none" });
       if (!trusted) return (set = { ...none, state: "untrusted" });
       base = b || base || head;
@@ -170,28 +186,63 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
       }
       return (set = { ...none, state: "ok", base, ahead: commits.length - 1 - commits.indexOf(at()), files });
     },
-    recentCommits: async () => commits.map((c) => c.row).reverse(),
+    recentCommits: async (more) => commits.map((c) => c.row).reverse().slice(0, more ? 1000 : 100),
+    commitChanges: async (chosen) => {
+      const last = chosen[0], first = chosen[chosen.length - 1];
+      const a = commits.findIndex((c) => c.row.hash === first), z = commits.findIndex((c) => c.row.hash === last);
+      if (a < 0 || z < 0) throw new Error("commit not offered");
+      const none = { id: set.id + 1, scope: "commits" as const, reason: "", base: commits[a - 1]?.row.hash ?? "", head: last, ahead: 0, files: [], skipped: 0, notes: [], marksProblem: "" };
+      if (!trusted) return (set = { ...none, state: "untrusted" });
+      if (a > z) return (set = { ...none, state: "failed", reason: "고른 커밋들이 이어져 있지 않습니다" });
+      const sides = (shown = { old: commits[a - 1]?.files ?? {}, now: commits[z].files });
+      const files = [...new Set([...Object.keys(sides.old), ...Object.keys(sides.now)])].sort().flatMap((path): ChangeSet["files"] => {
+        const o = sides.old[path], n = sides.now[path];
+        return o === n ? [] : [{ path, oldPath: "", kind: o === undefined ? "added" : n === undefined ? "removed" : "changed", reason: "", fold: /\.lock$/.test(path) ? "lock" : "" }];
+      });
+      return (set = { ...none, state: "ok", files });
+    },
     changeText: async (id, path) => {
       const empty = { reason: "", old: null, new: null, oldLink: "", newLink: "", token: "" };
       if (!trusted) return { ...empty, state: "untrusted" };
       if (id !== set.id) return { ...empty, state: "old" };
+      if (shown) {
+        const side = (t: string | undefined) => (t === undefined ? null : text(path, t));
+        return { ...empty, state: "ok", old: side(shown.old[path]), new: side(shown.now[path]), token: tokenOf(path) };
+      }
       const a = at().files[path];
       const now = map.has(path) ? read(path) : null;
       return { ...empty, state: "ok", old: a === undefined ? null : text(path, a), new: now, token: now?.hash ?? "gone" };
     },
-    readMarks: async (paths) => Object.fromEntries(paths.flatMap((p) => (marks.has(p) ? [[p, marks.get(p)!]] : []))),
-    setRead: async (id, path, token, units) => {
-      if (id !== set.id || token !== (map.has(path) ? read(path).hash : "gone")) return "stale";
-      const m = { ...marks.get(path) };
+    readMarks: async (_set, paths) => {
+      const of = shown ? commitMarks : marks;
+      return Object.fromEntries(paths.flatMap((p) => (of.has(p) ? [[p, of.get(p)!]] : [])));
+    },
+    readText: async (id, path, key) => (id !== set.id || shown || !trusted ? null : kept.get(slot(path, key, marks.get(path)?.[key]?.hashes ?? [])) ?? null),
+    keptTexts: async () => ({ here: bytes(), all: bytes() }),
+    clearTexts: async () => kept.clear(),
+    setRead: async (id, path, token, units, undo) => {
+      if (id !== set.id || token !== tokenOf(path)) return "stale";
+      const of = shown ? commitMarks : marks;
+      const m = { ...of.get(path) };
       for (const [k, hashes] of Object.entries(units)) {
-        if (hashes.length) m[k] = { hashes, base: set.base };
+        const list = past.get(`${path}\n${k}`) ?? [], last = list.at(-1);
+        if (!shown && undo && last && [...last.hashes].sort().join() === [...hashes].sort().join()) {
+          list.pop();
+          if (hashes.length) m[k] = last;
+          else delete m[k];
+          continue;
+        }
+        if (!shown && !undo) past.set(`${path}\n${k}`, [...list, m[k] ?? { hashes: [], base: "" }]);
+        // a mark that is what it was before has the text it had then
+        if (!shown && map.has(path) && !kept.has(slot(path, k, hashes))) kept.set(slot(path, k, hashes), map.get(path)!);
+        if (hashes.length) m[k] = { hashes, base: shown ? "" : set.base };
         else delete m[k];
       }
-      marks.set(path, m);
+      of.set(path, m);
       return "saved";
     },
     setBase: async (b) => { base = b; },
-    watchChanges: async () => {},
+    watchChanges: async (on) => { fake.watching = on; },
     onChangesMoved(cb) { moved.add(cb); return () => moved.delete(cb); },
     titleBar: false,
     toggleMaximise: () => {},
@@ -256,4 +307,5 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
       moved.forEach((cb) => cb());
     },
   };
+  return fake;
 }

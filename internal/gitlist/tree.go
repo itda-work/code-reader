@@ -18,18 +18,26 @@ import (
 // ls-files then keep to it.
 
 var (
-	lsTreeArgs  = []string{"ls-tree", "-r", "-z"} // + commit
-	catBlobArgs = []string{"cat-file", "blob"}    // + object
-	sparseArgs  = []string{"ls-files", "-v", "-z"}
-	logArgs     = []string{"log", "-z", "--no-show-signature", "--encoding=UTF-8", "-n", strconv.Itoa(MaxCommits),
-		"--format=%H%x00%P%x00%at%x00%an%x00%s"} // + commit, --
+	lsTreeArgs    = []string{"ls-tree", "-r", "-z"} // + commit
+	catBlobArgs   = []string{"cat-file", "blob"}    // + object
+	sparseArgs    = []string{"ls-files", "-v", "-z"}
+	logArgs       = logOf(MaxCommits)  // + commit, --
+	moreLogArgs   = logOf(MoreCommits) // + commit, --
 	checkAttrArgs = []string{"check-attr", "-z", "--stdin", "filter", "text", "eol", "working-tree-encoding", "ident"}
 	// filters whose name is a word check-attr also uses for "none"
 	oddFilterArgs = []string{"config", "-z", "--name-only", "--get-regexp", `^filter\.(unset|unspecified)\.`}
 )
 
-// MaxCommits is how many commits Commits gives.
-const MaxCommits = 100
+// MaxCommits is how many commits Commits gives, MoreCommits how many when asked
+// for more. There is no other number.
+const (
+	MaxCommits  = 100
+	MoreCommits = 1000
+)
+
+func logOf(n int) []string {
+	return []string{"log", "-z", "--no-show-signature", "--encoding=UTF-8", "-n", strconv.Itoa(n), "--format=%H%x00%P%x00%at%x00%an%x00%s"}
+}
 
 // Entry is one name in a commit: its mode ("100644", "100755", "120000" for a
 // link, "160000" for a submodule) and its object.
@@ -50,6 +58,13 @@ func WorkTree(store *trust.Store, folder string) (root, prefix string, err error
 	if store == nil || !store.Trusted(folder) {
 		return "", "", ErrNotTrusted
 	}
+	return WorkTreeOf(folder)
+}
+
+// WorkTreeOf is WorkTree for a folder that need not be trusted: it only looks
+// where the .git is. It serves to find what the app itself keeps for the work
+// tree; to read history trust is needed.
+func WorkTreeOf(folder string) (root, prefix string, err error) {
 	r, ok := discoverAsGit(folder)
 	if !ok {
 		return "", "", ErrNotRepo
@@ -64,15 +79,15 @@ func WorkTree(store *trust.Store, folder string) (root, prefix string, err error
 	return r.WorkTree, filepath.ToSlash(rel) + "/", nil
 }
 
-// Tree lists the files of commit under folder. odd counts names that are not
-// given because they cannot be a name in the folder ("..", not UTF-8) or are in
+// Tree lists the files of commit under folder. odd has those that are not among
+// files because they cannot be a name in the folder ("..", not UTF-8) or are in
 // a .git, which git would not check out and which may hold the user's secrets.
-func Tree(ctx context.Context, store *trust.Store, folder, commit string) (files map[string]Entry, odd int, err error) {
+func Tree(ctx context.Context, store *trust.Store, folder, commit string) (files, odd map[string]Entry, err error) {
 	out, err := ask(ctx, store, folder, append(append([]string{}, lsTreeArgs...), commit), nil, maxHistory)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
-	files = make(map[string]Entry, bytes.Count(out, []byte{0}))
+	files, odd = make(map[string]Entry, bytes.Count(out, []byte{0})), map[string]Entry{}
 	for rec := range bytes.SplitSeq(out, []byte{0}) {
 		if len(rec) == 0 {
 			continue
@@ -81,17 +96,17 @@ func Tree(ctx context.Context, store *trust.Store, folder, commit string) (files
 		head, name, ok := strings.Cut(string(rec), "\t")
 		f := strings.Fields(head)
 		if !ok || len(f) != 3 || !isHash(f[2]) {
-			return nil, 0, ErrUnreadable
-		}
-		if !plainRel(name) || inDotGit(name) || !utf8.ValidString(name) {
-			odd++
-			continue
+			return nil, nil, ErrUnreadable
 		}
 		mode := f[0]
 		if mode == "100664" { // very old repositories; git reads it as 100644
 			mode = "100644"
 		}
-		files[name] = Entry{Mode: mode, ID: f[2]}
+		into := files
+		if !plainRel(name) || inDotGit(name) || !utf8.ValidString(name) {
+			into = odd
+		}
+		into[name] = Entry{Mode: mode, ID: f[2]}
 	}
 	return files, odd, nil
 }
@@ -135,9 +150,14 @@ type LogEntry struct {
 	Subject string
 }
 
-// Commits gives the last MaxCommits commits up to head, newest first.
-func Commits(ctx context.Context, store *trust.Store, folder, head string) ([]LogEntry, error) {
-	out, err := ask(ctx, store, folder, append(append([]string{}, logArgs...), head, "--"), nil, maxHistory)
+// Commits gives the last MaxCommits commits up to head (MoreCommits with more),
+// newest first.
+func Commits(ctx context.Context, store *trust.Store, folder, head string, more bool) ([]LogEntry, error) {
+	args := logArgs
+	if more {
+		args = moreLogArgs
+	}
+	out, err := ask(ctx, store, folder, append(append([]string{}, args...), head, "--"), nil, maxHistory)
 	if err != nil {
 		return nil, err
 	}

@@ -139,6 +139,18 @@ func main() {
 			}
 			return s
 		}
+		num := func(i int) (n int) {
+			if i < len(args) {
+				json.Unmarshal(args[i], &n)
+			}
+			return n
+		}
+		yes := func(i int) (on bool) {
+			if i < len(args) {
+				json.Unmarshal(args[i], &on)
+			}
+			return on
+		}
 		switch method {
 		case "Info":
 			return c.Info(), nil
@@ -303,19 +315,27 @@ func main() {
 		case "Changes":
 			return c.Changes(str(0))
 		case "RecentCommits":
-			return c.RecentCommits()
-		case "ChangeText":
-			var set int
+			return c.RecentCommits(yes(0))
+		case "CommitChanges":
+			var commits []string
 			if len(args) > 0 {
-				json.Unmarshal(args[0], &set)
+				json.Unmarshal(args[0], &commits)
 			}
-			return c.ChangeText(set, str(1))
+			return c.CommitChanges(commits)
+		case "ChangeText":
+			return c.ChangeText(num(0), str(1))
 		case "ReadMarks":
 			var paths []string
-			if len(args) > 0 {
-				json.Unmarshal(args[0], &paths)
+			if len(args) > 1 {
+				json.Unmarshal(args[1], &paths)
 			}
-			return c.ReadMarks(paths)
+			return c.ReadMarks(num(0), paths)
+		case "ReadText":
+			return c.ReadText(num(0), str(1), str(2))
+		case "KeptTexts":
+			return c.KeptTexts()
+		case "ClearTexts":
+			return nil, c.ClearTexts(yes(0))
 		case "SetRead":
 			var set int
 			var units map[string][]string
@@ -323,7 +343,7 @@ func main() {
 				json.Unmarshal(args[0], &set)
 				json.Unmarshal(args[3], &units)
 			}
-			return c.SetRead(set, str(1), str(2), units)
+			return c.SetRead(set, str(1), str(2), units, yes(4))
 		case "SetBase":
 			return nil, c.SetBase(str(0))
 		case "WatchChanges":

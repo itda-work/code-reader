@@ -23,15 +23,15 @@ func TestSetAndLoad(t *testing.T) {
 	if m := s.Load(); m.Base != nil || len(m.Files) != 0 || m.Problem != "" {
 		t.Errorf("before anything: %+v", m)
 	}
-	if err := s.Set("src/a.rs", "base1", one("h1")); err != nil {
+	if err := s.Set("src/a.rs", "base1", one("h1"), nil); err != nil {
 		t.Fatal(err)
 	}
 	// another window on the same work tree writes in between
 	other := New(data, "/made/up")
-	if err := other.Set("src/b.rs", "base2", one("h2")); err != nil {
+	if err := other.Set("src/b.rs", "base2", one("h2"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Set("src/a.rs", "base2", map[string][]string{"": {"t"}}); err != nil {
+	if err := s.Set("src/a.rs", "base2", map[string][]string{"": {"t"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	m := New(data, "/made/up").Load()
@@ -44,7 +44,7 @@ func TestSetAndLoad(t *testing.T) {
 	if len(New(data, "/made/elsewhere").Load().Files) != 0 {
 		t.Error("another work tree sees the marks")
 	}
-	if err := s.Set("src/b.rs", "base2", map[string][]string{"fn a": nil}); err != nil {
+	if err := s.Set("src/b.rs", "base2", map[string][]string{"fn a": nil}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetBase(""); err != nil {
@@ -74,7 +74,9 @@ func TestBadFiles(t *testing.T) {
 		{"no version", `{"files":{"a.rs":{"fn a":{"hashes":["h"]}}}}`, true},
 		{"another shape", `{"version":1,"base":"b","files":[1]}`, true},
 		{"no base", `{"version":1,"files":{}}`, true}, // it would mean "never used"
-		{"newer", `{"version":2,"files":{"a.rs":{"fn a":{"hashes":["h"],"base":"b"}}}}`, false},
+		{"no base, version 2", `{"version":2,"files":{}}`, true},
+		{"marks without a base", `{"version":2,"base":null,"files":{"a.rs":{"fn a":{"hashes":["h"],"base":"b"}}}}`, true},
+		{"newer", `{"version":3,"files":{"a.rs":{"fn a":{"hashes":["h"],"base":"b"}}}}`, false},
 		{"newer, another shape", `{"version":7,"files":[1]}`, false},
 		{"unreadable", good, false},
 	} {
@@ -101,7 +103,7 @@ func TestBadFiles(t *testing.T) {
 				t.Errorf("%s: %+v", c.name, m)
 			}
 		}
-		if err := s.Set("b.rs", "b", one("h")); err == nil {
+		if err := s.Set("b.rs", "b", one("h"), nil); err == nil {
 			t.Errorf("%s: a mark was saved, and with it a base nobody chose", c.name)
 		}
 		if err := s.SetBase("c"); (err == nil) != c.anew {

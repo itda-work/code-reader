@@ -1,6 +1,7 @@
 // How the inbox and the change pane name what happened to a row.
 import type { ChangedFile } from "./bridge/types";
 import type { Entry, Shown } from "./changes.svelte";
+import type { UnitChange } from "./units";
 
 const states: Record<string, string> = { again: "다시 바뀜", reverted: "읽은 뒤 되돌아감", gone: "읽은 뒤 사라짐", left: "더는 다르지 않음" };
 const classes: Record<string, string> = { added: "추가", removed: "지움", comment: "주석만", whitespace: "공백만" };
@@ -32,6 +33,16 @@ export function nameEnds(name: string, beside: string[] = []): [string, string] 
   while (at > 0 && /[\p{M}\u1160-\u11ff\u200d\udc00-\udfff]/u.test(name[at])) at--; // not between a letter and what is put on it
   return [name.slice(0, at), name.slice(at)];
 }
+
+/** Of the change pane, which has room to say it: "바뀜" too. */
+export const classWord = (c: UnitChange | null) => (c ? classes[c.cls] ?? (c.cls === "changed" ? "바뀜" : "") : "");
+
+/** "3.2 MB" */
+export function sizeWords(n: number): string {
+  return n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`;
+}
+
+export const shortHash = (h: string) => h.slice(0, 7);
 
 /** What changed: "추가", "주석만 · 옮김 · 짐작". */
 export function changeWords(e: Entry, s: Shown): string {

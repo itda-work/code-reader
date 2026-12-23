@@ -5,9 +5,12 @@
 //
 // While the inbox is open its rows stay where they are: a row that is no
 // longer needed goes dim, a new file goes under "새로 들어옴".
+//
+// Commits are read in the same list. They have marks of their own, nothing in
+// them moves, and the list of the work tree waits meanwhile as it was left.
 import type { Backend, ChangedFile, ChangeSet, ChangeSides, CommitRow, FileMarks } from "./bridge/types";
-import { textOf } from "./changeview";
-import { marksFor, rowsOf, undoFor, type Row, type RowState } from "./readstate";
+import { sinceView, textOf, type SinceView } from "./changeview";
+import { commitMarksFor, commitRows, marksFor, rowsOf, undoFor, type Row, type RowState } from "./readstate";
 import { splitFile, TooLarge, type FileUnits } from "./units";
 
 /** Files split without being asked for; the rest when they are opened. */
@@ -83,6 +86,37 @@ export function rank(path: string): number {
   return TEST.test(path) ? 2 : CODE.test(path) ? 0 : 1;
 }
 
+/** Commits that follow each other; first is the oldest. */
+export interface Range {
+  /** all that were chosen, the newest first */
+  all: CommitRow[];
+  first: CommitRow;
+  last: CommitRow;
+  n: number;
+}
+
+/** What changed in the row the keys are on since it was read: being looked for, found, or why not. */
+export type Since = { state: "wait" } | { state: "ok"; view: SinceView } | { state: "no"; reason: string };
+
+/** The states a row can have after it was read once. */
+const LATER = new Set<ShownState>(["again", "reverted", "gone"]);
+/** The commits listed at first. */
+export const FIRST_COMMITS = 100;
+
+/** One list, as it is left and taken up again. */
+interface View {
+  set: ChangeSet | null;
+  entries: Entry[];
+  kept: Entry[];
+  cursor: string;
+  pane: boolean;
+  foldOpen: boolean;
+  before: Before;
+}
+
+/** By row: what the mark of its key held before the row was marked here. */
+type Before = Map<string, string[]>;
+
 const needs = (s: Shown) => !s.folded && (s.state === "unread" || s.state === "again" || s.state === "reverted" || s.state === "gone");
 export const needsReading = needs;
 const under = (m: FileMarks, base: string) => Object.values(m).some((x) => x.base === base);
@@ -93,6 +127,8 @@ export const fileId = (e: Entry) => `f\n${e.path}`;
 
 export interface Hooks {
   say(msg: string): void;
+  /** What was said is not true any more. */
+  unsay?(msg: string): void;
   /** Lets the screen draw between two files. */
   pause?(): Promise<void>;
   now?(): number;
@@ -110,7 +146,21 @@ export class Changes {
   /** the item the keys are on */
   cursor = $state("");
   commits: CommitRow[] | null = $state.raw(null);
+  /** the long list of commits was asked for */
+  more = $state(false);
   menu = $state(false);
+  /** why the menu has no commits to choose from, or "" */
+  noCommits = $state("");
+  /** commits read to their end one by one in this run, as far as is known without looking */
+  done: ReadonlySet<string> = $state.raw(new Set());
+  /** the commits that are read; null: the work tree */
+  range: Range | null = $state.raw(null);
+  /** for a row that was read once and is open again; null for any other */
+  since: Since | null = $state.raw(null);
+  /** the row that is shown from the base although it can be shown since it was read */
+  private based = $state("");
+  /** bytes of the texts kept */
+  sizes: { here: number; all: number } | null = $state.raw(null);
   /** paths whose rows are on screen: split first */
   visible: string[] = [];
 
@@ -121,8 +171,15 @@ export class Changes {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stepSeq = 0;
   private kept: Entry[] = [];
-  /** what the mark of a row's key was before the row was marked here */
-  private before = new Map<string, string[]>();
+  /** the work tree's list while commits are read */
+  private held: View | null = null;
+  /** the row and the mark whose kept text was asked for, and the text once it is here */
+  private asked = "";
+  private text: { of: string | null; error: string } | null = null;
+  private compared: unknown[] = [];
+  private before: Before = new Map();
+  /** the words that all is read, while they may be on screen */
+  private doneSaid = "";
   private readonly pause: () => Promise<void>;
   private readonly now: () => number;
 
@@ -198,42 +255,126 @@ export class Changes {
   show() {
     if (this.open) return;
     this.open = true;
-    this.backend.watchChanges(true).catch(() => {});
+    this.watch(true);
     this.rescan(true);
   }
 
   hide() {
     if (!this.open) return;
+    this.unsay(true); // nobody looks from here on
     this.open = this.pane = this.menu = false;
     this.stepSeq++;
     clearTimeout(this.timer);
-    this.backend.watchChanges(false).catch(() => {});
+    this.watch(false);
+  }
+
+  /** Commits do not move, so nothing is watched for them. */
+  private watch(on: boolean) {
+    this.backend.watchChanges(on && !this.range).catch(() => {});
   }
 
   /** Another folder is open, or trust was taken back: no text of it stays. */
   drop() {
+    this.clear();
+    this.menu = false;
+    this.commits = null;
+    this.sizes = null;
+    this.held = null;
+    this.done = new Set();
+    if (!this.range) return;
+    this.range = null;
+    if (this.open) this.watch(true);
+  }
+
+  /** An empty list. What is under way for the one before comes to nothing. */
+  private clear() {
     this.gen++;
     this.stepSeq++;
+    clearTimeout(this.timer);
     this.scan = null;
-    this.again = this.scanning = this.pane = this.menu = false;
+    this.again = this.scanning = this.pane = false;
     this.set = null;
     this.entries = [];
     this.kept = [];
-    this.commits = null;
     this.cursor = this.error = "";
-    this.before.clear();
+    this.before = new Map();
+    this.look();
+    this.unsay(true);
+  }
+
+  private sayDone() {
+    this.doneSaid = this.doneWords;
+    this.hooks.say(this.doneSaid);
+  }
+
+  /** Takes "all read" back once it does not hold. A scan alone does not end it: most find nothing. */
+  private unsay(now = false) {
+    if (!this.doneSaid) return;
+    const c = this.counts;
+    if (!now && this.set?.state === "ok" && !this.error && !this.set.marksProblem && !c.unread && !c.unknown && !c.waiting && !c.skipped) return;
+    this.hooks.unsay?.(this.doneSaid);
+    this.doneSaid = "";
+  }
+
+  // ---- commits ----
+
+  /** Read what these commits changed, the newest first. The work tree's list is kept for the way back. */
+  readCommits(all: CommitRow[]): Promise<void> {
+    this.menu = false;
+    this.noteDone();
+    this.hooks.say(""); // what was said was of the list before
+    this.held ??= { set: this.set, entries: this.entries, kept: this.kept, cursor: this.cursor, pane: this.pane, foldOpen: this.foldOpen, before: this.before };
+    this.clear();
+    this.foldOpen = false;
+    this.range = { all, first: all[all.length - 1], last: all[0], n: all.length };
+    this.watch(false);
+    return this.rescan(true);
+  }
+
+  /** Whether the one commit that is read was read to its end, before its list is left. */
+  private noteDone() {
+    if (this.range?.n !== 1 || this.scanning) return;
+    const done = new Set(this.done), { hash } = this.range.last;
+    if (this.allRead) done.add(hash);
+    else done.delete(hash);
+    this.done = done;
+  }
+
+  private takeUp() {
+    const { held } = this;
+    if (!held) return;
+    this.clear();
+    this.range = this.held = null;
+    Object.assign(this, held);
+    if (this.open) this.watch(true);
+  }
+
+  /** Back to the work tree, to the row the keys were on. */
+  async toWork() {
+    if (!this.held) return;
+    this.noteDone();
+    this.hooks.say("");
+    this.takeUp();
+    this.look();
+    await this.rescan(!this.set); // another set is the core's last one, and the files may have moved
+  }
+
+  /** What is said when nothing is left to read. */
+  get doneWords(): string {
+    return this.range ? "이 커밋을 모두 읽었습니다" : "모두 읽었습니다";
   }
 
   /** The folder's trust was asked for again. */
   trust(on: boolean) {
-    if (on === (this.set?.state !== "untrusted") && this.set) return;
+    const set = this.set ?? this.held?.set; // while commits are looked up there is no set of theirs
+    if (set && on === (set.state !== "untrusted")) return;
     this.drop();
     if (this.open) this.rescan(true);
   }
 
   /** Files or HEAD moved. Changes that keep coming are gathered. */
   moved() {
-    if (!this.open) return;
+    if (!this.open || this.range) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.rescan(), 150);
   }
@@ -252,14 +393,16 @@ export class Changes {
       do {
         this.again = false;
         try {
-          const set = await this.backend.changes("");
-          const marks = set.state === "ok" && set.files.length ? await this.backend.readMarks(set.files.map((f) => f.path)) : {};
+          const { range } = this;
+          const set = range ? await this.backend.commitChanges(range.all.map((c) => c.hash)) : await this.backend.changes("");
+          const marks = set.state === "ok" && set.files.length ? await this.backend.readMarks(set.id, set.files.map((f) => f.path)) : {};
           if (gen !== this.gen) return;
           this.error = "";
           this.take(set, marks, fresh);
         } catch (e) {
           if (gen !== this.gen) return;
           this.error = message(e);
+          this.unsay();
         }
         fresh = false;
       } while (this.again && this.open);
@@ -272,11 +415,16 @@ export class Changes {
   }
 
   private take(set: ChangeSet, marks: Record<string, FileMarks>, fresh: boolean) {
+    this.put(set, marks, fresh);
+    this.unsay();
+  }
+
+  private put(set: ChangeSet, marks: Record<string, FileMarks>, fresh: boolean) {
     const old = new Map(this.entries.map((e) => [e.path, e]));
     if (this.set?.base !== set.base) {
       old.clear(); // other old sides: nothing known holds
       this.kept = [];
-      this.before.clear();
+      this.before = new Map();
       fresh = true;
     }
     this.set = set;
@@ -290,7 +438,7 @@ export class Changes {
     const make = (f: ChangedFile, section: Section) => new Entry(f, section, section !== "fold" && eager++ < EAGER);
     const known = (e: Entry, f: ChangedFile) => {
       // the core does not say which files moved since the last scan
-      if (e.status === "split") e.status = sameFile(e.file, f) ? "check" : "wait";
+      if (e.status === "split") e.status = !sameFile(e.file, f) ? "wait" : this.range ? "split" : "check"; // a commit stays what it is
       else if (e.status === "failed" || e.status === "left") e.status = "wait";
       e.file = f;
       e.marks = marks[f.path] ?? {};
@@ -336,7 +484,7 @@ export class Changes {
 
   /** A file nobody has to open. One that was read in this review is looked at all the same. */
   private folds(f: ChangedFile, marks: FileMarks | undefined): boolean {
-    return f.fold === "lock" || (f.fold !== "" && !under(marks ?? {}, this.set!.base));
+    return f.fold === "lock" || (f.fold !== "" && (!!this.range || !under(marks ?? {}, this.set!.base)));
   }
 
   // ---- files, one at a time ----
@@ -365,6 +513,8 @@ export class Changes {
       e.loading = null;
       // chosen while only its hash was looked at: its text is needed after all
       if (e.status === "split" && !e.sides && this.current?.entry === e) this.load(e);
+      // it was asked for before the list was left and taken up again
+      else if (e.status === "wait" || e.status === "check") this.work();
     });
     return e.loading;
   }
@@ -402,6 +552,7 @@ export class Changes {
     e.reason = reason;
     e.sides = e.units = null;
     e.shown = [];
+    this.unsay();
   }
 
   private sides(e: Entry, s: ChangeSides) {
@@ -435,15 +586,16 @@ export class Changes {
   private rows(e: Entry, marked = false) {
     const base = this.set!.base;
     const same = e.file.kind === "same";
-    let rows = rowsOf(e.units, e.marks, base, e.token, same);
+    const of = (units: FileUnits | null, same = false) => (this.range ? commitRows(units, e.marks, e.token) : rowsOf(units, e.marks, base, e.token, same));
+    let rows = of(e.units, same);
     // a difference neither a declaration nor the edges show (a mode, an empty file) is the file's own
     if (e.units && !same && !e.units.edges && !e.units.changes.some((c) => c.cls !== "same" || c.moved))
-      rows = [...rows.filter((r) => r.key), ...rowsOf(null, e.marks, base, e.token)];
+      rows = [...rows.filter((r) => r.key), ...of(null)];
     const nth = new Map<string, number>(); // cfg twins and overloads share a key
     const now = rows.map((row): Shown => {
       const n = nth.get(row.key) ?? 0;
       nth.set(row.key, n + 1);
-      const folded = row.folded || e.file.fold === "lock" || (e.file.fold !== "" && row.state === "unread");
+      const folded = row.folded || e.file.fold === "lock" || (e.file.fold !== "" && (!!this.range || row.state === "unread"));
       return { id: `${row.key}\n${n}`, row, state: row.state, folded };
     });
     const byId = new Map(now.map((s) => [s.id, s]));
@@ -453,6 +605,97 @@ export class Changes {
         ?? { ...s, row: { ...s.row, change: null }, state: s.state === "read" || (marked && needs(s)) ? "read" : "left" }),
       ...now.filter((s) => !was.has(s.id)),
     ];
+    if (this.current?.entry === e) this.look();
+    this.unsay();
+  }
+
+  // ---- since it was read ----
+
+  /** The row is shown from the base, by choice. */
+  get fromBase(): boolean {
+    return this.based !== "" && this.based === this.cursor;
+  }
+
+  /** From the base, or since it was read. */
+  turn() {
+    if (!this.pane) this.hooks.say("변경 면이 닫혀 있습니다. ⌘⏎로 연 뒤에 바꿀 수 있습니다");
+    else if (this.since?.state === "ok") this.based = this.fromBase ? "" : this.cursor;
+    else if (this.since?.state === "no") this.hooks.say(this.since.reason);
+    else if (!this.since) this.hooks.say("읽은 뒤에 다시 바뀐 것을 볼 때 바꿀 수 있습니다");
+  }
+
+  /** Get the text the current row was read in, if it was read once, and hold it against the one of now. */
+  private look() {
+    const it = this.current;
+    if (it?.t !== "row" || this.range || !LATER.has(it.shown.state) || it.entry.file.kind === "unknown") {
+      this.asked = this.based = "";
+      this.since = this.text = null;
+      return;
+    }
+    const { entry: e, shown: { row, state } } = it;
+    const mark = e.marks[row.key], hashes = mark?.hashes ?? [];
+    if (mark?.base !== this.set?.base) {
+      // what differs from this base and not from the other one was never on screen
+      this.asked = "";
+      this.text = null;
+      this.since = { state: "no", reason: "다른 기준에서 읽음으로 표시한 것이라 읽은 뒤 바뀐 줄을 따로 보이지 않습니다." };
+      return;
+    }
+    const want = [it.id, ...hashes].join("\n");
+    if (want !== this.asked) {
+      this.asked = want;
+      this.text = null;
+      this.since = { state: "wait" };
+      this.readText(e.path, row.key).then((text) => {
+        if (want !== this.asked) return;
+        this.text = text;
+        this.compared = [];
+        this.look();
+      });
+      return;
+    }
+    // every scan comes by here: a text that did not move is not split again
+    const from = [this.text, e.sides, row.change, state];
+    if (!this.text || !e.sides || from.every((x, i) => x === this.compared[i])) return;
+    this.compared = from;
+    const v = this.text.error || sinceView(e.path, row, hashes, this.text.of, e.units, e.sides);
+    this.since = typeof v === "string" ? { state: "no", reason: v } : { state: "ok", view: v };
+  }
+
+  private async readText(path: string, key: string): Promise<{ of: string | null; error: string }> {
+    const gen = this.gen;
+    for (let i = 0; ; i++, await this.scan) {
+      const set = this.set;
+      if (gen !== this.gen || !set) return { of: null, error: "" };
+      let of: string | null = null, error = "";
+      try {
+        of = await this.backend.readText(set.id, path, key);
+      } catch (e) {
+        error = `읽은 글의 사본을 얻지 못했습니다: ${message(e)}.`;
+      }
+      // of a set that is not the last one the core gives nothing, so only then is a scan waited for
+      if (of !== null || i >= 3 || (!this.scan && set === this.set)) return { of, error };
+    }
+  }
+
+  /** How much is kept is shown in the menu. */
+  private async measure() {
+    const gen = this.gen;
+    const s = await this.backend.keptTexts().catch(() => null);
+    if (gen === this.gen) this.sizes = s;
+  }
+
+  /** Delete the texts kept for this folder, or all. What was read stays read. */
+  async clearTexts(all: boolean) {
+    try {
+      await this.backend.clearTexts(all);
+      this.hooks.say(`${all ? "모든 저장소의" : "이 저장소의"} 읽은 글 사본을 지웠습니다. 읽음 표시는 그대로입니다.`);
+    } catch (e) {
+      this.hooks.say(`읽은 글 사본을 지우지 못했습니다: ${message(e)}`);
+    }
+    this.asked = "";
+    this.look();
+    await this.measure();
   }
 
   // ---- moving ----
@@ -461,6 +704,8 @@ export class Changes {
   select(id: string, pane = true) {
     this.stepSeq++;
     this.cursor = id;
+    if (this.based !== id) this.based = "";
+    this.look();
     const it = this.current;
     if (it?.t !== "row") return;
     if (pane) this.pane = true;
@@ -501,10 +746,16 @@ export class Changes {
       if (hit) return this.select(rowId(e, hit.s));
     }
     const c = this.counts;
-    this.hooks.say(this.allRead ? "모두 읽었습니다" : c.unread ? "이것이 마지막 안 읽은 것입니다" : "더 갈 안 읽은 것이 없습니다");
+    if (this.allRead) return this.sayDone();
+    this.hooks.say(c.unread ? "이것이 마지막 안 읽은 것입니다" : "더 갈 안 읽은 것이 없습니다");
   }
 
   // ---- marks ----
+
+  /** The change of the current row is not on screen yet: its text, or the text it was read in, is on its way. */
+  private get undrawn(): boolean {
+    return !this.current?.entry.sides || this.since?.state === "wait";
+  }
 
   /** ⌘⏎. Without the pane there is nothing on screen to call read: it only comes back. */
   async markCurrent() {
@@ -512,7 +763,7 @@ export class Changes {
     if (it?.t !== "row") return this.step(1);
     if (!this.pane) return this.select(it.id);
     const { entry: e, shown: s } = it;
-    if (!e.sides) return; // not drawn yet
+    if (this.undrawn) return;
     if (e.file.kind === "unknown") return this.hooks.say(e.reason || "바뀌었는지 알 수 없어 표시하지 않습니다");
     if (s.state !== "read" && s.state !== "left" && !(await this.mark(e, [s]))) return;
     if (this.cursor === it.id) await this.step(1);
@@ -520,15 +771,20 @@ export class Changes {
 
   /** 이 파일 모두 읽음 */
   async markFile(e: Entry) {
-    if (e.status === "wait") await this.load(e);
+    if (e.status === "wait") {
+      await this.load(e);
+      return this.hooks.say("이제 선언으로 나눴습니다. 무엇이 바뀌었는지 본 뒤에 다시 누르세요");
+    }
     if (e.file.kind === "unknown" || !e.token) return;
+    if (this.pane && this.current?.t === "row" && this.current.entry === e && this.undrawn) return this.hooks.say("이 파일의 변경을 아직 여는 중입니다. 보인 뒤에 다시 누르세요");
     const rows = e.rows.filter((s) => (e.section === "fold" ? s.state !== "read" && s.state !== "left" : needs(s)));
     if (rows.length) await this.mark(e, rows);
   }
 
   private async mark(e: Entry, rows: Shown[]): Promise<boolean> {
     if (this.now() - e.movedAt < SEEN_MS) return this.hooks.say(STALE), false;
-    const units = marksFor(rows.map((s) => s.row), e.units, e.marks);
+    const list = rows.map((s) => s.row);
+    const units = this.range ? commitMarksFor(list, e.marks) : marksFor(list, e.units, e.marks);
     const was = rows.map((s) => [rowId(e, s), e.marks[s.row.key]?.hashes ?? []] as const);
     if (!(await this.send(e, units))) return false;
     for (const [k, v] of was) this.before.set(k, v);
@@ -541,11 +797,14 @@ export class Changes {
     if (it?.t !== "row") return;
     const { entry: e, shown: s } = it;
     if (s.state !== "read") return this.hooks.say("이 행에는 되돌릴 표시가 없습니다");
-    const hashes = undoFor(s.row, e.marks, this.before.get(it.id) ?? []);
-    if (await this.send(e, { [s.row.key]: hashes })) this.before.delete(it.id);
+    const was = this.range ? undefined : this.before.get(it.id); // other commits' marks were never taken off
+    if (!(await this.send(e, { [s.row.key]: undoFor(s.row, e.marks, was ?? []) }, true))) return;
+    this.before.delete(it.id);
+    if (this.range) this.done = new Set(); // another commit may have the same change
   }
 
-  private async send(e: Entry, units: Record<string, string[]>): Promise<boolean> {
+  /** undo: these take the place of the last marks, which are taken back. */
+  private async send(e: Entry, units: Record<string, string[]>, undo = false): Promise<boolean> {
     const gen = this.gen;
     const token = e.token;
     try {
@@ -553,15 +812,19 @@ export class Changes {
         await this.scan;
         if (gen !== this.gen) return false;
         const set = this.set!;
-        const r = token === e.token ? await this.backend.setRead(set.id, e.path, token, units) : "stale";
+        const r = token === e.token ? await this.backend.setRead(set.id, e.path, token, units, undo) : "stale";
         if (gen !== this.gen) return false;
         if (r === "saved") {
+          // which mark returned, and under which base it was made, only the core knows
+          const back = undo && !this.range ? await this.backend.readMarks(set.id, [e.path]).catch(() => null) : null;
+          if (gen !== this.gen) return false;
           const marks = { ...e.marks };
           for (const [k, hashes] of Object.entries(units)) {
-            if (hashes.length) marks[k] = { hashes, base: set.base };
+            if (hashes.length) marks[k] = { hashes, base: this.range ? "" : set.base };
             else delete marks[k];
           }
-          e.marks = marks;
+          // of a set that is old by now it says nothing: the scan on its way brings the marks
+          e.marks = back && !this.scan && set === this.set ? (back[e.path] ?? {}) : marks;
           this.rows(e, true);
           return true;
         }
@@ -578,17 +841,50 @@ export class Changes {
 
   // ---- the base ----
 
-  async openMenu() {
+  /**
+   * Open or close the menu. Gives the place of the commit that is read, or of
+   * the base. It opens whatever the folder is: the kept texts are deleted there.
+   */
+  async openMenu(): Promise<number> {
     this.menu = !this.menu;
-    if (!this.menu) return;
+    if (!this.menu) return 0;
+    this.noteDone();
     this.commits = null;
-    const gen = this.gen;
+    this.more = false;
+    this.noCommits = "";
+    this.measure();
+    if (!this.set) await this.scan; // whether there are any, and the base
+    if (!this.menu) return 0;
+    const state = this.set?.state;
+    this.noCommits = state === "untrusted" ? "이 폴더를 신뢰하면 커밋을 고를 수 있습니다." : state === "none" ? "git 저장소가 아니라 커밋이 없습니다." : "";
+    if (this.noCommits) return 0;
+    const here = this.range?.last.hash ?? this.set?.base;
+    const at = () => this.commits?.findIndex((c) => c.hash === here) ?? -1;
+    const long = () => (this.commits?.length ?? 0) >= FIRST_COMMITS;
+    const problem = await this.list();
+    if (problem) this.noCommits = problem;
+    else if (here && at() < 0 && this.menu && long()) await this.listMore();
+    return Math.max(0, at());
+  }
+
+  /** The long list of commits. */
+  async listMore() {
+    this.more = true;
+    const problem = await this.list();
+    if (!problem) return;
+    this.more = false;
+    this.hooks.say(problem);
+  }
+
+  /** Gives what went wrong, or "". */
+  private async list(): Promise<string> {
+    const gen = this.gen, { more } = this;
     try {
-      const c = await this.backend.recentCommits();
-      if (gen === this.gen) this.commits = c;
+      const c = await this.backend.recentCommits(more);
+      if (gen === this.gen && more === this.more) this.commits = c;
+      return "";
     } catch (e) {
-      this.menu = false;
-      this.hooks.say(`커밋 목록을 얻지 못했습니다: ${message(e)}`);
+      return `커밋 목록을 얻지 못했습니다: ${message(e)}`;
     }
   }
 
@@ -599,8 +895,11 @@ export class Changes {
     } catch (e) {
       return this.hooks.say(`기준을 바꾸지 못했습니다: ${message(e)}`);
     }
+    this.noteDone();
+    this.takeUp();
     this.pane = false;
     this.cursor = "";
+    this.look();
     await (this.scan ?? Promise.resolve());
     await this.rescan(true);
   }

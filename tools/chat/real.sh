@@ -17,5 +17,5 @@ cd $ROOT
 go build -o $OUT/harness ./tools/harness
 go build -o $OUT/claude ./tools/fakeclaude
 cd /   # not in a folder with a CLAUDE.md or settings of its own
-(( $# )) || set -- hostile agents write end trouble talk
+(( $# )) || set -- hostile data agents write end trouble talk
 python3 $ROOT/tools/chat/real.py $OUT "$@" && echo "chat-real: PASS -> $OUT" || { echo "chat-real: FAIL -> $OUT"; exit 1; }

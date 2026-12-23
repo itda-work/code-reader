@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileMarks } from "./bridge/types";
-import { marksFor, rowsOf, undoFor, type Row } from "./readstate";
+import { commitMarksFor, commitRows, marksFor, rowsOf, undoFor, type Row } from "./readstate";
 import { splitFile } from "./units";
 
 const V0 = "fn pour(n: u8) -> u8 {\n    n - 1\n}\n\nfn fill() {}\n";
@@ -255,5 +255,71 @@ describe("the row of the file itself", () => {
     const marks: FileMarks = { "": { hashes: ["100755:aa"], base: "b1" } };
     expect(rowsOf(splitFile("a.rs", V0, V0), marks, "b1", "t").map((r) => r.state)).toEqual(["reverted"]);
     expect(rowsOf(splitFile("a.rs", V0, V1), marks, "b1", "t").map((r) => r.label)).toEqual(["fn pour"]);
+  });
+});
+
+describe("commits", () => {
+  const A = V0, B = V1, C = V2;
+  /** Read all of a -> b, and see c -> d with the same marks. */
+  const token = (a: string | null, b: string | null) => `${a}:${b}`;
+  const see = (marks: FileMarks, a: string | null, b: string | null) => commitRows(splitFile("a.rs", a, b), marks, token(a, b)).map((r) => `${r.state}${r.folded ? "-" : ""} ${r.label}`);
+  const read = (marks: FileMarks, a: string | null, b: string | null): FileMarks => {
+    const m = commitMarksFor(commitRows(splitFile("a.rs", a, b), marks, token(a, b)), marks);
+    return { ...marks, ...Object.fromEntries(Object.entries(m).map(([k, hashes]) => [k, { hashes, base: "" }])) };
+  };
+
+  it("a mark is of what a declaration was and what it became", () => {
+    const m = read({}, A, B);
+    expect(see(m, A, B)).toEqual(["read fn pour"]);
+    expect(see(m, B, A)).toEqual(["unread fn pour"]); // the way back
+    expect(see(m, C, B)).toEqual(["unread fn pour"]); // the same text from another one
+    expect(see(m, null, B)).toEqual(["unread fn pour", "unread fn fill"]);
+    // control: by the new text alone, as in the work tree, that would be read
+    const [work] = rowsOf(splitFile("a.rs", A, B), {}, "b", "t");
+    expect(rowsOf(splitFile("a.rs", C, B), { "fn pour": { hashes: work.own, base: "b" } }, "b", "t").map((r) => r.state)).toEqual(["read"]);
+  });
+  it("the same change is read again where it is seen again, also among others", () => {
+    const m = read({}, A, B);
+    expect(see(m, A, B.replace("fill() {}", "fill() { 1; }"))).toEqual(["read fn pour", "unread fn fill"]);
+    // A to B, back, and A to B once more: pairs cannot tell the third from the first
+    expect(see(read(m, B, A), A, B)).toEqual(["read fn pour"]);
+  });
+  it("what was read in one commit stays read when another is read", () => {
+    let m = read({}, A, B);
+    m = read(m, B, C);
+    expect([see(m, A, B), see(m, B, C)]).toEqual([["read fn pour"], ["read fn pour"]]);
+  });
+  it("a removed one, a moved one, and one that only moved", () => {
+    const m = read({}, A, "fn fill() {}\n");
+    expect([see(m, A, "fn fill() {}\n"), see(m, "fn fill() {}\n", A)]).toEqual([["read fn pour"], ["unread fn pour"]]);
+    const two = "fn one() { 1; }\n\nfn two() { 2; }\n", swapped = "fn two() { 2; }\n\nfn one() { 1; }\n";
+    const rows = commitRows(splitFile("a.rs", two, swapped), {}, "t");
+    expect(rows.map((r) => r.change!.moved)).toEqual([true]);
+    const u = rows[0].change!;
+    expect(rows[0].own).not.toEqual(commitRows({ ...splitFile("a.rs", two, swapped), changes: [{ ...u, moved: false, cls: "changed" }] }, {}, "t")[0].own);
+  });
+  it("one that moved back is not read because it was read when it moved", () => {
+    const call = "main()\n", def = "def main():\n    return 1\n", a = `${def}\n${call}`, b = `${call}\n${def}`;
+    const rows = (marks: FileMarks, x: string, y: string) => commitRows(splitFile("a.py", x, y), marks, token(x, y));
+    const m = Object.fromEntries(Object.entries(commitMarksFor(rows({}, a, b), {})).map(([k, hashes]) => [k, { hashes, base: "" }]));
+    expect(rows({}, a, b).map((r) => r.change!.moved)).toEqual([true]);
+    expect([rows(m, a, b), rows(m, b, a)].map((rs) => rs.map((r) => r.state))).toEqual([["read"], ["unread"]]);
+  });
+  it("sends hashes the core takes, the newest thousand of a key", () => {
+    const own = commitRows(splitFile("a.rs", A, B), {}, "t")[0].own;
+    const full: FileMarks = { "fn pour": { hashes: Array.from({ length: 1000 }, (_, i) => `h${i}`), base: "" } };
+    const sent = read(full, A, B)["fn pour"].hashes;
+    expect([sent.length, sent[0], sent.slice(-2)]).toEqual([1000, "h2", own]);
+    expect(sent.every((h) => /^[!-~]{1,128}$/.test(h))).toBe(true);
+  });
+  it("a file that is not split goes by the core's token; there is no third state", () => {
+    const at = (token: string) => commitRows(null, { "": { hashes: ["x:y"], base: "" } }, token).map((r) => r.state);
+    expect([at("x:y"), at("x:z")]).toEqual([["read"], ["unread"]]);
+  });
+  it("folds a file of which only the line ends changed, and not one with more", () => {
+    const crlf = (s: string) => s.replace(/\n/g, "\r\n");
+    expect(see({}, A, crlf(A))).toEqual(["unread- 파일 전체"]);
+    expect(see({}, A, crlf(B))).toEqual(["unread 파일 전체", "unread fn pour"]);
+    expect(see({}, A, "\ufeff" + A)).toEqual(["unread 파일 전체"]);
   });
 });

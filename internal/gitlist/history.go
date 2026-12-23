@@ -355,15 +355,17 @@ func Blame(ctx context.Context, store *trust.Store, folder, commit, rel string) 
 	if err != nil {
 		return Blamed{}, err
 	}
-	sh, _, err := runHistory(ctx, store, folder, revParseShallow, nil, maxHistory)
-	if err != nil {
-		if isGitFailure(err) {
-			return Blamed{}, ErrUnreadable
-		}
+	if b.Shallow, err = Shallow(ctx, store, folder); err != nil {
 		return Blamed{}, err
 	}
-	b.Shallow = strings.TrimSpace(string(sh)) != "false"
 	return b, nil
+}
+
+// Shallow tells whether the history was cut when it was cloned: a commit said to
+// have no parent may then have one.
+func Shallow(ctx context.Context, store *trust.Store, folder string) (bool, error) {
+	out, err := ask(ctx, store, folder, revParseShallow, nil, maxHistory)
+	return strings.TrimSpace(string(out)) != "false", err
 }
 
 // parsePorcelain reads "git blame --porcelain": for each line a header

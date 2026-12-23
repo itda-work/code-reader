@@ -6,9 +6,12 @@
 // git would, because every git command that looks at the work tree can run the
 // filters a repository names.
 //
+// It also tells what commits changed (commits.go), which needs no look at the
+// folder.
+//
 // Text is the second door by which file contents reach the screen (the first is
-// repo.Read). It opens only for a path of the last scan: the screen never names
-// a git object.
+// repo.Read), and ReadText (texts.go) the third. They open only for a path of
+// the last scan: the screen never names a git object or a kept text.
 package changes
 
 import (
@@ -70,6 +73,14 @@ const (
 	MissingOld State = "missingOld" // the earlier content is not on this machine
 )
 
+// Scope says what a Set compares. The marks of the two are kept apart.
+type Scope string
+
+const (
+	Work    Scope = "work"    // the base and the folder
+	Commits Scope = "commits" // two commits
+)
+
 // File is a file that differs from the base, or holds a mark made under it.
 type File struct {
 	Path    string `json:"path"`
@@ -79,6 +90,10 @@ type File struct {
 	Fold    string `json:"fold"`
 
 	old gitlist.Entry // what the base has; ID "" when it has nothing
+
+	// between commits only
+	new   gitlist.Entry
+	token string
 }
 
 // Set is the answer of one scan.
@@ -86,6 +101,7 @@ type Set struct {
 	ID           int      `json:"id"`
 	State        State    `json:"state"`
 	Reason       string   `json:"reason"`
+	Scope        Scope    `json:"scope"`
 	Base         string   `json:"base"`
 	Head         string   `json:"head"`
 	Ahead        int      `json:"ahead"`
@@ -120,8 +136,8 @@ type Sides struct {
 const UnknownSize = -1
 
 var (
-	// ErrNotOffered refuses a base this package did not give out.
-	ErrNotOffered = errors.New("이 앱이 내놓은 적이 없는 기준입니다")
+	// ErrNotOffered refuses a commit this package did not give out.
+	ErrNotOffered = errors.New("이 앱이 내놓은 적이 없는 커밋입니다")
 	// ErrNotInSet refuses a path the last scan did not list.
 	ErrNotInSet = errors.New("변경 목록에 없는 파일입니다")
 	// ErrBadMark refuses hashes that cannot be a mark.
@@ -133,9 +149,10 @@ type Options struct {
 	Repo     *repo.Repo
 	Trust    *trust.Store
 	DataDir  string
-	OnMoved  func()        // the work tree or HEAD moved, while watching
-	Timeout  time.Duration // 0: Timeout
-	Interval time.Duration // 0: Interval
+	Secret   func(path string) bool // whose text is never kept; nil: no text is kept
+	OnMoved  func()                 // the work tree or HEAD moved, while watching
+	Timeout  time.Duration          // 0: Timeout
+	Interval time.Duration          // 0: Interval
 }
 
 // Inbox answers for one opened folder.
@@ -151,9 +168,11 @@ type Inbox struct {
 	lastID int
 	set    *Set // the last scan, when it is OK
 	files  map[string]File
+	listed map[string]File // the files of the last scan of the folder, for the watch
 	pinned *string         // the base while none is stored: HEAD when first looked at
 	held   *string         // the reader's choice while the marks file cannot be used
 	given  map[string]bool // commits the screen may name as a base
+	rows   map[string]row  // those Recent gave, which may be read by themselves
 	store  *readmarks.Store
 	root   string // the work tree store is for
 	tree   tree   // the base's files, which never change
@@ -172,7 +191,7 @@ func New(o Options) *Inbox {
 	if o.Interval <= 0 {
 		o.Interval = Interval
 	}
-	b := &Inbox{o: o, gate: make(chan struct{}, 1), reads: make(chan struct{}, workers), given: map[string]bool{}}
+	b := &Inbox{o: o, gate: make(chan struct{}, 1), reads: make(chan struct{}, workers), given: map[string]bool{}, rows: map[string]row{}}
 	b.life, b.end = context.WithCancel(context.Background())
 	return b
 }
@@ -197,8 +216,8 @@ func (b *Inbox) Drop() {
 	if !b.closed {
 		b.life, b.end = context.WithCancel(context.Background())
 	}
-	b.set, b.files, b.memory, b.tree = nil, nil, nil, tree{}
-	b.given = map[string]bool{}
+	b.set, b.files, b.listed, b.memory, b.tree = nil, nil, nil, nil, tree{}
+	b.given, b.rows = map[string]bool{}, map[string]row{}
 	b.mu.Unlock()
 	b.watching.Lock()
 	b.unwatch()
@@ -220,12 +239,16 @@ func (b *Inbox) marks() (*readmarks.Store, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	return b.storeOf(root), prefix, nil
+}
+
+func (b *Inbox) storeOf(root string) *readmarks.Store {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.store == nil || b.root != root {
 		b.store, b.root = readmarks.New(b.o.DataDir, root), root
 	}
-	return b.store, prefix, nil
+	return b.store
 }
 
 // head is the commit checked out, "" when there is none yet.
@@ -270,23 +293,29 @@ func (b *Inbox) choose(asked string, m readmarks.Marks, head string) (string, er
 // Changes scans the folder against base ("" for the stored one, or HEAD). What
 // goes wrong is said by State; an error is a base that is not allowed.
 func (b *Inbox) Changes(ctx context.Context, base string) (Set, error) {
+	set, err := b.run(ctx, Work, func(ctx context.Context) (Set, map[string]File, error) { return b.scan(ctx, base) })
+	if err == nil && set.State == OK {
+		b.rewatch()
+	}
+	return set, err
+}
+
+// run does one scan, when no other runs, and makes its answer the current set.
+func (b *Inbox) run(ctx context.Context, scope Scope, scan func(context.Context) (Set, map[string]File, error)) (Set, error) {
 	ctx, done := b.work(ctx, b.o.Timeout)
 	defer done()
 	select {
 	case b.gate <- struct{}{}:
 		defer func() { <-b.gate }()
 	case <-ctx.Done():
-		return b.answer(ctx, Set{}, nil, ctx.Err()), nil
+		return b.answer(ctx, Set{Scope: scope}, nil, ctx.Err()), nil
 	}
-	set, files, err := b.scan(ctx, base)
+	set, files, err := scan(ctx)
 	if errors.Is(err, ErrNotOffered) {
 		return Set{}, err
 	}
-	set = b.answer(ctx, set, files, err)
-	if set.State == OK {
-		b.rewatch()
-	}
-	return set, nil
+	set.Scope = scope
+	return b.answer(ctx, set, files, err), nil
 }
 
 // answer numbers a set and makes it the current one. A set that failed takes
@@ -302,9 +331,9 @@ func (b *Inbox) answer(ctx context.Context, set Set, files map[string]File, err 
 	var lost noBase
 	switch {
 	case !trusted, errors.Is(err, gitlist.ErrNotTrusted):
-		set = Set{State: Untrusted}
+		set = Set{State: Untrusted, Scope: set.Scope}
 	case errors.Is(err, gitlist.ErrNotRepo):
-		set = Set{State: None}
+		set = Set{State: None, Scope: set.Scope}
 	case errors.As(err, &lost):
 		set.State, set.Reason = NoBase, lost.why
 	case err != nil:
@@ -322,6 +351,9 @@ func (b *Inbox) answer(ctx context.Context, set Set, files map[string]File, err 
 	b.lastID++
 	set.ID = b.lastID
 	b.set, b.files = nil, nil
+	if set.Scope == Work {
+		b.listed = files
+	}
 	if set.State == OK {
 		kept := set
 		b.set, b.files = &kept, files
@@ -334,7 +366,10 @@ func (b *Inbox) answer(ctx context.Context, set Set, files map[string]File, err 
 
 // why puts an error in the app's words.
 func (b *Inbox) why(err error) string {
+	var no refusal
 	switch {
+	case errors.As(err, &no):
+		return string(no)
 	case errors.Is(err, context.DeadlineExceeded):
 		return "정한 시간 안에 다 읽지 못했습니다"
 	case errors.Is(err, context.Canceled):
@@ -351,8 +386,9 @@ func (b *Inbox) why(err error) string {
 	return "파일을 읽을 수 없습니다"
 }
 
-// Recent lists the last commits, which may then be asked for as a base.
-func (b *Inbox) Recent(ctx context.Context) ([]CommitRow, error) {
+// Recent lists the last commits, many of them with more. They may then be asked
+// for as a base, or to be read by themselves.
+func (b *Inbox) Recent(ctx context.Context, more bool) ([]CommitRow, error) {
 	ctx, done := b.work(ctx, textTimeout)
 	defer done()
 	rows := []CommitRow{}
@@ -360,7 +396,11 @@ func (b *Inbox) Recent(ctx context.Context) ([]CommitRow, error) {
 	if err != nil || head == "" {
 		return rows, err
 	}
-	log, err := gitlist.Commits(ctx, b.o.Trust, b.folder(), head)
+	shallow, err := gitlist.Shallow(ctx, b.o.Trust, b.folder())
+	if err != nil {
+		return rows, err
+	}
+	log, err := gitlist.Commits(ctx, b.o.Trust, b.folder(), head, more)
 	if err != nil {
 		return rows, err
 	}
@@ -371,6 +411,7 @@ func (b *Inbox) Recent(ctx context.Context) ([]CommitRow, error) {
 	}
 	for _, c := range log {
 		b.given[c.Hash] = true
+		b.rows[c.Hash] = row{parents: c.Parents, cut: shallow && len(c.Parents) == 0}
 		parents := c.Parents
 		if parents == nil {
 			parents = []string{}
@@ -381,19 +422,29 @@ func (b *Inbox) Recent(ctx context.Context) ([]CommitRow, error) {
 	return rows, nil
 }
 
-// file finds path in the set with this id. ok is false when that set is not the
-// current one.
-func (b *Inbox) file(id int, path string) (f File, base string, ok bool, err error) {
+// current is the set with this id; ok is false when that is not the last one.
+func (b *Inbox) current(id int) (set Set, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.set == nil || b.set.ID != id {
-		return File{}, "", false, nil
+		return Set{}, false
+	}
+	return *b.set, true
+}
+
+// file finds path in the set with this id. ok is false when that set is not the
+// current one.
+func (b *Inbox) file(id int, path string) (f File, set Set, ok bool, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.set == nil || b.set.ID != id {
+		return File{}, Set{}, false, nil
 	}
 	f, in := b.files[path]
 	if !in {
-		return File{}, "", true, ErrNotInSet
+		return File{}, Set{}, true, ErrNotInSet
 	}
-	return f, b.set.Base, true, nil
+	return f, *b.set, true, nil
 }
 
 // Text gives both sides of a file of the set with this id. Trust is looked at
@@ -402,13 +453,13 @@ func (b *Inbox) Text(ctx context.Context, id int, path string) (Sides, error) {
 	if !b.trusted() {
 		return Sides{State: Untrusted}, nil
 	}
-	f, _, ok, err := b.file(id, path)
+	f, set, ok, err := b.file(id, path)
 	if !ok || err != nil {
 		return Sides{State: Old}, err
 	}
 	ctx, done := b.work(ctx, textTimeout)
 	defer done()
-	s, err := b.sides(ctx, f)
+	s, err := b.sides(ctx, f, set.Scope)
 	if !b.trusted() {
 		return Sides{State: Untrusted}, nil
 	}
@@ -421,55 +472,81 @@ func (b *Inbox) Text(ctx context.Context, id int, path string) (Sides, error) {
 	return s, nil
 }
 
-func (b *Inbox) sides(ctx context.Context, f File) (Sides, error) {
+func (b *Inbox) sides(ctx context.Context, f File, scope Scope) (Sides, error) {
 	s := Sides{State: OK}
-	now, err := b.o.Repo.Exact(ctx, f.Path)
-	if err != nil {
-		return s, err
-	}
-	s.New, s.NewLink, s.Token = now.File, now.Link, now.Token
-	if f.old.ID == "" {
-		return s, nil
-	}
-	select {
-	case b.reads <- struct{}{}:
-		defer func() { <-b.reads }()
-	case <-ctx.Done():
-		return s, ctx.Err()
+	var err error
+	if scope == Commits {
+		s.Token = f.token
+		if s.New, s.NewLink, err = b.committed(ctx, f.Path, f.new); err != nil {
+			return s, err
+		}
+	} else {
+		now, err := b.o.Repo.Exact(ctx, f.Path)
+		if err != nil {
+			return s, err
+		}
+		s.New, s.NewLink, s.Token = now.File, now.Link, now.Token
 	}
 	oldPath := f.Path
 	if f.OldPath != "" {
 		oldPath = f.OldPath
 	}
-	data, err := gitlist.Blob(ctx, b.o.Trust, b.folder(), f.old.ID, repo.MaxTextSize)
-	switch {
-	case errors.Is(err, gitlist.ErrTooBig):
-		s.Old = &repo.File{Path: oldPath, Kind: repo.KindTooLarge, Size: UnknownSize}
-	case errors.Is(err, gitlist.ErrUnreadable):
-		s.State, s.Reason = MissingOld, "옛 내용이 이 기기에 없습니다"
-	case err != nil:
-		return s, err
-	case f.old.Mode == "120000":
-		s.OldLink = repo.ValidUTF8(data)
-		s.Old = &repo.File{Path: oldPath, Kind: repo.KindNotFile, Size: int64(len(data))}
-	default:
-		old := repo.Decode(oldPath, data)
-		s.Old = &old
+	s.Old, s.OldLink, err = b.committed(ctx, oldPath, f.old)
+	if errors.Is(err, gitlist.ErrUnreadable) {
+		s.State, s.Reason, err = MissingOld, "옛 내용이 이 기기에 없습니다", nil
 	}
-	return s, nil
+	return s, err
 }
 
-// ReadMarks gives the marks of these files, an empty one for a file without.
-func (b *Inbox) ReadMarks(paths []string) map[string]readmarks.FileMarks {
+// committed is what a commit has as e at path; nil for nothing.
+func (b *Inbox) committed(ctx context.Context, path string, e gitlist.Entry) (f *repo.File, link string, err error) {
+	if e.ID == "" {
+		return nil, "", nil
+	}
+	select {
+	case b.reads <- struct{}{}:
+		defer func() { <-b.reads }()
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+	data, err := gitlist.Blob(ctx, b.o.Trust, b.folder(), e.ID, repo.MaxTextSize)
+	switch {
+	case errors.Is(err, gitlist.ErrTooBig):
+		return &repo.File{Path: path, Kind: repo.KindTooLarge, Size: UnknownSize}, "", nil
+	case err != nil:
+		return nil, "", err
+	case e.Mode == "120000":
+		return &repo.File{Path: path, Kind: repo.KindNotFile, Size: int64(len(data))}, repo.ValidUTF8(data), nil
+	}
+	text := repo.Decode(path, data)
+	return &text, "", nil
+}
+
+// ReadMarks gives the marks of these files for what the set with this id
+// compares, an empty one for a file without. For a set that is not the last one
+// all are empty: nothing may look read by mistake.
+func (b *Inbox) ReadMarks(id int, paths []string) map[string]readmarks.FileMarks {
 	out := make(map[string]readmarks.FileMarks, len(paths))
-	all := map[string]readmarks.FileMarks{}
+	for _, p := range paths {
+		out[p] = readmarks.FileMarks{}
+	}
+	set, ok := b.current(id)
+	if !ok {
+		return out
+	}
 	store, prefix, err := b.marks()
-	if err == nil {
-		all = store.Load().Files
+	if err != nil {
+		return out
+	}
+	m := store.Load()
+	all := m.Files
+	if set.Scope == Commits {
+		all = m.Commits
 	}
 	for _, p := range paths {
-		if out[p] = all[prefix+p]; out[p] == nil {
-			out[p] = readmarks.FileMarks{}
+		for k, mark := range all[prefix+p] {
+			mark.Text = "" // the screen asks for a text by path and key only
+			out[p][k] = mark
 		}
 	}
 	return out
@@ -484,7 +561,7 @@ const (
 	maxHash   = 128
 )
 
-func markable(units map[string][]string) bool {
+func markable(units map[string][]string, maxHashes int) bool {
 	if len(units) > maxUnits {
 		return false
 	}
@@ -503,22 +580,38 @@ func markable(units map[string][]string) bool {
 
 // SetRead saves which declarations of path are read, if the file is still what
 // token names: it is read again here, whatever the screen says. The answer is
-// "saved", or "stale" when the file or the set has moved on.
-func (b *Inbox) SetRead(id int, path, token string, units map[string][]string) (string, error) {
+// "saved", or "stale" when the file or the set has moved on. The text that was
+// just read here is kept with the mark, unless it is one that never is. undo:
+// the last marks of these declarations are taken back (readmarks.Store.Undo).
+// Between commits that is the same as marking, as no text is kept.
+func (b *Inbox) SetRead(id int, path, token string, units map[string][]string, undo bool) (string, error) {
 	const stale = "stale"
-	_, base, ok, err := b.file(id, path)
+	f, set, ok, err := b.file(id, path)
 	if err != nil {
 		return "", err
 	}
 	if !ok {
 		return stale, nil
 	}
-	if !markable(units) {
+	limit := maxHashes
+	if set.Scope == Commits {
+		limit = 2 * maxHashes // what was marked and what is new; the store drops the oldest
+	}
+	if !markable(units, limit) {
 		return "", ErrBadMark
 	}
 	store, prefix, err := b.marks()
 	if err != nil {
 		return "", err
+	}
+	if set.Scope == Commits {
+		if f.token != token {
+			return stale, nil
+		}
+		if err := store.SetCommits(prefix+path, units); err != nil {
+			return "", err
+		}
+		return "saved", nil
 	}
 	ctx, done := b.work(context.Background(), textTimeout)
 	defer done()
@@ -526,13 +619,18 @@ func (b *Inbox) SetRead(id int, path, token string, units map[string][]string) (
 	if errors.Is(err, repo.ErrMoved) || err == nil && now.Token != token {
 		return stale, nil
 	}
-	if _, _, ok, _ := b.file(id, path); !ok { // dropped or scanned meanwhile
+	if _, ok := b.current(id); !ok || !b.trusted() { // dropped or scanned meanwhile
 		return stale, nil
 	}
 	if err != nil {
 		return "", errors.New(b.why(err))
 	}
-	if err := store.Set(prefix+path, base, units); err != nil {
+	if undo {
+		err = store.Undo(prefix+path, set.Base, units)
+	} else {
+		err = store.Set(prefix+path, set.Base, units, b.toKeep(prefix+path, now.File))
+	}
+	if err != nil {
 		return "", err
 	}
 	return "saved", nil
@@ -589,7 +687,7 @@ func (b *Inbox) followed(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	b.mu.Lock()
-	base, files := b.tree.files, b.files // neither is changed once made
+	base, files := b.tree.files, b.listed // neither is changed once made
 	b.mu.Unlock()
 	list = slices.AppendSeq(list, maps.Keys(base))
 	list = slices.AppendSeq(list, maps.Keys(files))

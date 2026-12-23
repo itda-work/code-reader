@@ -83,11 +83,11 @@ func TestBrokenMarksAskForTheBase(t *testing.T) {
 				if s := e.want("a start", "noBase"); s.Reason == "" || strings.Contains(s.Reason, e.data) {
 					t.Errorf("%+v", s)
 				}
-				if m := e.ReadMarks([]string{"a.rs"}); len(m["a.rs"]) != 0 {
+				if m := e.marksOf("a.rs"); len(m["a.rs"]) != 0 {
 					t.Errorf("shown as read: %v", m)
 				}
 			}
-			if _, err := e.Recent(ctx); err != nil {
+			if _, err := e.Recent(ctx, false); err != nil {
 				t.Fatal(err)
 			}
 			must(t, e.SetBase(ctx, first))
@@ -176,7 +176,7 @@ func TestHugeFile(t *testing.T) {
 		must(t, e.store.Set(dir, true))
 	}
 	quick("SetRead", func() {
-		if got, err := e.SetRead(s.ID, "a.bin", token, map[string][]string{"": {"x"}}); got != "stale" || err != nil {
+		if got, err := e.SetRead(s.ID, "a.bin", token, map[string][]string{"": {"x"}}, false); got != "stale" || err != nil {
 			t.Errorf("SetRead: %q %v", got, err)
 		}
 	})
