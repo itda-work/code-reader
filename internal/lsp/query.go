@@ -22,7 +22,8 @@ import (
 
 func cacheKey(p string) string {
 	sum := sha256.Sum256([]byte(p))
-	return filepath.Base(p) + "-" + hex.EncodeToString(sum[:6])
+	// cargo takes what is in braces for variables of its own (build.build-dir)
+	return strings.NewReplacer("{", "_", "}", "_").Replace(filepath.Base(p)) + "-" + hex.EncodeToString(sum[:6])
 }
 
 // Position is a place in a file: 1-based line, 0-based column in UTF-16 code

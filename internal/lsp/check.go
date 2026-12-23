@@ -30,6 +30,7 @@ const checkTool = "cargo check"
 // checkTimes say when a check begins by itself and when one is ended.
 type checkTimes struct {
 	quiet time.Duration // no file changed for this long
+	far   time.Duration // between two looks at the files that nothing else follows (far.go)
 	gap   time.Duration // this long after the one before, or four times what that took
 	slow  time.Duration // a folder that took longer is checked only when the user asks
 	limit time.Duration // of one check
@@ -52,13 +53,13 @@ type checker struct {
 	tick   int                // names the timer that counts
 	again  bool               // the user asked while run was running
 	slow   bool
-	dirty  map[string]bool // files changed since the last run began
-	during []watch.Change  // seen on disk while run runs
-	farAt  time.Time       // when run.far was last looked at
+	dirty  map[string]bool    // files changed since the last run began
+	during []watch.Change     // seen on disk while run runs
+	unlook context.CancelFunc // ends follow, nil when it is not running
 }
 
 func (c *checker) init(m *Manager) {
-	c.m, c.t = m, checkTimes{quiet: 2 * time.Second, gap: 5 * time.Second, slow: time.Minute, limit: 10 * time.Minute}
+	c.m, c.t = m, checkTimes{quiet: 2 * time.Second, far: 2 * time.Second, gap: 5 * time.Second, slow: time.Minute, limit: 10 * time.Minute}
 	c.dirty = map[string]bool{}
 }
 
@@ -106,6 +107,9 @@ func (c *checker) ask(rel string) ProblemAnswer {
 	case last != nil && len(last.jobs) > 0:
 		a = last.answer(c.m, rel)
 		a.Stale = a.Stale || last.moved || last.gen != disk.gen
+		if last.farMore && a.State == CheckDone {
+			a.Reason = strings.TrimPrefix(a.Reason+"\n"+farLeft, "\n")
+		}
 		if running {
 			a.State = CheckRunning
 		}
@@ -133,12 +137,7 @@ func (c *checker) want() {
 	if c.m.problemsMode() != settings.ProblemsAuto {
 		return
 	}
-	disk := c.m.probs.state(Rust)
-	if last := c.finished(); last != nil && last.gen == disk.gen && c.farMoved(last) {
-		c.m.probs.bump(Rust)
-		disk = c.m.probs.state(Rust)
-	}
-	indexing := c.m.indexing()
+	disk, indexing := c.m.probs.state(Rust), c.m.indexing()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
@@ -234,6 +233,11 @@ func (c *checker) finish(r *checkRun) {
 	}
 	c.run, c.last, c.during = nil, r, nil
 	c.slow = c.slow || r.took > c.t.slow
+	if len(r.far) > 0 && c.unlook == nil {
+		var ctx context.Context
+		ctx, c.unlook = context.WithCancel(context.Background())
+		go c.follow(ctx)
+	}
 	if gen := c.m.probs.state(Rust).gen; c.again && (gen != r.gen || r.moved) {
 		c.beginLocked(gen)
 	}
@@ -272,6 +276,10 @@ func (c *checker) halt(forget bool) {
 	c.during = nil
 	if forget {
 		c.last, c.slow = nil, false
+		if c.unlook != nil {
+			c.unlook()
+			c.unlook = nil
+		}
 	}
 	c.mu.Unlock()
 	if run != nil {
@@ -357,27 +365,6 @@ func changeTime(p string) time.Time {
 	return time.Now()
 }
 
-// farMoved looks, at most once a second, at the files a check read that are not
-// followed on disk: of path dependencies outside the folder, and those that are
-// no Rust (include_str!).
-func (c *checker) farMoved(r *checkRun) bool {
-	c.mu.Lock()
-	wait := time.Since(c.farAt) < time.Second
-	if !wait {
-		c.farAt = time.Now()
-	}
-	c.mu.Unlock()
-	if wait {
-		return false
-	}
-	for p, was := range r.far {
-		if stampOf(p) != was {
-			return true
-		}
-	}
-	return false
-}
-
 // fileStamp is what tells a file from the same one before, zero when it is gone.
 type fileStamp struct{ Size, Mod int64 }
 
@@ -389,19 +376,19 @@ func stampOf(p string) fileStamp {
 	return fileStamp{fi.Size(), fi.ModTime().UnixNano()}
 }
 
-// maxFar bounds farMoved.
-const maxFar = 5000
-
 // checkRun is one look at the folder. It does not change once finished.
 type checkRun struct {
 	gen          uint64 // of the disk when it began
 	began, ended time.Time
 	took         time.Duration
 	jobs         []*cargoJob     // one for each workspace
-	left         int             // folders with a Cargo.toml that were passed over
+	left         []string        // folders of crates that no job had
 	moved        bool            // a file changed while it ran: what was compiled is not known
 	dirty        map[string]bool // files that had another text when it began than in the run before
-	far          map[string]fileStamp
+
+	far     map[string]fileStamp // what else it depends on (far.go)
+	farLate map[string]bool      // of these, written while it ran
+	farMore bool                 // some are not looked at
 }
 
 // cargoJob is cargo check of one workspace, or of those members of a larger one
@@ -414,6 +401,7 @@ type cargoJob struct {
 	whole  bool // and everything passed
 
 	files   map[string]Coverage  // the .rs files it read: checked or partial
+	lent    map[string]bool      // of these, only read for a path dependency outside the workspace
 	roots   map[string]bool      // of these, the first files of targets that passed
 	text    map[string]bool      // of these, perhaps read as text only (include_str!)
 	unknown []string             // folders of crates of which it is not known what files they have
@@ -432,15 +420,15 @@ func (r *checkRun) saw(m *Manager, rel string) bool {
 }
 
 // cargoDirs are the folders to run cargo check in: the opened one if it has a
-// Cargo.toml, otherwise those right below it that do, eight at most; left is how
-// many more there are.
-func (m *Manager) cargoDirs() (dirs []string, left int) {
+// Cargo.toml, otherwise those right below it that do, eight at most; left are the
+// others.
+func (m *Manager) cargoDirs() (dirs, left []string) {
 	has := func(dir string) bool {
 		st, err := m.o.Repo.Stat(path.Join(dir, "Cargo.toml"))
 		return err == nil && st.Exists && !st.Dir
 	}
 	if has(".") {
-		return []string{"."}, 0
+		return []string{"."}, nil
 	}
 	ents, _ := m.o.Repo.DirStamps(".")
 	for _, name := range slices.Sorted(maps.Keys(ents)) {
@@ -449,7 +437,7 @@ func (m *Manager) cargoDirs() (dirs []string, left int) {
 		case len(dirs) < 8:
 			dirs = append(dirs, name)
 		default:
-			left++
+			left = append(left, name)
 		}
 	}
 	return dirs, left
@@ -477,27 +465,84 @@ func (r *checkRun) make(ctx context.Context, m *Manager, prev *checkRun) {
 	}
 	cache := m.checkCache()
 	os.MkdirAll(cache, 0o700)
-	run := cargoRunner{m: m, tools: tools, target: filepath.Join(cache, "target"), env: checkEnv(cache, tools)}
-	var taken []string // folders whose crate a job before has already checked
-	far := map[string]bool{}
+	listed := map[string]bool{}
+	files, _ := m.o.Repo.Files(ctx)
+	for _, rel := range files.Files {
+		listed[rel] = true
+	}
+	maps.DeleteFunc(listed, func(rel string, _ bool) bool { // cargo's own output, in a folder that is not in git
+		for d := path.Dir(rel); d != "."; d = path.Dir(d) {
+			if listed[path.Join(d, "CACHEDIR.TAG")] && path.Base(rel) != "CACHEDIR.TAG" {
+				return true
+			}
+		}
+		return false
+	})
+	root := m.o.Repo.Path()
+	far := &farFiles{root: root, listed: listed, began: r.began, stamps: map[string]fileStamp{}, late: map[string]bool{}}
+	run := cargoRunner{m: m, tools: tools, target: filepath.Join(cache, "target"), env: checkEnv(cache, tools), listed: listed, far: far}
+	taken := map[string]bool{} // folders whose crate a job has checked
+	var dark []string          // folders of which it is not known what crates they have
 	todo, left := m.cargoDirs()
-	r.left = left
 	for _, dir := range todo {
-		if slices.Contains(taken, dir) {
+		if taken[dir] {
 			continue
 		}
-		j, dirs := run.job(ctx, dir, far)
-		r.jobs, taken = append(r.jobs, j), append(taken, dirs...)
-	}
-	for _, j := range r.jobs {
-		r.moved = j.settle(m, r, prev) || r.moved
-	}
-	r.far = map[string]fileStamp{}
-	for p := range far {
-		if len(r.far) < maxFar {
-			r.far[p] = stampOf(p)
+		j, dirs := run.job(ctx, dir)
+		r.jobs = append(r.jobs, j)
+		for _, d := range dirs {
+			taken[d] = true
+		}
+		if len(dirs) == 0 {
+			dark = append(dark, dir)
 		}
 	}
+	whole := true
+	for _, j := range r.jobs {
+		r.moved = j.settle(m, r, prev) || r.moved
+		whole = whole && j.whole
+	}
+	if prev != nil && !whole { // what a crate that failed would have read is not known: at least what it read before
+		for p := range prev.far {
+			far.add(p)
+		}
+	}
+	r.far, r.farLate, r.farMore = far.stamps, far.late, far.more
+	for p := range far.late {
+		if rel, ok := relUnder(root, p); ok && r.hashOf(rel) != "" {
+			continue // settle knows better
+		}
+		if prev == nil || !prev.farLate[p] { // else the build writes it each time
+			r.moved = true
+		}
+	}
+	r.left = m.crates(listed, left, func(dir string) bool {
+		return taken[dir] || slices.ContainsFunc(dark, func(d string) bool { return dir == d || inDir(dir, d) })
+	})
+}
+
+var packageTable = regexp.MustCompile(`(?m)^\s*\[\s*package\s*\]`)
+
+// crates are the folders in more, and those with a listed Cargo.toml, that hold
+// a crate, but for those of known and the copies cargo vendor makes of what the
+// crates need.
+func (m *Manager) crates(listed map[string]bool, more []string, known func(dir string) bool) []string {
+	found := map[string]bool{}
+	for _, dir := range more {
+		found[dir] = true
+	}
+	for rel := range listed {
+		if path.Base(rel) == "Cargo.toml" {
+			found[path.Dir(rel)] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(found)), func(dir string) bool {
+		if known(dir) || listed[path.Join(dir, ".cargo-checksum.json")] {
+			return true
+		}
+		f, err := m.o.Repo.Read(path.Join(dir, "Cargo.toml"))
+		return err != nil || !packageTable.MatchString(f.Content)
+	})
 }
 
 // settle reads the files the job saw: for their hashes, to find out which were
@@ -590,7 +635,7 @@ func (r *checkRun) answer(m *Manager, rel string) ProblemAnswer {
 		// the check ended, and what it could not do is not in this file
 		a.State, a.Reason = CheckDone, "다른 crate는 끝까지 보지 못했습니다: "+j.reason
 	}
-	a.add(j.items[rel], maxFileProblems)
+	a.add(r.itemsOf(rel), maxFileProblems)
 	return a
 }
 
@@ -610,11 +655,11 @@ func (a *ProblemAnswer) add(items []Problem, max int) {
 }
 
 func (r *checkRun) folder(a *ProblemAnswer) {
-	var why []string
-	seen := false
-	a.Whole = r.left == 0
+	var why, kept []string
+	seen, whole := false, true
+	files := map[string]bool{}
 	for _, j := range r.jobs {
-		a.Whole = a.Whole && j.whole
+		whole = whole && j.whole
 		seen = seen || j.ended || len(j.files) > 0
 		if j.state == CheckFailed {
 			a.State = CheckFailed
@@ -624,33 +669,74 @@ func (r *checkRun) folder(a *ProblemAnswer) {
 				why = append(why, j.reason)
 			}
 		}
-		for _, rel := range slices.Sorted(maps.Keys(j.items)) {
-			a.add(j.items[rel], maxFolderProblems)
+		for rel := range j.items {
+			files[rel] = true
 		}
 	}
-	a.Reason = strings.Join(why, "\n")
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		a.add(r.itemsOf(rel), maxFolderProblems)
+	}
+	if !whole && seen {
+		kept = append(kept, "끝까지 컴파일되지 않은 crate가 있습니다.")
+	}
+	if n := len(r.left); n > 0 {
+		some := strings.Join(r.left[:min(3, n)], ", ")
+		if n > 3 {
+			some += " 등"
+		}
+		kept = append(kept, "crate "+itoa(n)+"개는 검사하지 않았습니다: "+some+". 그 폴더를 따로 열면 검사합니다.")
+	}
+	a.Whole = whole && len(r.left) == 0
+	a.Reason, a.FileReason = strings.Join(why, "\n"), strings.Join(kept, "\n")
 	switch {
 	case a.Whole:
 		a.File = CoverChecked
-	case r.left > 0:
-		a.File, a.FileReason = CoverPartial, "Cargo.toml이 든 폴더가 많아 앞의 8개만 검사했습니다. "+itoa(r.left)+"개가 남아 있습니다."
-	case seen:
-		a.File, a.FileReason = CoverPartial, "끝까지 컴파일되지 않은 crate가 있습니다."
+	case len(kept) > 0:
+		a.File = CoverPartial
 	}
 }
 
-// jobOf finds the job that saw rel, or in whose folder it is.
-func (r *checkRun) jobOf(rel string) *cargoJob {
-	var in *cargoJob
+// itemsOf has what each job found in rel. An error that two of them tell of is one.
+func (r *checkRun) itemsOf(rel string) (all []Problem) {
+	had := map[Problem]bool{}
 	for _, j := range r.jobs {
-		if j.files[rel] != "" || j.items[rel] != nil {
-			return j
-		}
-		if inDir(rel, j.dir) && (in == nil || len(j.dir) > len(in.dir)) {
-			in = j
+		for _, p := range j.items[rel] {
+			if !had[p] {
+				had[p] = true
+				all = append(all, p)
+			}
 		}
 	}
-	return in
+	sortProblems(all)
+	return all
+}
+
+// jobOf finds the job to judge rel by: one that has it in a crate of its own, and
+// of several the one that saw less of it. One that read it for a path dependency
+// never knows all of it. If nobody saw it, the job in whose folder it is.
+func (r *checkRun) jobOf(rel string) *cargoJob {
+	rank := func(j *cargoJob) int {
+		c := j.files[rel]
+		switch {
+		case c == CoverPartial && !j.lent[rel]:
+			return 4
+		case c == CoverChecked:
+			return 3
+		case c != "" || j.items[rel] != nil:
+			return 2
+		case inDir(rel, j.dir):
+			return 1
+		}
+		return 0
+	}
+	var best *cargoJob
+	top := 0
+	for _, j := range r.jobs {
+		if n := rank(j); n > top || n == top && n == 1 && len(j.dir) > len(best.dir) {
+			best, top = j, n
+		}
+	}
+	return best
 }
 
 func inDir(rel, dir string) bool { return dir == "." || strings.HasPrefix(rel, dir+"/") }
@@ -678,6 +764,8 @@ type cargoRunner struct {
 	tools  map[string]string
 	target string
 	env    []string
+	listed map[string]bool // the files of the folder that git does not ignore
+	far    *farFiles
 }
 
 // cargoEnd is how a cargo process ended.

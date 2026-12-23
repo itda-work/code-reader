@@ -42,12 +42,13 @@ type cargoMeta struct {
 
 // job checks the workspace of the crate in dir, or, when that workspace is
 // larger than the opened folder, the members in the folder. dirs are the folders
-// of the crates it checked. far gets the files to look at with farMoved.
-func (c *cargoRunner) job(ctx context.Context, dir string, far map[string]bool) (j *cargoJob, dirs []string) {
-	j = &cargoJob{dir: dir, state: CheckFailed, files: map[string]Coverage{}, roots: map[string]bool{}, text: map[string]bool{},
+// of the crates it checked, none when cargo did not say which there are.
+func (c *cargoRunner) job(ctx context.Context, dir string) (j *cargoJob, dirs []string) {
+	j = &cargoJob{dir: dir, state: CheckFailed, files: map[string]Coverage{}, lent: map[string]bool{}, roots: map[string]bool{}, text: map[string]bool{},
 		items: map[string][]Problem{}, hash: map[string]string{}}
 	root := c.m.o.Repo.Path()
 	at := filepath.Join(root, dir)
+	c.far.workspace(at)
 	if standIns(c.tools["cargo"], c.tools["rustc"]) && ownToolchain(at) {
 		j.reason = ownToolchainWhy
 		return j, nil
@@ -59,6 +60,10 @@ func (c *cargoRunner) job(ctx context.Context, dir string, far map[string]bool) 
 	if end.err != nil || end.code != 0 || meta.Root == "" {
 		j.reason = c.why(end, nil, "")
 		return j, nil
+	}
+	c.far.workspace(meta.Root)
+	for _, p := range meta.Packages {
+		c.far.add(p.Manifest)
 	}
 	var pkgs []cargoPackage
 	args := []string{"check", "--all-targets", "--keep-going", "--message-format=json", "--locked", "--offline"}
@@ -88,8 +93,9 @@ func (c *cargoRunner) job(ctx context.Context, dir string, far map[string]bool) 
 	began := time.Now()
 	out := newCargoOut(c.m, meta.Root)
 	end = c.run(ctx, at, args, out.read)
+	read := c.scriptReads(out, pkgs)
 	if end.err == nil {
-		c.remember(at, made, before, out, began)
+		c.remember(at, made, before, out, read, began)
 	}
 	j.ended = out.finished && end.err == nil
 	j.whole = j.ended && out.success && end.code == 0
@@ -109,7 +115,20 @@ func (c *cargoRunner) job(ctx context.Context, dir string, far map[string]bool) 
 	default:
 		j.reason = reason
 	}
-	j.look(c, out, pkgs, end.stderr, began, far)
+	j.look(c, out, pkgs, end.stderr, began)
+	for _, manifest := range out.manifest {
+		c.far.add(manifest)
+	}
+	for file, rel := range out.files {
+		if rel == "" { // with an error in it: a crate that failed has no list of its files
+			c.far.add(out.abs(file))
+		}
+	}
+	for _, files := range read {
+		for _, f := range files {
+			c.far.add(f)
+		}
+	}
 	return j, dirs
 }
 
@@ -171,9 +190,19 @@ func (c *cargoRunner) clean(ctx context.Context, dir string, members []cargoPack
 	return
 }
 
-// remember writes down for clean what the output folder has now.
-func (c *cargoRunner) remember(dir string, made map[string]madeOf, before map[string]fileStamp, out *cargoOut, began time.Time) {
+// remember writes down for clean what the output folder has now. read is what
+// the build scripts read.
+func (c *cargoRunner) remember(dir string, made map[string]madeOf, before map[string]fileStamp, out *cargoOut, read map[string][]string, began time.Time) {
 	now := map[string]madeOf{}
+	note := func(id, f string) {
+		st, ok := before[f]
+		if !ok && changeTime(f).Before(began) { // else it is not known what was compiled
+			st = stampOf(f)
+		}
+		if !under(f, c.target) {
+			now[id].Files[f] = st
+		}
+	}
 	for key, u := range out.units {
 		if !u.normal && !u.test {
 			continue // a compile that failed is made again anyway
@@ -183,13 +212,13 @@ func (c *cargoRunner) remember(dir string, made map[string]madeOf, before map[st
 			now[id] = madeOf{Ended: time.Now().UnixNano(), Files: map[string]fileStamp{}}
 		}
 		for _, f := range u.files {
-			f = out.abs(f)
-			st, ok := before[f]
-			if !ok && changeTime(f).Before(began) { // else it is not known what was compiled
-				st = stampOf(f)
-			}
-			if !under(f, c.target) {
-				now[id].Files[f] = st
+			note(id, out.abs(f))
+		}
+	}
+	for id, files := range read {
+		for _, f := range files {
+			if fi, err := os.Stat(f); err == nil && !fi.IsDir() && now[id].Files != nil {
+				note(id, f)
 			}
 		}
 	}
@@ -229,7 +258,9 @@ type cargoOut struct {
 	errors   int
 	homeless []string // errors with no place in the opened folder
 	hash     map[string]string
-	deps     map[string]bool // rustc's lists of files of the targets that passed
+	deps     map[string]bool     // rustc's lists of files of the targets that passed
+	manifest map[string]string   // of the packages from folders of this machine: their Cargo.toml
+	scripts  map[string][]string // of those with a build script: its OUT_DIRs, none if it did not run
 
 	seen  map[string]bool
 	files map[string]string   // path as rustc says it -> name in the folder, "" outside
@@ -238,7 +269,7 @@ type cargoOut struct {
 
 func newCargoOut(m *Manager, root string) *cargoOut {
 	return &cargoOut{m: m, root: root, units: map[string]*cargoUnit{}, failed: map[string]bool{}, hash: map[string]string{}, deps: map[string]bool{},
-		seen: map[string]bool{}, files: map[string]string{}, lines: map[string][]string{}}
+		manifest: map[string]string{}, scripts: map[string][]string{}, seen: map[string]bool{}, files: map[string]string{}, lines: map[string][]string{}}
 }
 
 func unitKey(pkg string, kind []string, name string) string {
@@ -285,6 +316,8 @@ type cargoLine struct {
 	Reason    string   `json:"reason"`
 	Success   bool     `json:"success"`
 	Package   string   `json:"package_id"`
+	Manifest  string   `json:"manifest_path"`
+	OutDir    string   `json:"out_dir"`
 	Filenames []string `json:"filenames"`
 	Target    struct {
 		Name string   `json:"name"`
@@ -316,6 +349,12 @@ func (o *cargoOut) read(r io.Reader) {
 			continue
 		}
 		key := unitKey(l.Package, l.Target.Kind, l.Target.Name)
+		if l.Manifest != "" && pathPackage(l.Package) {
+			o.manifest[l.Package] = l.Manifest
+			if slices.Contains(l.Target.Kind, "custom-build") {
+				o.scripts[l.Package] = o.scripts[l.Package] // there is one
+			}
+		}
 		switch l.Reason {
 		case "build-finished":
 			o.finished, o.success = true, l.Success
@@ -333,6 +372,10 @@ func (o *cargoOut) read(r io.Reader) {
 			u.files = append(u.files, files...)
 			u.blind = u.blind || from == ""
 			o.deps[from] = true
+		case "build-script-executed":
+			if pathPackage(l.Package) {
+				o.scripts[l.Package] = append(o.scripts[l.Package], l.OutDir)
+			}
 		case "compiler-message":
 			if l.Message != nil {
 				o.message(&l, key)
@@ -380,8 +423,7 @@ func (o *cargoOut) message(l *cargoLine, key string) {
 		}
 		placed = true
 		p.Path = rel
-		p.Start = Position{at.L0, col16(o.line(rel, at.L0), at.C0)}
-		p.End = Position{at.L1, col16(o.line(rel, at.L1), at.C1)}
+		p.Start, p.End = o.place(rel, at.L0, at.C0), o.place(rel, at.L1, at.C1)
 		p.Message = plainText(d.Message)
 		if s.Label != "" {
 			p.Message += "\n" + plainText(s.Label)
@@ -436,6 +478,15 @@ func (o *cargoOut) line(rel string, n int) string {
 		return ""
 	}
 	return ls[n-1]
+}
+
+// place turns a line and a column of rustc into a place in the text of rel.
+func (o *cargoOut) place(rel string, line, col int) Position {
+	text, mark := o.line(rel, line), 0
+	if rest, ok := strings.CutPrefix(text, "\ufeff"); ok && line == 1 { // rustc does not count it
+		text, mark = rest, 1
+	}
+	return Position{line, mark + col16(text, col)}
 }
 
 // col16 turns a column of rustc, characters counted from 1, into UTF-16 units
@@ -498,20 +549,20 @@ func readDep(p string) (out []string) {
 // these are all it read. Otherwise a target counts only when each way it is
 // compiled is known to have passed: one that was never begun, because
 // something it needs did not compile, is said nowhere.
-func (j *cargoJob) look(c *cargoRunner, out *cargoOut, pkgs []cargoPackage, stderr string, began time.Time, far map[string]bool) {
+func (j *cargoJob) look(c *cargoRunner, out *cargoOut, pkgs []cargoPackage, stderr string, began time.Time) {
 	if !j.ended && len(out.units) == 0 {
 		return // it did not come to compiling
 	}
 	root := c.m.o.Repo.Path()
-	mark := func(files []string, as Coverage) {
+	mark := func(files []string, as Coverage, lent bool) {
 		for _, f := range files {
 			abs := out.abs(f)
-			rel, ok := relUnder(root, abs)
-			switch {
-			case under(abs, c.target): // made by a build script
-			case !ok || !strings.HasSuffix(rel, ".rs"):
-				far[abs] = true
-			case j.files[rel] != CoverPartial:
+			if under(abs, c.target) { // made by a build script
+				continue
+			}
+			c.far.add(abs)
+			if rel, ok := relUnder(root, abs); ok && strings.HasSuffix(rel, ".rs") && j.files[rel] != CoverPartial {
+				j.lent[rel] = lent && (j.files[rel] == "" || j.lent[rel])
 				j.files[rel] = as
 			}
 		}
@@ -532,7 +583,7 @@ func (j *cargoJob) look(c *cargoRunner, out *cargoOut, pkgs []cargoPackage, stde
 			}
 			blind = blind || u.blind
 			if j.whole || j.ended && u.passed(t.Kind, t.Test) && !lost(stderr, p.Name, t.Kind, t.Name) {
-				mark(u.files, CoverChecked)
+				mark(u.files, CoverChecked, false)
 				if rel, ok := relUnder(root, t.Src); ok {
 					j.roots[rel] = true
 				}
@@ -546,7 +597,7 @@ func (j *cargoJob) look(c *cargoRunner, out *cargoOut, pkgs []cargoPackage, stde
 					}
 				}
 			}
-			mark(files, CoverPartial)
+			mark(files, CoverPartial, false)
 			blind = blind || len(files) == 0
 		}
 		if blind {
@@ -555,7 +606,7 @@ func (j *cargoJob) look(c *cargoRunner, out *cargoOut, pkgs []cargoPackage, stde
 	}
 	for key, u := range out.units { // path dependencies outside the folder
 		if !ours[key] {
-			mark(u.files, CoverPartial)
+			mark(u.files, CoverPartial, true)
 		}
 	}
 	if len(j.unknown) == 0 {

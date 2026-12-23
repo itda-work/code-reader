@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"bytes"
 	"os"
 	"path"
 	"path/filepath"
@@ -28,7 +29,7 @@ func toolchainFile(base string) bool {
 func ownToolchain(dir string) bool {
 	for ; ; dir = filepath.Dir(dir) {
 		for _, n := range []string{"rust-toolchain.toml", "rust-toolchain"} {
-			if b, err := os.ReadFile(filepath.Join(dir, n)); err == nil && namesPath.Match(b) {
+			if b, err := os.ReadFile(filepath.Join(dir, n)); err == nil && namesPath(b) {
 				return true
 			}
 		}
@@ -38,7 +39,14 @@ func ownToolchain(dir string) bool {
 	}
 }
 
-var namesPath = regexp.MustCompile(`\bpath["']?\s*=`)
+// namesPath errs on the side of not running: a backslash can spell the key in
+// another way (nothing that belongs in the file needs one), and a rust-toolchain
+// of one line may be the path itself.
+func namesPath(file []byte) bool {
+	return pathKey.Match(file) || bytes.HasPrefix(bytes.TrimSpace(file), []byte("/"))
+}
+
+var pathKey = regexp.MustCompile(`\\|\bpath["']?\s*=`)
 
 // namesCompiler says whether rust-analyzer, or the cargo and rustc it runs,
 // would be the repository's. It runs them in the opened folder, or, when that

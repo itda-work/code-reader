@@ -47,7 +47,7 @@ func TestCheckMemberOfLargerWorkspace(t *testing.T) {
 	c.check(t)
 	good.check(t, "src/sub.rs", c.of("src/sub.rs"))
 
-	// a file outside breaks it: that is not followed on disk, but looked at when asked
+	// a file outside breaks it
 	writeFiles(t, c.root, map[string]string{"../near/src/deep.rs": "pub fn n() -> u32 { \"x\" }\n"})
 	waitFor(t, 5*time.Second, "the result to be old", func() bool { return c.of("src/sub.rs").Stale })
 	waitFor(t, time.Minute, "the next check", func() bool { a := c.of("src/sub.rs"); return a.State != CheckRunning && !a.Stale })
@@ -119,7 +119,80 @@ func TestCheckManyBelow(t *testing.T) {
 	c.check(t)
 	want{state: CheckDone, whole: true, file: CoverChecked, mayBeAllGood: true}.check(t, "h/src/lib.rs", c.of("h/src/lib.rs"))
 	want{state: CheckDone, file: CoverNone, why: noCrate}.check(t, "i/src/lib.rs", c.of("i/src/lib.rs"))
-	want{state: CheckDone, file: CoverPartial, why: "앞의 8개만 검사했습니다. 1개가"}.check(t, "(folder)", c.m.FolderProblems(context.Background(), Rust))
+	want{state: CheckDone, file: CoverPartial, why: "crate 1개는 검사하지 않았습니다: i."}.check(t, "(folder)", c.m.FolderProblems(context.Background(), Rust))
+}
+
+// Two workspaces of the folder read one file. It is judged by the one whose crate
+// it is in, and by the worse when both have it as their own; an error that both
+// tell of is one.
+func TestCheckSharedFiles(t *testing.T) {
+	c := newCheck(t, map[string]string{
+		// app comes first and has common only as a dependency, without its tests
+		"app/Cargo.toml": crate("app", "[dependencies]\ncommon = { path = \"../common\" }\n"), "app/src/lib.rs": "pub fn f() -> u32 { common::g() }\n",
+		"common/Cargo.toml": crate("common", ""), "common/src/lib.rs": "pub fn g() -> u32 { 1 }\n",
+		"x/Cargo.toml": crate("x", ""), "x/src/lib.rs": "pub struct T;\n#[path = \"../../both.rs\"]\npub mod both;\n",
+		"y/Cargo.toml": crate("y", ""), "y/src/lib.rs": "pub struct T;\n#[path = \"../../both.rs\"]\npub mod both;\n",
+		"both.rs": "pub fn b(_: crate::T) {}\n",
+	}, "app", "common", "x", "y")
+	c.check(t)
+	good := want{state: CheckDone, whole: true, file: CoverChecked, mayBeAllGood: true}
+	bad := want{state: CheckDone, file: CoverPartial, errors: 1, why: inCrate}
+	folder := func(errors int) {
+		t.Helper()
+		want{state: CheckDone, file: CoverPartial, errors: errors, why: "crate가 있습니다"}.check(t, "(folder)", c.m.FolderProblems(context.Background(), Rust))
+	}
+	good.check(t, "common/src/lib.rs", c.of("common/src/lib.rs"))
+	good.check(t, "both.rs", c.of("both.rs"))
+
+	writeFiles(t, c.root, map[string]string{"common/src/lib.rs": "pub fn g() -> u32 { 1 }\n#[cfg(test)]\nmod tests { fn t() -> u32 { \"x\" } }\n", "y/src/lib.rs": "#[path = \"../../both.rs\"]\npub mod both;\n"})
+	c.check(t)
+	bad.check(t, "common/src/lib.rs", c.of("common/src/lib.rs"))
+	good.check(t, "app/src/lib.rs", c.of("app/src/lib.rs"))
+	bad.check(t, "both.rs", c.of("both.rs"))
+	folder(2)
+
+	writeFiles(t, c.root, map[string]string{"common/src/lib.rs": "pub fn g() -> u32 { \"x\" }\n", "both.rs": "pub fn b() -> u32 { \"x\" }\n"})
+	c.check(t)
+	bad.check(t, "common/src/lib.rs", c.of("common/src/lib.rs"))
+	bad.check(t, "both.rs", c.of("both.rs"))
+	folder(2)
+}
+
+// The name of the opened folder is in that of the output folder, where cargo
+// takes what is in braces for variables of its own.
+func TestCheckBracesInName(t *testing.T) {
+	for i, name := range []string{"{workspace-root}", "{{cookiecutter.slug}}", "a{b}", "한글 폴더"} {
+		// not by its name, which would be in the names of all folders of the test
+		t.Run(itoa(i), func(t *testing.T) {
+			c := newCheckIn(t, name, map[string]string{"Cargo.toml": crate("one", ""), "src/lib.rs": "pub fn f() {}\n"})
+			c.check(t)
+			want{state: CheckDone, whole: true, file: CoverChecked, mayBeAllGood: true}.check(t, "src/lib.rs", c.of("src/lib.rs"))
+		})
+	}
+	if k := cacheKey("/x/한글 폴더.d"); !strings.HasPrefix(k, "한글 폴더.d-") {
+		t.Errorf("%q: the output kept for this folder is lost", k)
+	}
+}
+
+// newCheckIn is newCheck for an opened folder called name, with its lock file.
+func newCheckIn(t *testing.T, name string, files map[string]string) *checkFixture {
+	t.Helper()
+	in := map[string]string{}
+	for rel, body := range files {
+		in["in/"+name+"/"+rel] = body
+	}
+	c := newCheck(t, in, "in/"+name)
+	r, err := repo.Open(filepath.Join(c.root, "in", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	if err := c.trust.Set(r.Path(), true); err != nil {
+		t.Fatal(err)
+	}
+	c.repo, c.root = r, r.Path()
+	c.remake(t, nil)
+	return c
 }
 
 // Rust files without a crate: said at once, and nothing is started.

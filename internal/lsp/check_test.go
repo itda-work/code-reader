@@ -80,7 +80,7 @@ func (c *checkFixture) remake(t *testing.T, finder *Finder) {
 			c.moved++
 			c.mu.Unlock()
 		}})
-	c.m.probs.check.t = checkTimes{quiet: 150 * time.Millisecond, gap: 100 * time.Millisecond, slow: time.Minute, limit: 2 * time.Minute}
+	c.m.probs.check.t = checkTimes{quiet: 150 * time.Millisecond, far: 50 * time.Millisecond, gap: 100 * time.Millisecond, slow: time.Minute, limit: 2 * time.Minute}
 }
 
 func (c *checkFixture) running() bool {
@@ -379,6 +379,22 @@ func TestCheckFindsErrors(t *testing.T) {
 	c.check(t)
 	if a := c.of("two/src/lib.rs"); a.Errors != 0 || a.Warnings != 1 || !a.Items[0].Unused || a.File != CoverChecked || a.State != CheckDone {
 		t.Errorf("%s %+v", brief(a), a.Items)
+	}
+}
+
+// rustc does not count a byte order mark; the text on screen has it.
+func TestCheckAfterByteOrderMark(t *testing.T) {
+	c := newCheck(t, map[string]string{"Cargo.toml": crate("p", ""), "src/lib.rs": "\ufeffpub const N: u32 = \"x\";\npub const M: u32 = \"y\";\n"}, ".")
+	c.check(t)
+	a := c.of("src/lib.rs")
+	if len(a.Items) != 2 {
+		t.Fatalf("%+v", a)
+	}
+	for i, text := range []string{`"x"`, `"y"`} {
+		at := c.posOf(t, "src/lib.rs", text, 0)
+		if p := a.Items[i]; p.Start != at || p.End != (Position{at.Line, at.Col + 3}) {
+			t.Errorf("%s is at %+v, not %+v-%+v", text, at, p.Start, p.End)
+		}
 	}
 }
 

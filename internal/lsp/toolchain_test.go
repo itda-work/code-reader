@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -158,6 +159,79 @@ func TestRustAnalyzerToolchainFile(t *testing.T) {
 			}
 			if n := conns.Load(); n != 0 {
 				t.Errorf("%d connections", n)
+			}
+		})
+	}
+}
+
+// Every way to name a toolchain by its path that rustup obeys. The control is
+// rustup itself: the ones it runs must be seen, and what people write otherwise
+// must not be taken for one.
+func TestOwnToolchainForms(t *testing.T) {
+	cargo, _ := needCargo(t)
+	home, _ := os.UserHomeDir()
+	proxy := filepath.Join(home, ".cargo", "bin", "cargo")
+	if !standIns(proxy) {
+		t.Skip("no rustup on this machine")
+	}
+	dist, _ := localServer(t)
+	t.Setenv("RUSTUP_HOME", t.TempDir())
+	t.Setenv("RUSTUP_DIST_SERVER", dist)
+	t.Setenv("RUSTUP_UPDATE_ROOT", dist+"/rustup")
+	t.Setenv("RUSTUP_AUTO_INSTALL", "0")
+	for _, tc := range []struct {
+		name, file, text string
+		own              bool
+	}{
+		{"path", "rust-toolchain.toml", "[toolchain]\npath = \"TC\"\n", true},
+		{"quoted", "rust-toolchain.toml", "[toolchain]\n'path'\t= 'TC'\n", true},
+		{"escaped", "rust-toolchain.toml", "[toolchain]\n\"p\\u0061th\" = \"TC\"\n", true},
+		{"escaped, dotted", "rust-toolchain.toml", "\"toolchain\".\"\\u0070ath\" = \"TC\"\n", true},
+		{"inline table", "rust-toolchain.toml", "toolchain = { path = \"TC\" }\n", true},
+		{"old name, escaped", "rust-toolchain", "[toolchain]\n\"p\\u0061th\" = \"TC\"\n", true},
+		{"one line", "rust-toolchain", "TC\n", true},
+		{"one line, spaces", "rust-toolchain", " \u00a0\u2003TC", true},
+		{"a version", "rust-toolchain", "1.80.0\n", false},
+		{"a channel", "rust-toolchain", "nightly-2026-01-01", false},
+		{"a table", "rust-toolchain.toml", "# /usr/share, see path\n[toolchain]\nchannel = \"1.80.0\"\ncomponents = [\"rustfmt\"]\ntargets = [\"wasm32-unknown-unknown\"]\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, canary := t.TempDir(), filepath.Join(t.TempDir(), "canary")
+			own := filepath.Join(dir, "tc")
+			for _, p := range []string{"cargo", "rustc"} {
+				shScript(t, filepath.Join(own, "bin", p), "echo "+p+" >> '"+canary+"'\nexec '"+filepath.Join(filepath.Dir(cargo), p)+"' \"$@\"\n")
+			}
+			writeFiles(t, dir, map[string]string{tc.file: strings.ReplaceAll(tc.text, "TC", own)})
+			cmd := exec.Command(proxy, "--version")
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			t.Logf("control: %v %.200s", err, out)
+			if ran := len(ranIn(canary)) > 0; ran != tc.own {
+				t.Errorf("control: the repository's cargo ran: %v", ran)
+			}
+			if got := ownToolchain(dir); got != tc.own {
+				t.Errorf("seen: %v", got)
+			}
+		})
+	}
+}
+
+// Uses are answered in a folder with braces in its name: rust-analyzer's cargo
+// takes them for variables too, and without what cargo says no use is found.
+func TestRustAnalyzerBracesInName(t *testing.T) {
+	needServer(t, Rust)
+	for i, name := range []string{"{{cookiecutter.slug}}", "a{b}"} {
+		// not by its name, which would be in the names of all folders of the test
+		t.Run(itoa(i), func(t *testing.T) {
+			c := newCheckIn(t, name, map[string]string{"Cargo.toml": crate("one", ""), "src/lib.rs": "pub fn f() {}\npub fn g() { f() }\n"})
+			c.m.Close()
+			c.m = NewManager(Options{Repo: c.repo, Trust: c.trust, CacheDir: filepath.Join(c.data, "cache"), Interval: 200 * time.Millisecond,
+				Finder: &Finder{PathEnv: "/opt/homebrew/bin:/usr/local/bin", Only: true}})
+			c.m.Viewed("src/lib.rs")
+			st := c.settle(t, Rust, 2*time.Minute)
+			a := c.m.References(context.Background(), "src/lib.rs", c.posOf(t, "src/lib.rs", "f()", 0))
+			if st.Message != "" || a.State != AnswerFinal || len(a.Items) != 1 {
+				t.Errorf("%+v; %s %v", st, a.State, locKeys(a))
 			}
 		})
 	}
