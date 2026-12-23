@@ -1,4 +1,4 @@
-"""What tools/e2e/changes.py, commits.py and shell.py share: steps for tools/webdrive, and
+"""What tools/e2e/changes.py, commits.py, shell.py and library.py share: steps for tools/webdrive, and
 a run of them on the real core with a data folder of its own."""
 import json
 import os
@@ -35,6 +35,44 @@ window.__t = {
 return true
 """
 
+# For the whole screen (shell.py, library.py): what a hand does, and answers made up in the page (fake).
+SCREEN = r"""
+window.__s = {
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  ok: (c, ...m) => { if (!c) throw new Error(m.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + ' ' + JSON.stringify(__cr.shell())); },
+  is: (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: ${JSON.stringify(a)} is not ${JSON.stringify(b)} ` + JSON.stringify(__cr.shell())); },
+  until: async (f, m, ms = 5000) => { const t = performance.now(); let v; while (!(v = f())) { if (performance.now() - t > ms) throw new Error('no ' + m + ' ' + JSON.stringify(__cr.shell())); await __s.sleep(20); } return v; },
+  api: (m, ...a) => __real('/api/' + m, { method: 'POST', body: JSON.stringify(a) }).then((r) => r.json()).then((b) => { if (b.error) throw new Error(b.error); return b.value; }),
+  // the tab in front, with "~" when it is the passing one
+  tabs: () => __cr.shell().tabs.join(' '),
+  row: (path) => document.querySelector(`.tree [data-path="${path}"]`),
+  press: (el, more = {}) => { for (const t of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0, ...more })); },
+  // a click on the n-th place of a text in a pane
+  click: (pane, text, more = {}, n = 0) => {
+    const at = (pane === 'side' ? __cr.side : __cr).coordsOf(text, n);
+    const el = document.querySelector(pane === 'side' ? '.side-view .cm-content' : '.code .cm-content');
+    for (const t of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0, clientX: at.x, clientY: at.y, ...more }));
+  },
+  type: (text) => { const i = document.querySelector('[data-testid=quick-open-input]'); i.value = text; i.dispatchEvent(new Event('input', { bubbles: true })); },
+  focus: () => { const a = document.activeElement; return !a || a === document.body ? 'none' : a.closest('.side-view') ? 'side' : a.closest('.code') ? 'code' : a.closest('.change-pane') ? 'change' : a.closest('.inbox') ? 'inbox' : a.closest('.chat') ? 'chat' : a.closest('.bottom') ? 'bottom' : a.closest('.tree') ? 'tree' : a.tagName; },
+  notice: () => __cr.lsp().notice,
+  log: [], fake: {},
+  calls: (m) => __s.log.filter((c) => c[0] === m),
+  answer: (...items) => ({ value: { state: 'final', server: { lang: 'rust', server: 'made up', state: 'ready', restarts: 0, gen: 0 }, items, outside: 0 } }),
+  at: (path, line, col = 0, more = {}) => ({ path, start: { line, col }, end: { line, col }, ...more }),
+};
+window.__real = window.__real ?? window.fetch.bind(window);
+window.fetch = async (u, o) => {
+  const m = String(u).split('/').pop(), args = o?.body ? JSON.parse(o.body) : [];
+  __s.log.push([m, ...args]);
+  const f = __s.fake[m], v = f ? await f(...args) : undefined;
+  return v === undefined ? __real(u, o) : new Response(JSON.stringify(v));
+};
+// what the page did with the last key: heard after the screen's own listener
+window.addEventListener('keydown', (e) => { window.__key = { code: e.code, taken: e.defaultPrevented }; }, true);
+return true
+"""
+
 
 class Steps(list):
     def ev(self, label, js, save=None):
@@ -64,9 +102,10 @@ def begin() -> Steps:
     return s
 
 
-def run(name: str, steps: Steps, repo: Path | None, data: str, wails=False, size="1280x800", settings: dict | None = None, drive=(), whole=False):
+def run(name: str, steps: Steps, repo: Path | None, data: str, wails=False, size="1280x800", settings: dict | None = None, drive=(), whole=False, env: dict | None = None, started=None):
     """Start the app's core, drive the screen, and kill the core as a crash would.
-    Without a repo no folder is named to the app. whole: give all of the result, not only what was saved."""
+    Without a repo no folder is named to the app. whole: give all of the result, not only what was saved.
+    env: more of the environment for the core; started: called with its pid once it runs."""
     d = out / data
     d.mkdir(exist_ok=True)
     f = d / "settings.json"
@@ -77,7 +116,9 @@ def run(name: str, steps: Steps, repo: Path | None, data: str, wails=False, size
     (out / f"{name}.json").write_text(json.dumps(steps, ensure_ascii=False, indent=1))
     log = out / f"{name}.log"
     with open(log, "w") as w:  # there before the first look at it
-        p = subprocess.Popen([out / "harness", "-confirm", "yes", "-dist", os.environ.get("SCREEN_DIST") or root / "frontend/dist", "-data", d, *(["-wails", os.environ["CHANGES_WAILS"]] if wails else []), *([repo] if repo else [])], stdout=w, stderr=w)
+        p = subprocess.Popen([out / "harness", "-confirm", "yes", "-dist", os.environ.get("SCREEN_DIST") or root / "frontend/dist", "-data", d, *(["-wails", os.environ["CHANGES_WAILS"]] if wails else []), *([repo] if repo else [])], stdout=w, stderr=w, env={**os.environ, **(env or {})})
+        if started:
+            started(p.pid)
         try:
             url = ""
             for _ in range(200):

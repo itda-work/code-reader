@@ -188,7 +188,7 @@ func (m *Manager) navigate(ctx context.Context, q question, name string, at Posi
 		return Answer{State: AnswerUnavailable, Reason: unavailable(st), Server: st, Items: []Location{}}
 	}
 	if !s.hasCap(q.cap) {
-		return Answer{State: AnswerUnavailable, Reason: st.Server + "은(는) 이 질문에 답하지 않습니다.", Server: st, Items: []Location{}}
+		return Answer{State: AnswerUnavailable, Reason: "언어 서버(" + st.Server + ")는 이 질문에 답하지 않습니다.", Server: st, Items: []Location{}}
 	}
 	state := stateFor(st)
 	if q.needReady && state == AnswerCounting {
@@ -491,17 +491,11 @@ func countOutside(ls []Location) int {
 // References asks where the symbol at rel:at is used. The declaration itself
 // and imports are left out, in every language but Go: rust-analyzer is told so
 // (references.excludeImports), ty does not report imports, and what a server
-// still gives in an import is dropped here (isImport). The uses list
-// and the count at the end of a declaration line (UseCounts) both come from
-// this function. It is asked of the folder's files alone and opens nothing
-// outside; the uses list, ReferencesAny, does both.
-func (m *Manager) References(ctx context.Context, rel string, at Position) Answer {
-	return m.referencesWith(ctx, rel, at, false, nil)
-}
-
-// ReferencesAny is References for the uses list: name can be a library's file
-// that an answer opened (prepareAny), and the places outside can be opened.
-func (m *Manager) ReferencesAny(ctx context.Context, name string, at Position) Answer {
+// still gives in an import is dropped here (isImport). name can be a library's
+// file that an answer opened (prepareAny), and the places outside can be opened.
+// The count at the end of a declaration line (UseCounts) comes from the same
+// referencesWith, but asks about the folder's files alone and opens nothing.
+func (m *Manager) References(ctx context.Context, name string, at Position) Answer {
 	a := m.referencesWith(ctx, name, at, true, nil)
 	m.admit(a.by, a.Items, false)
 	return a
@@ -712,7 +706,7 @@ func (m *Manager) Outline(ctx context.Context, name string) SymbolAnswer {
 		return SymbolAnswer{State: AnswerCounting, Server: s.Status(), Symbols: []Symbol{}}
 	}
 	if !s.hasCap("documentSymbolProvider") {
-		return SymbolAnswer{State: AnswerUnavailable, Reason: st.Server + "은(는) 개요를 주지 않습니다.", Server: st, Symbols: []Symbol{}}
+		return SymbolAnswer{State: AnswerUnavailable, Reason: "언어 서버(" + st.Server + ")는 개요를 주지 않습니다.", Server: st, Symbols: []Symbol{}}
 	}
 	var raw []lspSymbol
 	params := map[string]any{"textDocument": map[string]any{"uri": s.uri(name)}}
@@ -806,7 +800,7 @@ func (m *Manager) Symbols(ctx context.Context, l Lang, query string) SymbolAnswe
 		return SymbolAnswer{State: AnswerCounting, Server: s.Status(), Symbols: []Symbol{}}
 	}
 	if !s.hasCap("workspaceSymbolProvider") {
-		return SymbolAnswer{State: AnswerUnavailable, Reason: st.Server + "은(는) 심볼 찾기에 답하지 않습니다.", Server: st, Symbols: []Symbol{}}
+		return SymbolAnswer{State: AnswerUnavailable, Reason: "언어 서버(" + st.Server + ")는 심볼 찾기에 답하지 않습니다.", Server: st, Symbols: []Symbol{}}
 	}
 	var raw []lspSymbol
 	if err := s.call(ctx, "workspace/symbol", map[string]any{"query": query}, &raw); err != nil {

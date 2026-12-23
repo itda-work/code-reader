@@ -433,6 +433,23 @@ describe("all is read", () => {
 });
 
 describe("the menu", () => {
+  it("stays when trust is told while the first look is out", async () => {
+    const b = fakeBackend(v(1), true, old);
+    const { changes } = b;
+    let answer = () => {};
+    const held = new Promise<void>((r) => (answer = r));
+    const c = made(Object.assign(b, { changes: async (scope: Parameters<typeof changes>[0]) => (await held, changes(scope)) }));
+    c.show();
+    const menu = c.openMenu();
+    expect([c.menu, c.scanning, c.set]).toEqual([true, true, null]);
+    c.trust(true);
+    answer();
+    await menu;
+    await settle(c);
+    expect([c.menu, c.set!.state !== "untrusted", c.items.length > 0]).toEqual([true, true, true]);
+    c.trust(false); // control: otherwise what is told starts it over
+    expect(c.menu).toBe(false);
+  });
   it("opens in a folder that is not trusted, is no repository or was not scanned: the kept texts are deleted there", async () => {
     const open = async (b: FakeBackend) => {
       const c = made(b);

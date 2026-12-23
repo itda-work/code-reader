@@ -77,7 +77,7 @@ func (c *checker) tools() (map[string]string, ProblemAnswer, bool) {
 	for _, t := range []string{"cargo", "rustc"} {
 		p, ok := c.m.finder.Look(t)
 		if !ok {
-			a := noProblems(CheckMissing, t+"을(를) 찾지 못해 오류를 찾지 않았습니다. brew install rust 또는 rustup으로 설치합니다.")
+			a := noProblems(CheckMissing, t+"를 찾지 못해 오류를 찾지 않았습니다. brew install rust 또는 rustup으로 설치합니다.")
 			a.Tool = t
 			return nil, a, false
 		}
@@ -465,9 +465,6 @@ func (m *Manager) checkCache() string {
 func checkEnv(cacheDir string, tools map[string]string) []string {
 	env := baseEnv([]string{filepath.Dir(tools["cargo"]), filepath.Dir(tools["rustc"]), "/usr/bin", "/bin", "/usr/sbin", "/sbin"})
 	return append(append(env, rustEnv(cacheDir, tools)...),
-		// build.build-dir in the repository's .cargo/config.toml puts most of
-		// the output there, whatever CARGO_TARGET_DIR says
-		"CARGO_BUILD_BUILD_DIR="+filepath.Join(cacheDir, "target"),
 		"CARGO_BUILD_JOBS="+itoa(max(2, runtime.NumCPU()/2)))
 }
 
@@ -733,20 +730,3 @@ func (w *headWriter) String() string {
 	defer w.mu.Unlock()
 	return w.b.String()
 }
-
-// ownToolchain says whether the rustup file for dir names a toolchain by its
-// path. rustup's stand-ins would then run that cargo and rustc.
-func ownToolchain(dir string) bool {
-	for ; ; dir = filepath.Dir(dir) {
-		for _, n := range []string{"rust-toolchain.toml", "rust-toolchain"} {
-			if b, err := os.ReadFile(filepath.Join(dir, n)); err == nil && namesPath.Match(b) {
-				return true
-			}
-		}
-		if dir == filepath.Dir(dir) {
-			return false
-		}
-	}
-}
-
-var namesPath = regexp.MustCompile(`\bpath["']?\s*=`)

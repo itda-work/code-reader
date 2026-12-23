@@ -320,7 +320,7 @@ func TestCheckToolchainFile(t *testing.T) {
 	}
 	conns.Store(0)
 	c.check(t)
-	want{state: CheckFailed, file: CoverNone, reason: "도구 모음 1.80.0", why: "이 파일까지 가지 못했습니다"}.check(t, "src/lib.rs", c.of("src/lib.rs"))
+	want{state: CheckFailed, file: CoverNone, reason: "도구 모음(1.80.0-", why: "이 파일까지 가지 못했습니다"}.check(t, "src/lib.rs", c.of("src/lib.rs"))
 	if n := conns.Load(); n != 0 {
 		t.Errorf("%d connections", n)
 	}

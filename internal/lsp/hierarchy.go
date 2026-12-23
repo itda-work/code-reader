@@ -514,7 +514,7 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 	}
 	if !q.s.hasCap("callHierarchyProvider") {
 		st := q.s.Status()
-		return RelAnswer{State: AnswerUnavailable, Reason: st.Server + "은(는) 호출 관계에 답하지 않습니다.", Server: st, Edges: []RelEdge{}}
+		return RelAnswer{State: AnswerUnavailable, Reason: "언어 서버(" + st.Server + ")는 호출 관계에 답하지 않습니다.", Server: st, Edges: []RelEdge{}}
 	}
 	raw, it, gone, err := q.item(ctx, "call", "textDocument/prepareCallHierarchy", rel, at, name)
 	a := &RelAnswer{Gone: gone}
@@ -735,7 +735,7 @@ func (m *Manager) Types(ctx context.Context, rel string, at Position, name strin
 			return m.rustTypes(ctx, q, rel, at, name, side)
 		}
 		st := q.s.Status()
-		return RelAnswer{State: AnswerUnavailable, Reason: st.Server + "은(는) 타입 관계에 답하지 않습니다.", Server: st, Edges: []RelEdge{}}
+		return RelAnswer{State: AnswerUnavailable, Reason: "언어 서버(" + st.Server + ")는 타입 관계에 답하지 않습니다.", Server: st, Edges: []RelEdge{}}
 	}
 	raw, it, gone, err := q.item(ctx, "type", "textDocument/prepareTypeHierarchy", rel, at, name)
 	a := &RelAnswer{Gone: gone}
@@ -824,7 +824,7 @@ func (m *Manager) rustTypes(ctx context.Context, q *relAsk, rel string, at Posit
 	typ := sym.Kind == "struct" || sym.Kind == "enum" || sym.Kind == "class" || sym.Kind == "union"
 	switch {
 	case !trait && !typ:
-		a.Reason = sym.Name + "은(는) 타입이 아닙니다 (" + sym.Kind + ")."
+		a.Reason = "타입이 아닙니다: " + sym.Name + " (" + sym.Kind + ")"
 		a.Root = nil
 		return q.finish(a, nil)
 	case trait && side == SideIn:

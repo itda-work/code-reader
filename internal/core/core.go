@@ -464,7 +464,7 @@ func (c *Core) References(path string, line, col int) (lsp.Answer, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	return m.ReferencesAny(ctx, path, lsp.Position{Line: line, Col: col}), nil
+	return m.References(ctx, path, lsp.Position{Line: line, Col: col}), nil
 }
 
 // Implementation asks where the symbol at path:line:col is implemented.
@@ -501,7 +501,7 @@ func (c *Core) Symbols(query string) (lsp.SymbolAnswer, error) {
 	langs := m.Running()
 	if len(langs) == 0 {
 		st := lsp.Status{State: lsp.StateStopped}
-		reason := "언어 서버가 아직 떠 있지 않습니다. Rust, Python, Go, TypeScript, Svelte 파일을 하나 열면 띄웁니다."
+		reason := "언어 서버가 아직 떠 있지 않습니다. " + lsp.LangNames() + " 파일을 하나 열면 띄웁니다."
 		if !m.Trusted() {
 			st.State = lsp.StateUntrusted
 			reason = "이 폴더를 신뢰하지 않아 언어 서버를 띄우지 않았습니다."
@@ -530,7 +530,7 @@ func (c *Core) Symbols(query string) (lsp.SymbolAnswer, error) {
 
 // UseCounts counts the uses of the declarations at the given places of path
 // (lines 1-based, columns UTF-16). Each count is the length of the uses list
-// at that place; only "final" counts are to be shown.
+// at that place; a "provisional" one can be short, and Reason says why.
 func (c *Core) UseCounts(path string, at []lsp.Position) (lsp.CountAnswer, error) {
 	m := c.manager()
 	if m == nil {
@@ -578,7 +578,7 @@ func (c *Core) Modules(lang, path, side string) (lsp.ModAnswer, error) {
 		return lsp.ModAnswer{}, ErrNoRepo
 	}
 	if lang != "" && !slices.Contains(lsp.Langs, lsp.Lang(lang)) { // the screen knows more languages than have a server
-		return lsp.ModAnswer{State: lsp.AnswerUnavailable, Reason: "이 언어에는 아직 언어 서버가 없습니다.", Lang: lsp.Lang(lang), Path: path,
+		return lsp.ModAnswer{State: lsp.AnswerUnavailable, Reason: lsp.LangNames() + " 말고는 언어 서버를 띄우지 않습니다.", Lang: lsp.Lang(lang), Path: path,
 			Files: []string{}, Edges: []lsp.ModEdge{}}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)

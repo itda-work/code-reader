@@ -107,7 +107,8 @@ func TestUseCountsRememberAndForget(t *testing.T) {
 		t.Errorf("one new declaration: asked %d, %+v", a.Asked, a.Counts)
 	}
 
-	// a change on disk: forgotten
+	// a change on disk (after the first look at it): forgotten
+	waitFor(t, 3*time.Second, "the first listing", func() bool { return f.m.TreeStats().Files > 0 })
 	writeFiles(t, f.root, map[string]string{"y.rs": "fn y() {}\n"})
 	f.m.CheckDisk()
 	waitFor(t, 3*time.Second, "forgotten after a disk change", func() bool {
@@ -129,6 +130,54 @@ func TestUseCountsRememberAndForget(t *testing.T) {
 	}
 	asked, mem := f.m.CountStats()
 	t.Logf("count questions to the server %d, from memory %d", asked, mem)
+}
+
+// A count that leaves places out says why and is remembered like a final one.
+func TestUseCountsThatCanBeShort(t *testing.T) {
+	ctx := context.Background()
+	at := []Position{{Line: 2, Col: 3}, {Line: 3, Col: 0}}
+	numbers := func(a CountAnswer) (out []int) {
+		for _, c := range a.Counts {
+			out = append(out, c.Count)
+		}
+		return out
+	}
+	f, _, s := quiescentFake(t, "quiescent")
+	ready(t, f, s)
+	const why = "어느 폴더의 사용처는 빠집니다"
+	s.mu.Lock()
+	s.seen = &survey{lack: why}
+	s.mu.Unlock()
+	for _, asked := range []int{2, 0} {
+		a := f.m.UseCounts(ctx, "x.rs", at)
+		if !slices.Equal(numbers(a), []int{2, 3}) || a.Asked != asked || a.Counts[0].State != AnswerProvisional || a.Counts[1].Reason != why {
+			t.Errorf("asked %d, want %d: %+v", a.Asked, asked, a.Counts)
+		}
+	}
+	// control: with nothing left out they are final
+	s.mu.Lock()
+	s.seen = nil
+	s.mu.Unlock()
+	f.m.forget(Rust)
+	if a := f.m.UseCounts(ctx, "x.rs", at); a.Counts[0].State != AnswerFinal || a.Counts[0].Reason != "" {
+		t.Errorf("control: %+v", a.Counts)
+	}
+
+}
+
+// One from a server that does not tell when it is ready is asked for each time.
+func TestUseCountsWithoutReadiness(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	at := []Position{{Line: 2, Col: 3}, {Line: 3, Col: 0}}
+	f, _ := fakeManager(t, "normal", true)
+	f.m.WaitSettled(ctx, Rust)
+	for range 2 {
+		a := f.m.UseCounts(ctx, "x.rs", at)
+		if a.Asked != 2 || a.Counts[0].State != AnswerProvisional || a.Counts[0].Reason != "" || a.Counts[0].Count == 0 {
+			t.Errorf("no readiness signal: asked %d, %+v", a.Asked, a.Counts)
+		}
+	}
 }
 
 // An answer that comes after the files changed is not remembered: the next

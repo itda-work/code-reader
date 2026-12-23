@@ -10,8 +10,8 @@ import { colors } from "./theme";
 export interface LineEnd {
   /** inferred types on this line, in order */
   types: string[];
-  /** use count of the declaration on this line, and where its name is */
-  uses?: { count: number; col: number };
+  /** use count of the declaration on this line, where its name is, and why there can be more */
+  uses?: { count: number; col: number; short?: string };
   /** last author of the declaration on this line */
   author?: { text: string; title: string; col: number };
 }
@@ -28,6 +28,7 @@ class LineEndWidget extends WidgetType {
   }
   eq(o: LineEndWidget) {
     return o.line === this.line && o.end.uses?.count === this.end.uses?.count && o.end.uses?.col === this.end.uses?.col &&
+      o.end.uses?.short === this.end.uses?.short &&
       o.end.types.join("\u0000") === this.end.types.join("\u0000") &&
       o.end.author?.text === this.end.author?.text && o.end.author?.title === this.end.author?.title;
   }
@@ -44,8 +45,9 @@ class LineEndWidget extends WidgetType {
     if (this.end.uses) {
       const s = document.createElement("span");
       s.className = "cm-inlay-uses";
-      s.textContent = `사용처 ${this.end.uses.count}`;
-      s.title = "사용처 목록 열기";
+      const { count, short } = this.end.uses;
+      s.textContent = `사용처 ${count}${short ? "+" : ""}`;
+      s.title = short ? `더 있을 수 있습니다: ${short}. 누르면 사용처 목록을 엽니다.` : "사용처 목록 열기";
       s.dataset.line = String(this.line);
       s.dataset.col = String(this.end.uses.col);
       box.append(s);
@@ -143,7 +145,9 @@ export function nameBefore(text: string, col: number): string {
  * alone; with more than one, each gets its name (`a: i32, b: String`), read
  * from the line's text, so one can tell which is which.
  */
-export function lineEnds(counts: Map<string, number>, hints: Hint[], lineText?: (n: number) => string, authors: LastAuthor[] = []): Map<number, LineEnd> {
+export function lineEnds(
+  counts: Map<string, number>, hints: Hint[], lineText?: (n: number) => string, authors: LastAuthor[] = [], short: Map<string, string> = new Map(),
+): Map<number, LineEnd> {
   const out = new Map<number, LineEnd>();
   const at = (n: number) => {
     let e = out.get(n);
@@ -170,7 +174,7 @@ export function lineEnds(counts: Map<string, number>, hints: Hint[], lineText?: 
   for (const [k, count] of counts) {
     const [line, col] = k.split(":").map(Number);
     const e = at(line);
-    if (!e.uses || col < e.uses.col) e.uses = { count, col };
+    if (!e.uses || col < e.uses.col) e.uses = short.has(k) ? { count, col, short: short.get(k) } : { count, col };
   }
   for (const a of authors) {
     const t = authorText(a);

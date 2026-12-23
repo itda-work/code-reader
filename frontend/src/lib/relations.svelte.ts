@@ -381,7 +381,7 @@ export class Relations {
     if (!root) {
       this.pic.stale = false;
       const what = kind !== "modules" ? "심볼" : isFolder(view.root) ? "폴더" : "파일";
-      this.pic.rootNote = ain.gone || aout.gone ? `시작한 ${what} 「${view.root.name}」이(가) 사라졌습니다` : ain.reason || `시작한 ${what}을(를) 찾지 못했습니다`;
+      this.pic.rootNote = ain.gone || aout.gone ? `시작한 ${what}, 「${view.root.name}」 자리가 사라졌습니다` : ain.reason || `시작한 ${what} 자리를 찾지 못했습니다`;
       this.version++;
       return;
     }

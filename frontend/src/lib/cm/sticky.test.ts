@@ -3,6 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { rust } from "@codemirror/lang-rust";
 import { python } from "@codemirror/lang-python";
+import { go } from "@codemirror/lang-go";
 import { scopesAt } from "./sticky";
 import { lineEnds } from "./overlays";
 
@@ -44,6 +45,29 @@ def f():
 `, python());
     expect(scopesAt(s, 4)).toEqual([1, 3]);
     expect(scopesAt(s, 9)).toEqual([8]);
+  });
+
+  it("Go: types, alone and in a group, functions and methods", () => {
+    const s = state(`package pot
+
+type Clay struct {
+\tHeat int
+}
+
+type (
+\tLid interface {
+\t\tShut() bool
+\t}
+)
+
+func (c *Clay) Fire(n int) {
+\tc.Heat += n
+}
+`, go());
+    expect(scopesAt(s, 4)).toEqual([3]);
+    expect(scopesAt(s, 9)).toEqual([8]);
+    expect(scopesAt(s, 14)).toEqual([13]);
+    expect(scopesAt(s, 3)).toEqual([]);
   });
 
   it("at most five rows, the innermost", () => {

@@ -116,6 +116,18 @@ func TestSvelteAnswers(t *testing.T) {
 	})
 }
 
+// The screen says that a file is shown and asks for its outline in one breath,
+// also when the server has long been ready.
+func TestSvelteNextFile(t *testing.T) {
+	f := openWith(t, Svelte, svelteProgram, svelteFixture())
+	f.m.Viewed("src/App.svelte")
+	f.settle(t, Svelte, time.Minute)
+	f.m.Viewed("src/Child.svelte")
+	if o := f.m.Outline(context.Background(), "src/Child.svelte"); o.State != AnswerFinal || len(o.Symbols) == 0 {
+		t.Errorf("the outline of the next file: %s %q %v", o.State, o.Reason, symbolNames(o.Symbols, 0))
+	}
+}
+
 // svelteserver answers from the project of the asked file: with two in the
 // folder a use in the other one is missing, and it is said.
 func TestSvelteSaysOtherProjects(t *testing.T) {

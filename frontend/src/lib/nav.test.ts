@@ -3,7 +3,7 @@ import type { Answer, Location, SymbolItem } from "./bridge/types";
 import { folderLang } from "./modgraph";
 import {
   answerNote, canOpen, currentSymbol, flatOrder, flattenOutline, groupByFile, isAt, isOutside, LANGS, langOf, noPicture, PICTURED, picturedLang,
-  placeOf, wordAtText,
+  placeOf, whyShort, wordAtText,
 } from "./nav";
 
 const loc = (path: string | undefined, line: number, col = 0, outside?: string): Location => ({
@@ -84,6 +84,7 @@ describe("misc", () => {
     expect(answerNote(a("counting"), "사용처")).toMatch(/세는 중/);
     expect(answerNote(a("final", 3), "사용처")).toBe("사용처 3곳");
     expect(answerNote(a("provisional", 2), "사용처")).toMatch(/확정 아님: 이 언어 서버는/);
+    expect(whyShort("")).toBe(whyShort());
     expect(answerNote({ ...a("provisional", 2), reason: ".svelte 안의 사용처는 빠집니다" }, "사용처")).toBe("사용처 2곳 (확정 아님: .svelte 안의 사용처는 빠집니다)");
   });
 });
@@ -92,12 +93,18 @@ describe("wordAtText", () => {
   const text = "fn a() {}\nlet s = \"한글🦀\"; helper_2() + 1\r\nlast";
   it("finds the word after Korean and emoji (UTF-16 columns)", () => {
     const col = "let s = \"한글🦀\"; ".length; // 🦀 counts 2
-    expect(wordAtText(text, 2, col)).toBe("helper_2");
-    expect(wordAtText(text, 2, col + 3)).toBe("helper_2");
+    expect(wordAtText(text, 2, col, "rust")).toBe("helper_2");
+    expect(wordAtText(text, 2, col + 3, "rust")).toBe("helper_2");
   });
   it("first and last lines, outside", () => {
-    expect(wordAtText(text, 1, 3)).toBe("a");
-    expect(wordAtText(text, 3, 4)).toBe("last");
-    expect(wordAtText(text, 9, 0)).toBe("");
+    expect(wordAtText(text, 1, 3, "rust")).toBe("a");
+    expect(wordAtText(text, 3, 4, "rust")).toBe("last");
+    expect(wordAtText(text, 9, 0, "rust")).toBe("");
+  });
+  it("a $ is part of a name in JavaScript only", () => {
+    const line = "let n = $state(0), {$a}";
+    for (const col of [8, 9, 14]) expect(wordAtText(line, 1, col, "svelte")).toBe("$state");
+    expect(wordAtText(line, 1, 20, "typescript")).toBe("$a");
+    expect(wordAtText("($x:expr) => { $x }", 1, 2, "rust")).toBe("x"); // the $ of a macro is not
   });
 });

@@ -22,6 +22,34 @@ describe("declsIn", () => {
   });
 });
 
+describe("functions held in a const (JavaScript, Svelte)", () => {
+  const lines = [
+    "const plain = () => 1;", "export const held = async (a: number): Promise<number> => {", "const word = function () {", "const one = x => x;", "const gen = <T,>(x: T) => x;",
+    "const n = list.filter((x) => x > 1).length;", "const limit = 5;", "const wrapped = memo((p) => p);", "  private onKey = (e: KeyboardEvent) => {", "let sum = (a + b) * 2;",
+    "const $on = $derived((x) => x);",
+  ];
+  const name = (l: string) => /(?:const|let|private) ([\w$]+)/.exec(l)!;
+  const syms = lines.map((l, i): SymbolItem => {
+    const m = name(l), col = m.index + m[0].length - m[1].length;
+    return { name: m[1], kind: l.includes("private") ? "property" : i % 2 ? "variable" : "constant", location: { path: "a.ts", start: { line: i + 1, col }, end: { line: i + 1, col: l.length } } };
+  });
+  const textOf = (n: number) => lines[n - 1] ?? "";
+  it("counts those, not values that have an arrow in them", () => {
+    const got = declsIn(syms, 1, 99, textOf).map((p) => syms[p.line - 1].name);
+    expect(got).toEqual(["plain", "held", "word", "one", "gen", "onKey"]);
+    expect(declRanges(syms, textOf).map((d) => d.line)).toEqual([1, 2, 3, 4, 5, 9]);
+  });
+  it("not a function without a name, but what is in it", () => {
+    const inside: SymbolItem = { ...syms[0], name: "plain", kind: "function" };
+    const outer = ["map() callback", "<function>"].map((n): SymbolItem => ({ ...syms[1], name: n, kind: "function", children: [inside] }));
+    expect(declsIn(outer, 1, 99, textOf).map((p) => p.line)).toEqual([1, 1]);
+    expect(declRanges(outer, textOf).map((d) => d.line)).toEqual([1, 1]);
+  });
+  it("only where the text is given", () => {
+    expect(declsIn(syms, 1, 99)).toEqual([]);
+  });
+});
+
 describe("symbolPath", () => {
   it("is the chain of symbols holding the line", () => {
     expect(symbolPath(outline, 11).map((s) => s.name)).toEqual(["impl Shape for Square", "area"]);
@@ -115,6 +143,31 @@ describe("OverlayController", () => {
     c.visible(1, 30, declsIn(outline, 1, 30), all);
     await f.flush();
     expect(shown!.counts.size).toBe(5);
+  });
+
+  it("shows a count that can be short with its reason, asks for it again, and never shows 0", async () => {
+    const answers: CountAnswer["counts"][] = [
+      [{ line: 3, col: 4, state: "provisional", count: 2, reason: "여기는 빠집니다" }, { line: 9, col: 4, state: "provisional", count: 0, reason: "여기는 빠집니다" }, { line: 14, col: 4, state: "final", count: 1 }],
+      [{ line: 3, col: 4, state: "provisional", count: 5 }, { line: 9, col: 4, state: "final", count: 7 }],
+      [{ line: 3, col: 4, state: "final", count: 6 }],
+    ];
+    const asked: number[][] = [];
+    let shown: Shown | null = null;
+    const c = new OverlayController({
+      useCounts: async (_p: string, at: Position[]) => (asked.push(at.map((p) => p.line)), { server: {} as any, asked: 0, counts: answers.shift()! }),
+      inlayTypes: async () => ({ state: "final" as const, server: {} as any, hints: [] }),
+      semantic: async () => ({ state: "final" as const, server: {} as any, marks: [] }),
+    }, (s) => (shown = s));
+    c.setFile("a.ts");
+    const at = [3, 9, 14].map((line) => ({ line, col: 4 }));
+    const look = async () => {
+      await c.visible(1, 20, at, all);
+      return [[...shown!.counts], [...shown!.short]];
+    };
+    expect(await look()).toEqual([[["3:4", 2], ["14:4", 1]], [["3:4", "여기는 빠집니다"]]]);
+    expect(await look()).toEqual([[["3:4", 5], ["9:4", 7], ["14:4", 1]], [["3:4", "이 언어 서버는 색인이 끝났는지 알리지 않습니다"]]]);
+    expect(await look()).toEqual([[["3:4", 6], ["9:4", 7], ["14:4", 1]], []]);
+    expect(asked).toEqual([[3, 9, 14], [3, 9], [3]]);
   });
 
   it("0 is remembered but not shown", async () => {

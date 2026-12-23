@@ -12,6 +12,12 @@ describe("line ends with authors", () => {
     expect(e.get(7)!.uses).toBeUndefined();
   });
 
+  it("carries why a count can be short, only where it can", () => {
+    const e = lineEnds(new Map([["3:4", 2], ["5:0", 1]]), [], undefined, [], new Map([["3:4", "까닭"]]));
+    expect(e.get(3)!.uses).toEqual({ count: 2, col: 4, short: "까닭" });
+    expect(e.get(5)!.uses).toEqual({ count: 1, col: 0 });
+  });
+
   it("shows the first declaration's author when a line has two", () => {
     const e = lineEnds(new Map(), [], undefined, [{ line: 1, col: 20, name: "B" }, { line: 1, col: 4, name: "A" }]);
     expect(e.get(1)!.author!.text).toBe("A");

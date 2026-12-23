@@ -11,52 +11,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import shell_fixture as fixture
-from changes_lib import Steps, bad, check, out, run
+from changes_lib import SCREEN, Steps, bad, check, out, run
 
 only = sys.argv[2:]
-
-HELPERS = r"""
-window.__s = {
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-  ok: (c, ...m) => { if (!c) throw new Error(m.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + ' ' + JSON.stringify(__cr.shell())); },
-  is: (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: ${JSON.stringify(a)} is not ${JSON.stringify(b)} ` + JSON.stringify(__cr.shell())); },
-  until: async (f, m, ms = 5000) => { const t = performance.now(); let v; while (!(v = f())) { if (performance.now() - t > ms) throw new Error('no ' + m + ' ' + JSON.stringify(__cr.shell())); await __s.sleep(20); } return v; },
-  api: (m, ...a) => __real('/api/' + m, { method: 'POST', body: JSON.stringify(a) }).then((r) => r.json()).then((b) => { if (b.error) throw new Error(b.error); return b.value; }),
-  // the tab in front, with "~" when it is the passing one
-  tabs: () => __cr.shell().tabs.join(' '),
-  row: (path) => document.querySelector(`.tree [data-path="${path}"]`),
-  press: (el, more = {}) => { for (const t of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0, ...more })); },
-  // a click on the n-th place of a text in a pane
-  click: (pane, text, more = {}, n = 0) => {
-    const at = (pane === 'side' ? __cr.side : __cr).coordsOf(text, n);
-    const el = document.querySelector(pane === 'side' ? '.side-view .cm-content' : '.code .cm-content');
-    for (const t of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0, clientX: at.x, clientY: at.y, ...more }));
-  },
-  type: (text) => { const i = document.querySelector('[data-testid=quick-open-input]'); i.value = text; i.dispatchEvent(new Event('input', { bubbles: true })); },
-  focus: () => { const a = document.activeElement; return !a || a === document.body ? 'none' : a.closest('.side-view') ? 'side' : a.closest('.code') ? 'code' : a.closest('.change-pane') ? 'change' : a.closest('.inbox') ? 'inbox' : a.closest('.chat') ? 'chat' : a.closest('.bottom') ? 'bottom' : a.closest('.tree') ? 'tree' : a.tagName; },
-  notice: () => __cr.lsp().notice,
-  log: [], fake: {},
-  calls: (m) => __s.log.filter((c) => c[0] === m),
-  answer: (...items) => ({ value: { state: 'final', server: { lang: 'rust', server: 'made up', state: 'ready', restarts: 0, gen: 0 }, items, outside: 0 } }),
-  at: (path, line, col = 0, more = {}) => ({ path, start: { line, col }, end: { line, col }, ...more }),
-};
-window.__real = window.__real ?? window.fetch.bind(window);
-window.fetch = async (u, o) => {
-  const m = String(u).split('/').pop(), args = o?.body ? JSON.parse(o.body) : [];
-  __s.log.push([m, ...args]);
-  const f = __s.fake[m], v = f ? await f(...args) : undefined;
-  return v === undefined ? __real(u, o) : new Response(JSON.stringify(v));
-};
-// what the page did with the last key: heard after the screen's own listener
-window.addEventListener('keydown', (e) => { window.__key = { code: e.code, taken: e.defaultPrevented }; }, true);
-return true
-"""
 
 
 def begin(ready="__cr.state().listing > 0") -> Steps:
     s = Steps()
     s.wait("ready", f"document.body.dataset.ready === '1' && {ready}", 20000)
-    s.ev("helpers", HELPERS)
+    s.ev("helpers", SCREEN)
     return s
 
 

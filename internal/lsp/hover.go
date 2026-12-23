@@ -149,9 +149,9 @@ func (m *Manager) askAt(ctx context.Context, method, capName, name string, at Po
 		case !ok || stateFor(st) == AnswerCounting:
 			return said{state: AnswerCounting, server: st}
 		case !s.hasCap(capName):
-			return no(st, st.Server+"은(는) 이것을 주지 않습니다.")
+			return no(st, "언어 서버("+st.Server+")는 이것을 주지 않습니다.")
 		case stateFor(st) != AnswerFinal:
-			return no(st, st.Server+"은(는) 준비되었는지 알리지 않습니다. 준비되기 전의 답은 틀릴 수 있어 묻지 않습니다.")
+			return no(st, "언어 서버("+st.Server+")는 준비되었는지 알리지 않습니다. 준비되기 전의 답은 틀릴 수 있어 묻지 않습니다.")
 		}
 		hash := ""
 		if hashed {
@@ -194,12 +194,7 @@ func (m *Manager) contentOf(s *Server, name string) string {
 		}
 		return f.Hash
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if d := s.docs[name]; d != nil {
-		return d.hash
-	}
-	return ""
+	return s.openHash(name)
 }
 
 // hoverText makes one markdown text of the shapes a hover answer can have.

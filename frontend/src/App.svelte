@@ -9,7 +9,7 @@
   import { History } from "./lib/history";
   import { prepare, type Prepared } from "./lib/fuzzy";
   import { shellCommand, type ShellCommand } from "./lib/keys";
-  import { canOpen, isAt, isOutside, langOf, placeOf, wordAtText, type Lang, type MenuItem, type Spot } from "./lib/nav";
+  import { canOpen, isAt, isOutside, langOf, nameAt, placeOf, wordAtText, type Lang, type MenuItem, type Spot } from "./lib/nav";
   import { placesOf, Recent } from "./lib/place";
   import { ProblemController, stepProblem, verdict } from "./lib/problems";
   import { Tabs, type Via } from "./lib/tabs.svelte";
@@ -123,19 +123,9 @@
     const on = trustInfo?.trusted === true;
     refreshLinks();
     trustForAuthors();
-    trustForChanges(on);
+    changes.trust(on);
     problems.ask();
     if (!on) leaveOutside();
-  }
-
-  /**
-   * Told of trust while its first look is still out, the inbox would start over
-   * and close the menu that was just opened (⇧⌘0 right after the start). It only
-   * has to look once more.
-   */
-  function trustForChanges(on: boolean) {
-    if (on && changes.open && changes.scanning && !changes.set && !changes.range) changes.rescan();
-    else changes.trust(on);
   }
 
   function trustForAuthors() {
@@ -208,7 +198,7 @@
   // reading aids: wrapping prose files, the minimap, doc comments as prose
   let viewSet = $state<ViewSettings>({ wrap: true, minimap: true, docTypeset: true, hover: true, sameName: true, problems: "auto" });
   let readLine = $state(1);
-  let lastShown: Shown = { counts: new Map(), hints: [], marks: [] };
+  let lastShown: Shown = { counts: new Map(), short: new Map(), hints: [], marks: [] };
   const overlays = new OverlayController(backend, (s) => {
     lastShown = s;
     code?.paint(s, { counts: inlays.useCounts, types: inlays.inferredTypes });
@@ -221,11 +211,17 @@
     code?.paintAuthors(items);
   });
 
+  /** The lines on screen, where a const can hold a function (counted in inlays.ts); undefined in the other languages. */
+  function lineTexts(): ((line: number) => string) | undefined {
+    const doc = fileLang === "typescript" || fileLang === "svelte" ? code?.editor()?.state.doc : undefined;
+    return doc && ((n) => (n >= 1 && n <= doc.lines ? doc.line(n).text : ""));
+  }
+
   /** Ask who last changed the declarations of the file on screen, if that is known to be askable. */
   function askAuthors() {
     if (!inlays.lastAuthor || !fileLang || !file || file.outside || trustInfo?.trusted !== true) return;
     if (fileOutline?.state !== "final" || outlineHash !== file.hash) return; // asked once the outline is here
-    authors.ask(declRanges(fileOutline.symbols));
+    authors.ask(declRanges(fileOutline.symbols, lineTexts()));
   }
 
   /** The text on screen is now f's. */
@@ -243,7 +239,7 @@
     placesLater();
     if (!fileLang || !file || file.outside || trustInfo?.trusted === false || !settledState(curLang)) return;
     const syms = fileOutline?.state === "final" ? fileOutline.symbols : null;
-    overlays.visible(first, last, syms ? declsIn(syms, first, last) : [], {
+    overlays.visible(first, last, syms ? declsIn(syms, first, last, lineTexts()) : [], {
       counts: inlays.useCounts && !!syms, types: inlays.inferredTypes, marks: true,
     });
   }
@@ -535,12 +531,7 @@
   function wordAt(at: Spot, from: Pane = "main"): string {
     const v = codeOf(from)?.editor();
     if (!v) return "";
-    const line = v.state.doc.line(Math.min(at.line, v.state.doc.lines)).text;
-    const isWord = (c: string) => /[\p{L}\p{N}_]/u.test(c);
-    let s = at.col, e = at.col;
-    while (s > 0 && isWord(line[s - 1])) s--;
-    while (e < line.length && isWord(line[e])) e++;
-    return line.slice(s, e);
+    return nameAt(v.state.doc.line(Math.min(at.line, v.state.doc.lines)).text, at.col, langOf(fileOf(from)?.path ?? ""));
   }
 
   function here(at?: Spot, from: Pane = surface()): { path: string; at: Spot; from: Pane } | null {
@@ -666,7 +657,7 @@
       let same = true;
       if (paths.has(p.path)) {
         const f = await readAny(p.path).catch(() => null);
-        same = f?.kind === "text" && wordAtText(f.content, p.at.line, p.at.col) === p.subject;
+        same = f?.kind === "text" && wordAtText(f.content, p.at.line, p.at.col, p.lang) === p.subject;
       }
       if (panel === p) {
         if (same) askPanel(false);

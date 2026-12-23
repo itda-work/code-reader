@@ -101,7 +101,7 @@ func (m *Manager) readyServer(ctx context.Context, rel, capName string) (*Server
 		return nil, st, AnswerUnavailable, unavailable(st)
 	}
 	if !s.hasCap(capName) {
-		return nil, st, AnswerUnavailable, st.Server + "은(는) 이것을 주지 않습니다."
+		return nil, st, AnswerUnavailable, "언어 서버(" + st.Server + ")는 이것을 주지 않습니다."
 	}
 	if state := stateFor(st); state != AnswerFinal {
 		// counting: not yet; provisional: a server without a readiness

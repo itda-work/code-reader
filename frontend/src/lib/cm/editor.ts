@@ -230,18 +230,24 @@ export function reveal(view: EditorView, from: number, to: number) {
   });
   // Six lines of context above suit code; wrapped prose lines (or tall doc
   // blocks) can be many rows each and push the target below the screen.
-  // Once laid out, if the target is not on screen, centre it instead.
-  view.requestMeasure({
+  // Once laid out, if the target is not on screen, centre it instead. A view
+  // measures before it scrolls, so the first look can be at the place left.
+  const look = (last: boolean) => view.requestMeasure({
     read: (v) => {
+      if (from > v.state.doc.length) return false; // another text by now
       const b = v.lineBlockAt(from);
       const top = v.scrollDOM.scrollTop - v.documentPadding.top;
       return b.top < top || b.bottom > top + v.scrollDOM.clientHeight;
     },
     write: (off, v) => {
       // not inside the measure: a new transaction must wait until it is done
-      if (off) setTimeout(() => from <= v.state.doc.length && v.dispatch({ effects: EditorView.scrollIntoView(from, { y: "center" }) }));
+      if (off) setTimeout(() => {
+        if (!last) look(true);
+        else if (from <= v.state.doc.length) v.dispatch({ effects: EditorView.scrollIntoView(from, { y: "center" }) });
+      });
     },
   });
+  look(false);
 }
 
 export function clearTarget(view: EditorView) {

@@ -517,11 +517,11 @@ func (m *Manager) Modules(ctx context.Context, lang Lang, p string, side Side) M
 		return a
 	}
 	if stateFor(st) != AnswerFinal {
-		a.State, a.Reason = AnswerUnavailable, st.Server+"은(는) 준비 신호가 없어 모듈 그림을 그리지 않습니다."
+		a.State, a.Reason = AnswerUnavailable, "언어 서버("+st.Server+")는 준비 신호가 없어 모듈 그림을 그리지 않습니다."
 		return a
 	}
 	if !s.hasCap("semanticTokensProvider") || !s.hasCap("definitionProvider") {
-		a.State, a.Reason = AnswerUnavailable, st.Server+"은(는) 모듈 관계에 쓸 답(의미 토큰, 정의 찾기)을 주지 않습니다."
+		a.State, a.Reason = AnswerUnavailable, "언어 서버("+st.Server+")는 모듈 관계에 쓸 답(의미 토큰, 정의 찾기)을 주지 않습니다."
 		return a
 	}
 	x := m.modIndexFor(lang)

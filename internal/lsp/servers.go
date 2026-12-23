@@ -47,6 +47,15 @@ func (l Lang) Label() string {
 	return string(l)
 }
 
+// LangNames lists the languages that have a server, for a sentence.
+func LangNames() string {
+	names := make([]string, len(Langs))
+	for i, l := range Langs {
+		names[i] = l.Label()
+	}
+	return strings.Join(names, ", ")
+}
+
 // LangOf returns the language of a file name, or "".
 func LangOf(rel string) Lang {
 	switch strings.ToLower(path.Ext(rel)) {
@@ -88,7 +97,7 @@ func (l Lang) relevant(rel string) bool {
 	switch l {
 	case Rust:
 		return strings.HasSuffix(base, ".rs") || base == "Cargo.toml" || base == "Cargo.lock" ||
-			rel == ".cargo/config.toml" || rel == ".cargo/config" || base == "rust-toolchain.toml"
+			rel == ".cargo/config.toml" || rel == ".cargo/config" || toolchainFile(base)
 	case Python:
 		return strings.HasSuffix(base, ".py") || strings.HasSuffix(base, ".pyi") ||
 			base == "pyproject.toml" || base == "ty.toml" || base == "pyrightconfig.json"
@@ -237,6 +246,9 @@ func rustEnv(cacheDir string, tools map[string]string) []string {
 	env := []string{
 		"CARGO_NET_OFFLINE=true", // no network, whatever the repository's .cargo/config.toml says
 		"CARGO_TARGET_DIR=" + filepath.Join(cacheDir, "target"),
+		// build.build-dir in the repository's .cargo/config.toml puts most of
+		// the output there, whatever CARGO_TARGET_DIR says
+		"CARGO_BUILD_BUILD_DIR=" + filepath.Join(cacheDir, "target"),
 		"CARGO_INCREMENTAL=0",
 		"RUSTUP_AUTO_INSTALL=0", // a rust-toolchain.toml must not download a toolchain
 		"CARGO_TERM_COLOR=never",
@@ -485,7 +497,7 @@ func refused(sp Spec, cmd string) string {
 	name := filepath.Base(sp.Command)
 	switch name {
 	case "npx", "npm", "pnpx", "pnpm", "yarn", "bunx", "corepack":
-		return name + "은(는) 연 폴더의 node_modules에 있는 프로그램을 먼저 실행하므로 쓰지 않습니다. 언어 서버의 절대 경로를 적으세요."
+		return name + " 명령은 연 폴더의 node_modules에 있는 프로그램을 먼저 실행하므로 쓰지 않습니다. 언어 서버의 절대 경로를 적으세요."
 	}
 	found := strings.Contains(name, tsls)
 	for _, a := range sp.Args {

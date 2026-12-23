@@ -232,7 +232,7 @@ func breaches(m message) []string {
 		}
 		for _, t := range tools {
 			if !slices.Contains(*i.Tools, t) {
-				out = append(out, "도구 "+t+"이(가) 빠짐")
+				out = append(out, "도구 "+t+" 빠짐")
 			}
 		}
 	}

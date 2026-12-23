@@ -59,6 +59,7 @@ e2e: frontend
 	zsh tools/e2e/changes.sh changes-$(STAMP)
 	zsh tools/e2e/commits.sh commits-$(STAMP)
 	zsh tools/e2e/shell.sh shell-$(STAMP)
+	zsh tools/e2e/library.sh library-$(STAMP)
 	zsh tools/e2e/dev.sh dev-$(STAMP)
 
 size: frontend

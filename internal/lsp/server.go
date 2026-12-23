@@ -86,6 +86,11 @@ type Server struct {
 	// onProblems is told when the server wants to be asked for errors again
 	onProblems atomic.Pointer[func()]
 
+	// telling is held from choosing what to say about the open files until it is
+	// said: a second question about a file must not go out before its didOpen.
+	// Taken before mu.
+	telling sync.Mutex
+
 	mu       sync.Mutex
 	cond     *sync.Cond
 	status   Status
@@ -767,6 +772,8 @@ func (s *Server) give(name string, f repo.File, keep bool) error {
 	if f.Kind != repo.KindText {
 		return nil
 	}
+	s.telling.Lock()
+	defer s.telling.Unlock()
 	s.mu.Lock()
 	conn := s.conn
 	if conn == nil {
@@ -832,6 +839,7 @@ func (s *Server) freeDocsLocked(rel string) []string {
 // new content, and every change that matches a pattern the server registered
 // goes out as workspace/didChangeWatchedFiles.
 func (s *Server) FilesChanged(changes []watch.Change) {
+	s.telling.Lock()
 	s.mu.Lock()
 	conn := s.conn
 	var pats []glob
@@ -854,11 +862,14 @@ func (s *Server) FilesChanged(changes []watch.Change) {
 		}
 	}
 	s.mu.Unlock()
+	if conn != nil {
+		for _, rel := range gone {
+			conn.Notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": s.uri(rel)}})
+		}
+	}
+	s.telling.Unlock()
 	if conn == nil {
 		return
-	}
-	for _, rel := range gone {
-		conn.Notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": s.uri(rel)}})
 	}
 	for _, rel := range reopen {
 		s.Open(rel)

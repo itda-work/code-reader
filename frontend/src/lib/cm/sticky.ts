@@ -18,6 +18,8 @@ export const SCOPE_NODES = new Set([
   // JavaScript, TypeScript, Go, and others with the same names
   "FunctionDeclaration", "ClassDeclaration", "MethodDeclaration", "InterfaceDeclaration", "EnumDeclaration",
   "ModuleDeclaration", "NamespaceDeclaration", "FunctionDecl", "MethodDecl",
+  // Go: one type, also inside type ( ... )
+  "TypeSpec",
 ]);
 
 export const MAX_ROWS = 5;

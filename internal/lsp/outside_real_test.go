@@ -154,7 +154,7 @@ func TestLibrariesOpen(t *testing.T) {
 				t.Errorf("outline there: %s %q %d", o.State, o.Reason, len(o.Symbols))
 			}
 			t0 := time.Now()
-			r := f.m.ReferencesAny(ctx, src.Path, at)
+			r := f.m.References(ctx, src.Path, at)
 			t.Logf("uses there: %s %q %d in %v", r.State, r.Reason, len(r.Items), time.Since(t0))
 			if r.State == AnswerUnavailable || r.State == AnswerCounting || c.uses && len(r.Items) == 0 {
 				t.Errorf("uses there: %+v", r)
@@ -322,7 +322,7 @@ func TestFolderLeadsOut(t *testing.T) {
 				}
 			}
 			secrets("definition", f.m.Definition(ctx, file, at))
-			f.m.ReferencesAny(ctx, file, at)
+			f.m.References(ctx, file, at)
 			f.m.Implementation(ctx, file, at)
 			f.m.Calls(ctx, file, at, "", SideIn)
 			f.m.Calls(ctx, file, at, "", SideOut)

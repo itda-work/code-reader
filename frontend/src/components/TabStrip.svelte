@@ -87,8 +87,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .name {
+    flex-shrink: 0; /* what is beside it gives way: a hair less than its width is an ellipsis */
+    max-width: 190px;
+  }
   .beside {
-    flex-shrink: 4;
     color: var(--dim);
   }
   .close {

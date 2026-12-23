@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RelAnswer, RelEdge, RelNode, RelSide } from "./bridge/types";
 import {
   answerKey, boxOf, build, centre, childPath, CHILD_LIMIT, layout, listOrder, MAX_DEPTH, needed, NODE_H, NODE_W, outsidePath, overlaps,
-  reveal, ROOT, select, showMore, sideNote, symKey, textWidth, toggle, wrapNote, type Box, type GraphView,
+  reveal, ROOT, select, showMore, sideNote, stateLine, symKey, textWidth, toggle, wrapNote, type Box, type GraphView,
 } from "./graph";
 import { History } from "./history";
 
@@ -273,6 +273,14 @@ describe("graph, review 1", () => {
     expect(names(build(v, answers)).slice(0, 2)).toEqual(["twice", "first_user"]);
     v = centre("calls", t1);
     expect(names(build(v, answers)).slice(0, 2)).toEqual(["twice", "second_user"]);
+  });
+
+  it("the state line gives the reason of the answer that can be short", () => {
+    const short = ans([], { state: "provisional", reason: ".svelte 안의 사용처는 빠집니다" });
+    expect(stateLine([ans([]), short], false)).toBe("확정 아님 — .svelte 안의 사용처는 빠집니다");
+    expect(stateLine([ans([], { state: "provisional" })], false)).toBe("확정 아님 — 이 언어 서버는 색인이 끝났는지 알리지 않습니다");
+    expect(stateLine([ans([]), undefined], false)).toBe("");
+    expect(stateLine([short, ans([], { state: "counting" })], false)).toBe("색인 중");
   });
 
   it("reveal moves the picture only as far as needed, the chosen node first", () => {

@@ -1,19 +1,39 @@
 // What the line-end hints ask and remember. No CodeMirror here, so the rules
 // can be tested alone (inlays.test.ts); lib/cm/overlays.ts draws the result.
 import type { AuthorAnswer, CountAnswer, Decl, Hint, HintAnswer, LastAuthor, Location, Mark, MarkAnswer, Position, SymbolItem } from "./bridge/types";
+import { whyShort } from "./nav";
 
 /** Outline kinds that get a use count: functions, methods and types (a Rust
  * trait is "interface"). Fields, variables and constants do not. Same list
  * as countedKinds in internal/lsp/overlay_real_test.go. */
 export const COUNTED_KINDS = new Set(["function", "method", "struct", "enum", "interface", "class"]);
 
+/** Kinds that hold a function when one is written right there: const f = () => ... */
+const HOLDING_KINDS = new Set(["variable", "constant", "property", "field"]);
+
+/** After the name: = () =>, = async (a) =>, = <T>(a: T) =>, = a =>, = function. The arrow has to be on the same line. */
+const FUNCTION_VALUE = /^[^=]*=\s*(?:async\b\s*)?(?:function\b|(?:[(<]|[\p{L}\p{N}_$]+\s*=>).*)/u;
+
+/** What the TypeScript servers call a function without a name: "map() callback", "<function>". */
+const UNNAMED = /\) callback$|^<\w+>$/;
+
+/** Is s counted? textOf (JavaScript and Svelte only) gives a line of the text, where the servers call a function in a const a variable. */
+function counted(s: SymbolItem, textOf?: (line: number) => string): boolean {
+  if (textOf && UNNAMED.test(s.name)) return false;
+  if (COUNTED_KINDS.has(s.kind)) return true;
+  if (!textOf || !HOLDING_KINDS.has(s.kind)) return false;
+  const { line, col } = s.location.start;
+  const after = textOf(line).slice(col, col + 400);
+  return (after.includes("=>") || after.includes("function")) && FUNCTION_VALUE.test(after);
+}
+
 /** The counted declarations whose name is on lines from..to (1-based), at the name. */
-export function declsIn(symbols: SymbolItem[], from: number, to: number): Position[] {
+export function declsIn(symbols: SymbolItem[], from: number, to: number, textOf?: (line: number) => string): Position[] {
   const out: Position[] = [];
   const walk = (list: SymbolItem[]) => {
     for (const s of list) {
       const p = s.location.start;
-      if (COUNTED_KINDS.has(s.kind) && p.line >= from && p.line <= to) out.push({ line: p.line, col: p.col });
+      if (p.line >= from && p.line <= to && counted(s, textOf)) out.push({ line: p.line, col: p.col });
       if (s.children) walk(s.children);
     }
   };
@@ -22,13 +42,13 @@ export function declsIn(symbols: SymbolItem[], from: number, to: number): Positi
 }
 
 /** Every counted declaration of the file with the line it ends on. */
-export function declRanges(symbols: SymbolItem[]): Decl[] {
+export function declRanges(symbols: SymbolItem[], textOf?: (line: number) => string): Decl[] {
   const out: Decl[] = [];
   const walk = (list: SymbolItem[]) => {
     for (const s of list) {
       const { start, end } = s.location;
       // an end at column 0 is the end of the line before
-      if (COUNTED_KINDS.has(s.kind)) out.push({ line: start.line, col: start.col, end: Math.max(start.line, end.col === 0 ? end.line - 1 : end.line) });
+      if (counted(s, textOf)) out.push({ line: start.line, col: start.col, end: Math.max(start.line, end.col === 0 ? end.line - 1 : end.line) });
       if (s.children) walk(s.children);
     }
   };
@@ -49,8 +69,10 @@ export function symbolPath(symbols: SymbolItem[], line: number): SymbolItem[] {
 }
 
 export interface Shown {
-  /** count by "line:col" of the declaration's name (only final counts > 0) */
+  /** count by "line:col" of the declaration's name (only counts > 0) */
   counts: Map<string, number>;
+  /** of these, the ones that can be short, and why */
+  short: Map<string, string>;
   hints: Hint[];
   marks: Mark[];
 }
@@ -75,7 +97,8 @@ const key = (p: Position) => `${p.line}:${p.col}`;
 export class OverlayController {
   private path = "";
   private gen = 0;
-  private counts = new Map<string, number>(); // final counts, 0 included
+  private counts = new Map<string, number>(); // 0 included
+  private short = new Map<string, string>(); // of these, the provisional ones
   private hintBlocks = new Map<number, Hint[]>(); // final hints by block
   private marks: Mark[] | null = null;
   private pending = new Set<string>();
@@ -100,6 +123,7 @@ export class OverlayController {
   forget(keepShown = false) {
     this.gen++;
     this.counts.clear();
+    this.short.clear();
     this.hintBlocks.clear();
     this.marks = null;
     this.pending.clear();
@@ -112,7 +136,8 @@ export class OverlayController {
     const counts = new Map<string, number>();
     for (const [k, n] of this.counts) if (n > 0) counts.set(k, n);
     const hints = [...this.hintBlocks.values()].flat();
-    return { counts, hints, marks: this.marks ?? [] };
+    const short = new Map([...this.short].filter(([k]) => counts.has(k)));
+    return { counts, short, hints, marks: this.marks ?? [] };
   }
 
   private emit() {
@@ -130,7 +155,8 @@ export class OverlayController {
     if (!path) return;
     const jobs: Promise<unknown>[] = [];
     if (want.counts) {
-      const ask = decls.filter((p) => !this.counts.has(key(p)) && !this.pending.has("c" + key(p)));
+      // one that can be short is asked again: the core remembers it when that stays so
+      const ask = decls.filter((p) => (!this.counts.has(key(p)) || this.short.has(key(p))) && !this.pending.has("c" + key(p)));
       if (ask.length) {
         ask.forEach((p) => this.pending.add("c" + key(p)));
         this.asked.counts++;
@@ -139,7 +165,13 @@ export class OverlayController {
           this.asker.useCounts(path, ask).then((a) => {
             if (gen !== this.gen) return;
             ask.forEach((p) => this.pending.delete("c" + key(p)));
-            for (const c of a.counts) if (c.state === "final") this.counts.set(key(c), c.count);
+            for (const c of a.counts) {
+              const k = key(c);
+              if (c.state !== "final" && c.state !== "provisional") continue;
+              this.counts.set(k, c.count);
+              if (c.state === "final") this.short.delete(k);
+              else this.short.set(k, whyShort(c.reason));
+            }
           }, () => ask.forEach((p) => this.pending.delete("c" + key(p)))),
         );
       }

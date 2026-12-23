@@ -209,8 +209,8 @@
   "timeout": 60000
  },
  {
-  "label": "Thing and make are clickable; Vec (outside) is not",
-  "eval": "\nconst spans = [...document.querySelectorAll('.cm-doc-block[data-line=\"1\"] .cm-doc-codelink')];\nconst info = spans.map((e) => ({ dest: e.dataset.dest, live: e.classList.contains('cm-doc-live'), line: Number(e.dataset.line), col: Number(e.dataset.col) }));\nconst vec = info.find((i) => i.dest === 'Vec');\nconst a = await __cr.ask('definition', 'src/lib.rs', vec.line, vec.col);\nconst control = { state: a.state, items: a.items.map((l) => ({ path: l.path, outside: l.outside })) };\n__t.ok(!vec.live, 'Vec not clickable');\n__t.ok(a.items.length && a.items.every((l) => !l.path && l.outside), 'the server answers Vec outside the folder ' + JSON.stringify(control));\n__t.ok(info.find((i) => i.dest === '`Thing`').live && info.find((i) => i.dest === 'Thing::make').live, 'Thing and make live');\nreturn { info, vecAnswer: control };\n",
+  "label": "Thing and make are clickable, and Vec, whose source is a library's (#18)",
+  "eval": "\nconst spans = [...document.querySelectorAll('.cm-doc-block[data-line=\"1\"] .cm-doc-codelink')];\nconst info = spans.map((e) => ({ dest: e.dataset.dest, live: e.classList.contains('cm-doc-live'), line: Number(e.dataset.line), col: Number(e.dataset.col) }));\nconst vec = info.find((i) => i.dest === 'Vec');\nconst a = await __cr.ask('definition', 'src/lib.rs', vec.line, vec.col);\nconst control = { state: a.state, items: a.items.map((l) => ({ path: l.path, outside: l.outside, source: l.source?.label })) };\n__t.ok(vec.live, 'Vec clickable');\n__t.ok(a.items.length && a.items.every((l) => !l.path && l.outside && l.source), 'the server answers Vec outside the folder ' + JSON.stringify(control));\n__t.ok(info.find((i) => i.dest === '`Thing`').live && info.find((i) => i.dest === 'Thing::make').live, 'Thing and make live');\nreturn { info, vecAnswer: control };\n",
   "save": "codeLinks"
  },
  {
@@ -229,6 +229,11 @@
   "label": "back with cmd+[",
   "eval": "__t.key({ key: '[', code: 'BracketLeft', metaKey: true }, window); await __t.sleep(400); return { line: __cr.state().line, before: __before, canForward: __cr.state().canForward }",
   "save": "linkBack"
+ },
+ {
+  "label": "press [Vec]: into the library, and back",
+  "eval": "const band = () => document.querySelector('[data-testid=outside-band]')?.textContent ?? ''; const from = __cr.state().path; const e = [...document.querySelectorAll('.cm-doc-live')].find((x) => x.dataset.dest === 'Vec'); __t.mouse(e, 'mousedown', 1, 1); for (let i = 0; i < 100 && !band(); i++) await __t.sleep(50); await __t.sleep(300); const there = { band: band(), line: __cr.lineText(__cr.lsp().caret.line) }; __t.ok(there.band.includes('Rust 표준 라이브러리') && there.line.includes('pub struct Vec'), JSON.stringify(there)); __t.key({ key: '[', code: 'BracketLeft', metaKey: true }, window); await __t.sleep(400); __t.ok(__cr.state().path === from && !band(), 'back in ' + __cr.state().path); return there",
+  "save": "vecLink"
  },
  {
   "label": "uses of Thing (alt+F7)",
@@ -376,8 +381,8 @@
   "timeout": 15000
  },
  {
-  "label": "outside: only where",
-  "eval": "\nconst p = __cr.peek();\n__t.ok(p.items.length >= 1 && p.items.every((i) => !i.path && i.outside) && p.shown === 0, 'std outside ' + JSON.stringify(p));\n__t.key({ key: 'Escape', code: 'Escape' }, document.querySelector('[data-testid=peek]')); await __t.sleep(100);\nreturn p;\n",
+  "label": "the library's lines, read only (#18)",
+  "eval": "\nconst p = __cr.peek();\n__t.ok(p.items.length >= 1 && p.items.every((i) => !i.path && i.outside) && p.shown > 0 && p.target?.includes('pub struct Vec') && p.head.includes('저장소 밖'), 'std outside ' + JSON.stringify(p));\n__t.key({ key: 'Escape', code: 'Escape' }, document.querySelector('[data-testid=peek]')); await __t.sleep(100);\nreturn p;\n",
   "save": "peekStd"
  },
  {

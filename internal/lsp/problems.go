@@ -396,7 +396,7 @@ func (m *Manager) pullable(s *Server, st Status, ok bool) (ProblemAnswer, bool) 
 		return noProblems(CheckMissing, noDiagnostics), false // no Tool: it is there, but cannot do this
 	}
 	if stateFor(st) == AnswerCounting {
-		a := noProblems(CheckWaiting, st.Server+"이(가) 폴더를 읽는 중입니다.")
+		a := noProblems(CheckWaiting, "언어 서버("+st.Server+")가 폴더를 읽는 중입니다.")
 		a.Tool = st.Server
 		return a, false
 	}
@@ -498,7 +498,7 @@ func (a *ProblemAnswer) put(st Status, items []Problem, max int, why []string) {
 		why = append(why, "이 기기에 설치되지 않은 모듈이 "+itoa(missing)+"개 있어, 그것을 쓰는 곳은 다 볼 수 없습니다.")
 	}
 	if stateFor(st) != AnswerFinal {
-		why = append(why, st.Server+"은(는) 다 보았는지 알리지 않습니다.")
+		why = append(why, "언어 서버("+st.Server+")는 다 보았는지 알리지 않습니다.")
 	}
 	a.File, a.FileReason = CoverChecked, strings.Join(why, " ")
 	if len(why) > 0 {
@@ -601,7 +601,8 @@ func tilde(s string) string {
 	return s
 }
 
-// openHash is the hash of the text of rel that the server has, "" if not open.
+// openHash is the hash of the text of rel that the server was given, "" if not
+// open.
 func (s *Server) openHash(rel string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -854,4 +855,40 @@ func fakeModDef(root string, params json.RawMessage) any {
 	}
 	return []any{map[string]any{"uri": fileURI(target), "range": map[string]any{
 		"start": map[string]any{"line": 0, "character": 0}, "end": map[string]any{"line": 0, "character": 0}}}}
+}
+
+// A question about a file waits until another one has told the server that it is
+// open. The screen asks several at once when a file is shown, and svelteserver
+// answers with an error when the question comes first.
+func TestOpenIsToldBeforeAsking(t *testing.T) {
+	r, w := io.Pipe() // nobody reads yet, so the first one stays in its write
+	answers, end := io.Pipe()
+	defer end.Close()
+	s := &Server{spec: Spec{Lang: Svelte}, repo: newFixture(t, map[string]string{"A.svelte": "<p>a</p>\n"}, true).repo,
+		conn: NewConn(answers, w, nil, handler{}), docs: map[string]*doc{}}
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- s.Open("A.svelte") }()
+	waitFor(t, 5*time.Second, "the file to be known as open", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.docs["A.svelte"] != nil
+	})
+	go func() { second <- s.Open("A.svelte") }()
+	select {
+	case err := <-second:
+		t.Fatalf("the second one went on (%v) before the server was told", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	go io.Copy(io.Discard, r)
+	for _, c := range []chan error{first, second} {
+		select {
+		case err := <-c:
+			if err != nil {
+				t.Errorf("opening: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("still waiting after the server was told")
+		}
+	}
+	w.Close()
 }

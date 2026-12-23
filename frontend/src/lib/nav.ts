@@ -32,15 +32,15 @@ export const LANGS: Record<Exclude<Lang, "">, LangWords> = {
   python: { label: "Python", uses: USES, calls: CALLS, types: "언어 서버가 찾은 타입 관계만.", modules: MODULE_LIMIT },
   go: {
     label: "Go",
-    uses: "언어 서버가 찾은 것만. 다른 운영체제나 빌드 태그의 파일과 reflect를 거친 사용은 빠질 수 있다.",
-    calls: "언어 서버가 찾은 호출만. 인터페이스를 거친 호출도 든다. 함수를 값으로 넘겨 부른 것과 다른 빌드 태그의 파일은 빠질 수 있다. 그림에 없다고 아무도 부르지 않는 것은 아니다.",
+    uses: "언어 서버가 찾은 것만. 다른 운영체제나 빌드 태그의 파일, go.work로 묶지 않은 다른 모듈(go.mod), reflect를 거친 사용은 빠질 수 있다.",
+    calls: "언어 서버가 찾은 호출만. 인터페이스를 거친 호출도 든다. 함수를 값으로 넘겨 부른 것, 다른 빌드 태그의 파일, go.work로 묶지 않은 다른 모듈(go.mod)은 빠질 수 있다. 그림에 없다고 아무도 부르지 않는 것은 아니다.",
     types: "언어 서버가 찾은 타입 관계만. 메서드가 맞으면 이어진다. 제네릭 타입은 빠질 수 있다.",
     modules: null,
   },
   typescript: {
     label: "TypeScript·JavaScript",
-    uses: "언어 서버가 찾은 것만. .svelte 안의 사용처와 글자열로 부른 이름은 빠질 수 있다.",
-    calls: "언어 서버가 찾은 호출만. .svelte 안의 호출과 함수를 값으로 넘겨 부른 것은 빠질 수 있다. 그림에 없다고 아무도 부르지 않는 것은 아니다.",
+    uses: "언어 서버가 찾은 것만. .svelte 안의 사용처, module.exports로 내보낸 이름의 다른 파일 사용처, 글자열로 부른 이름은 빠질 수 있다.",
+    calls: "언어 서버가 찾은 호출만. .svelte 안의 호출, module.exports로 내보낸 함수의 다른 파일 호출, 함수를 값으로 넘겨 부른 것은 빠질 수 있다. 그림에 없다고 아무도 부르지 않는 것은 아니다.",
     types: null,
     modules: null,
   },
@@ -178,6 +178,9 @@ export function stateWord(st: LangStatus | undefined): string {
   return st ? (stateWords[st.state] ?? st.state) : "";
 }
 
+/** Why an answer that is not final can be short; its own reason when it has one. */
+export const whyShort = (reason?: string): string => reason || "이 언어 서버는 색인이 끝났는지 알리지 않습니다";
+
 /** One line saying what the list is and how far it can be trusted. */
 export function answerNote(a: Answer | null, what: string): string {
   if (!a) return "";
@@ -185,7 +188,7 @@ export function answerNote(a: Answer | null, what: string): string {
     case "counting":
       return "세는 중… 언어 서버가 색인을 마치면 다시 묻습니다.";
     case "provisional":
-      return `${what} ${a.items.length}곳 (확정 아님: ${a.reason || "이 언어 서버는 색인이 끝났는지 알리지 않습니다"})`;
+      return `${what} ${a.items.length}곳 (확정 아님: ${whyShort(a.reason)})`;
     case "unavailable":
       return a.reason ?? "답이 없습니다.";
     default:
@@ -196,8 +199,17 @@ export function answerNote(a: Answer | null, what: string): string {
 /** LANGS has the note of each language; this one is for a list of no known language. */
 export const limitNote = USES;
 
-/** The identifier around (line 1-based, col in UTF-16 units) in text, or "". */
-export function wordAtText(text: string, line: number, col: number): string {
+/** The identifier around UTF-16 column col of one line, or "". In JavaScript a $ is part of it ($state). */
+export function nameAt(line: string, col: number, lang: Lang): string {
+  const sign = lang === "typescript" || lang === "svelte" ? /[\p{L}\p{N}_$]/u : /[\p{L}\p{N}_]/u;
+  let a = Math.min(col, line.length), b = a;
+  while (a > 0 && sign.test(line[a - 1])) a--;
+  while (b < line.length && sign.test(line[b])) b++;
+  return line.slice(a, b);
+}
+
+/** nameAt in line `line` (1-based) of text. */
+export function wordAtText(text: string, line: number, col: number, lang: Lang): string {
   let start = 0;
   for (let i = 1; i < line; i++) {
     const nl = text.indexOf("\n", start);
@@ -206,10 +218,5 @@ export function wordAtText(text: string, line: number, col: number): string {
   }
   let end = text.indexOf("\n", start);
   if (end < 0) end = text.length;
-  const s = text.slice(start, end).replace(/\r$/, "");
-  const isWord = (c: string | undefined) => !!c && /[\p{L}\p{N}_]/u.test(c);
-  let a = Math.min(col, s.length), b = a;
-  while (a > 0 && isWord(s[a - 1])) a--;
-  while (b < s.length && isWord(s[b])) b++;
-  return s.slice(a, b);
+  return nameAt(text.slice(start, end).replace(/\r$/, ""), col, lang);
 }

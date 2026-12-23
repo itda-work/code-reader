@@ -338,19 +338,20 @@
 
   // What line ends show now. Counts and types come together, authors on their
   // own; whichever comes is drawn with what the other gave for this text.
-  let drawn: { counts: Map<string, number>; hints: Hint[]; authors: LastAuthor[] } = { counts: new Map(), hints: [], authors: [] };
+  const nothing = () => ({ counts: new Map<string, number>(), short: new Map<string, string>(), hints: [] as Hint[], authors: [] as LastAuthor[] });
+  let drawn = nothing();
   function newText() {
-    drawn = { counts: new Map(), hints: [], authors: [] };
+    drawn = nothing();
   }
   function ends(v: EditorView) {
     const doc = v.state.doc;
-    return setLineEnds.of(lineEnds(drawn.counts, drawn.hints, (n) => (n >= 1 && n <= doc.lines ? doc.line(n).text : ""), drawn.authors));
+    return setLineEnds.of(lineEnds(drawn.counts, drawn.hints, (n) => (n >= 1 && n <= doc.lines ? doc.line(n).text : ""), drawn.authors, drawn.short));
   }
 
   /** Draw counts, inferred types and marks (each list replaces the one before). */
   export function paint(shown: Shown, on: { counts: boolean; types: boolean }) {
     if (!view) return;
-    drawn = { ...drawn, counts: on.counts ? shown.counts : new Map(), hints: on.types ? shown.hints : [] };
+    drawn = { ...drawn, counts: on.counts ? shown.counts : new Map(), short: shown.short, hints: on.types ? shown.hints : [] };
     view.dispatch({ effects: [ends(view), setMarks.of(shown.marks)] });
   }
 

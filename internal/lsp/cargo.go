@@ -48,8 +48,8 @@ func (c *cargoRunner) job(ctx context.Context, dir string, far map[string]bool) 
 		items: map[string][]Problem{}, hash: map[string]string{}}
 	root := c.m.o.Repo.Path()
 	at := filepath.Join(root, dir)
-	if (IsRustupProxy(c.tools["cargo"]) || IsRustupProxy(c.tools["rustc"])) && ownToolchain(at) {
-		j.reason = "rust-toolchain.toml이 컴파일러의 자리를 직접 정하고 있어 돌리지 않았습니다. 앱은 저장소가 정한 컴파일러를 쓰지 않습니다."
+	if standIns(c.tools["cargo"], c.tools["rustc"]) && ownToolchain(at) {
+		j.reason = ownToolchainWhy
 		return j, nil
 	}
 	var meta cargoMeta
@@ -105,7 +105,7 @@ func (c *cargoRunner) job(ctx context.Context, dir string, far map[string]bool) 
 	case j.whole, j.ended && out.errors > 0 && reason == "":
 		j.state = CheckDone
 	case reason == "":
-		j.reason = "cargo가 까닭을 말하지 않고 코드 " + itoa(end.code) + "(으)로 끝났습니다."
+		j.reason = "cargo가 까닭을 말하지 않고 끝났습니다 (코드 " + itoa(end.code) + ")."
 	default:
 		j.reason = reason
 	}
@@ -698,7 +698,7 @@ func explainCargo(b string, out *cargoOut) string {
 		return m[1] + ": 빌드 스크립트가 실패했습니다. " + causes(b)
 	}
 	if m := noToolchain.FindStringSubmatch(b); m != nil {
-		return "저장소가 정한 Rust 도구 모음 " + m[1] + "이(가) 이 기기에 없습니다. 앱은 내려받지 않습니다. 터미널에서 rustup toolchain install " + m[1] + "을(를) 실행하세요."
+		return "저장소가 정한 Rust 도구 모음(" + m[1] + ")이 이 기기에 없습니다. 앱은 내려받지 않습니다. 터미널에서 실행하세요: rustup toolchain install " + m[1]
 	}
 	switch {
 	case strings.Contains(b, "cannot create the lock file"):

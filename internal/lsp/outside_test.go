@@ -68,7 +68,7 @@ func TestWhichAnswersOpen(t *testing.T) {
 	}{
 		{"definition", func() []Location { return items(f.m.Definition(ctx, "x.rs", at)) }, true, 2},
 		{"implementation", func() []Location { return items(f.m.Implementation(ctx, "x.rs", at)) }, true, 2},
-		{"uses", func() []Location { return items(f.m.ReferencesAny(ctx, "x.rs", at)) }, true, 2},
+		{"uses", func() []Location { return items(f.m.References(ctx, "x.rs", at)) }, true, 2},
 		{"callers", func() []Location { return nodes(f.m.Calls(ctx, "x.rs", at, "", SideIn)) }, true, 4},
 		{"callees", func() []Location { return nodes(f.m.Calls(ctx, "x.rs", at, "", SideOut)) }, true, 2},
 		{"types", func() []Location { return nodes(f.m.Types(ctx, "x.rs", at, "", SideOut)) }, true, 2},
@@ -82,7 +82,7 @@ func TestWhichAnswersOpen(t *testing.T) {
 			return nodes(f.m.Types(ctx, "x.rs", at, "", SideOut))
 		}, true, 2},
 		// for the app's own ends, or by the hand of whoever wrote the text
-		{"the uses that are counted", func() []Location { return items(f.m.References(ctx, "x.rs", at)) }, false, 2},
+		{"the uses that are counted", func() []Location { return items(f.m.referencesWith(ctx, "x.rs", at, false, nil)) }, false, 2},
 		{"use counts", func() []Location { f.m.UseCounts(ctx, "x.rs", []Position{at}); return nil }, false, 0},
 		{"symbol search", func() (l []Location) {
 			for _, s := range f.m.Symbols(ctx, Rust, "pour").Symbols {
@@ -189,7 +189,7 @@ func TestAskInALibrary(t *testing.T) {
 		refused("definition", a.State, a.Reason)
 		a = f.m.Implementation(ctx, p, at)
 		refused("implementation", a.State, a.Reason)
-		a = f.m.ReferencesAny(ctx, p, at)
+		a = f.m.References(ctx, p, at)
 		refused("uses", a.State, a.Reason)
 		h := f.m.Hover(ctx, p, at)
 		refused("hover", h.State, h.Reason)
@@ -223,7 +223,7 @@ func TestAskInALibrary(t *testing.T) {
 	if a := f.m.Implementation(ctx, f.crate, at); a.State != AnswerFinal || len(a.Items) != 1 || a.Items[0].Source == nil {
 		t.Errorf("implementation: %+v", a)
 	}
-	if a := f.m.ReferencesAny(ctx, f.crate, at); a.State != AnswerFinal || len(a.Items) != 2 || a.Items[0].Path != "x.rs" || a.Items[1].Source == nil || a.Outside != 1 {
+	if a := f.m.References(ctx, f.crate, at); a.State != AnswerFinal || len(a.Items) != 2 || a.Items[0].Path != "x.rs" || a.Items[1].Source == nil || a.Outside != 1 {
 		t.Errorf("uses: %+v", a)
 	}
 	if h := f.m.Hover(ctx, f.crate, at); h.State != AnswerFinal || h.Text != "`pour`" || h.Lang != "rust" {
@@ -261,7 +261,7 @@ func TestAskInALibrary(t *testing.T) {
 			t.Errorf("modules: %+v", md)
 		}
 	}
-	if a := f.m.References(ctx, f.crate, at); a.State != AnswerUnavailable {
+	if a := f.m.referencesWith(ctx, f.crate, at, false, nil); a.State != AnswerUnavailable {
 		t.Errorf("the uses that are counted: %+v", a)
 	}
 	if e := f.m.Problems(ctx, f.crate); len(e.Items) != 0 || e.File != CoverNone {

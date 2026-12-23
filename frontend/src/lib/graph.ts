@@ -10,6 +10,7 @@
 // with a "back" mark and not unfolded (recursion, functions that call each
 // other).
 import type { Location, RelAnswer, RelEdge, RelNode, RelSide } from "./bridge/types";
+import { whyShort } from "./nav";
 
 export type RelKind = "calls" | "types" | "modules";
 
@@ -334,7 +335,8 @@ export function stateLine(answers: (RelAnswer | undefined)[], stale: boolean): s
   if (answers.some((a) => a?.state === "counting")) return "색인 중";
   const c = answers.find((a) => a?.state === "collecting");
   if (c) return c.total ? `모으는 중 (${c.seen ?? 0} / ${c.total})` : "모으는 중";
-  if (answers.some((a) => a?.state === "provisional")) return "확정 아님 — 이 언어 서버는 준비 신호가 없습니다";
+  const p = answers.find((a) => a?.state === "provisional");
+  if (p) return `확정 아님 — ${whyShort(p.reason)}`;
   return "";
 }
 

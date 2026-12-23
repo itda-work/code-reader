@@ -10,8 +10,11 @@ import (
 type UseCount struct {
 	Line  int         `json:"line"`
 	Col   int         `json:"col"`
-	State AnswerState `json:"state"` // only "final" counts are to be shown
-	Count int         `json:"count"` // len(References(...).Items) when final
+	State AnswerState `json:"state"`
+	// Count is len(References(...).Items) when State is final. When it is
+	// provisional there can be more ("3+"), and Reason says why if that is known.
+	Count  int    `json:"count"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // CountAnswer is the result of UseCounts.
@@ -36,7 +39,13 @@ type countKey struct {
 // countParallel is how many uses questions run at once.
 const countParallel = 4
 
-// counts remembers final counts per language until the language's epoch
+// counted is what is remembered of a count: why it can be short, "" for a final one.
+type counted struct {
+	n    int
+	lack string
+}
+
+// counts remembers counts per language until the language's epoch
 // moves. The epoch moves when files of the language change on disk (after
 // the server was told) and when the server's state changes (restart,
 // indexing again, trust taken back). A count asked before the move but
@@ -44,7 +53,7 @@ const countParallel = 4
 type counts struct {
 	mu     sync.Mutex
 	epoch  map[Lang]uint64
-	memo   map[countKey]int
+	memo   map[countKey]counted
 	asked  atomic.Int64 // uses questions sent to servers by UseCounts, all calls
 	served atomic.Int64 // counts given from memory
 }
@@ -70,7 +79,7 @@ func (c *counts) bump(l Lang) {
 	}
 }
 
-func (c *counts) get(k countKey) (int, bool) {
+func (c *counts) get(k countKey) (counted, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n, ok := c.memo[k]
@@ -78,16 +87,24 @@ func (c *counts) get(k countKey) (int, bool) {
 }
 
 // put remembers n unless the epoch moved since the question was asked.
-func (c *counts) put(k countKey, n int) {
+func (c *counts) put(k countKey, n counted) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.epoch[k.lang] != k.epoch {
 		return
 	}
 	if c.memo == nil {
-		c.memo = map[countKey]int{}
+		c.memo = map[countKey]counted{}
 	}
 	c.memo[k] = n
+}
+
+// put fills in the count: final, or provisional when places are known to be left out.
+func (c *UseCount) put(n counted) {
+	c.State, c.Count, c.Reason = AnswerFinal, n.n, n.lack
+	if n.lack != "" {
+		c.State = AnswerProvisional
+	}
 }
 
 // CountStats reports how many uses questions UseCounts sent to servers and
@@ -100,8 +117,10 @@ func (m *Manager) CountStats() (asked, fromMemory int64) {
 // (the screen sends the declarations it shows). Each count is the length of
 // References at that position, so it equals the uses list. Counts are given
 // only once the server is ready: before that the state is "counting" and the
-// count 0 means nothing. Final counts are remembered until a file of the
-// language changes on disk or the server's state changes.
+// count 0 means nothing. A count that is known to leave places out is
+// provisional and says why. Both are remembered until a file of the language
+// changes on disk or the server's state changes; one from a server that does
+// not tell when it is ready is not, since the next can be higher.
 func (m *Manager) UseCounts(ctx context.Context, rel string, at []Position) CountAnswer {
 	l := LangOf(rel)
 	out := CountAnswer{Counts: make([]UseCount, len(at))}
@@ -110,7 +129,7 @@ func (m *Manager) UseCounts(ctx context.Context, rel string, at []Position) Coun
 	for i, p := range at {
 		out.Counts[i] = UseCount{Line: p.Line, Col: p.Col}
 		if n, ok := m.counts.get(countKey{l, rel, p.Line, p.Col, epoch}); ok {
-			out.Counts[i].State, out.Counts[i].Count = AnswerFinal, n
+			out.Counts[i].put(n)
 			m.counts.served.Add(1)
 			continue
 		}
@@ -121,26 +140,32 @@ func (m *Manager) UseCounts(ctx context.Context, rel string, at []Position) Coun
 		return out
 	}
 	// One question first: it starts the server if needed and says whether it
-	// can answer at all; the rest only when it gave a final answer.
+	// can answer at all; the rest only when it could.
 	var mu sync.Mutex
 	ask := func(i int) AnswerState {
 		p := at[i]
 		m.counts.asked.Add(1)
-		a := m.References(ctx, rel, p)
+		a := m.referencesWith(ctx, rel, p, false, nil)
+		n := counted{len(a.Items), a.Reason}
+		whole := a.State == AnswerFinal || a.State == AnswerProvisional && n.lack != ""
 		mu.Lock()
 		out.Asked++
 		out.Server = a.Server
-		out.Counts[i].State = a.State
-		if a.State == AnswerFinal {
-			out.Counts[i].Count = len(a.Items)
+		switch {
+		case whole:
+			out.Counts[i].put(n)
+		case a.State == AnswerProvisional:
+			out.Counts[i].State, out.Counts[i].Count = a.State, n.n
+		default:
+			out.Counts[i].State = a.State
 		}
 		mu.Unlock()
-		if a.State == AnswerFinal {
-			m.counts.put(countKey{l, rel, p.Line, p.Col, epoch}, len(a.Items))
+		if whole {
+			m.counts.put(countKey{l, rel, p.Line, p.Col, epoch}, n)
 		}
 		return a.State
 	}
-	if first := ask(todo[0]); first != AnswerFinal {
+	if first := ask(todo[0]); first != AnswerFinal && first != AnswerProvisional {
 		for _, i := range todo[1:] {
 			out.Counts[i].State = first
 		}

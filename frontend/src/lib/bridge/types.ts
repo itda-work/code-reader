@@ -237,12 +237,13 @@ export interface ProblemAnswer {
   truncated: boolean;
 }
 
-/** The number of uses of the declaration at line:col; shown only when final. */
+/** The number of uses of the declaration at line:col. provisional: there can be more, and reason says why when that is known. */
 export interface UseCount {
   line: number;
   col: number;
   state: AnswerState;
   count: number;
+  reason?: string;
 }
 
 export interface CountAnswer {

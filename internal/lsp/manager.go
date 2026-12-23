@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -167,7 +168,7 @@ func (m *Manager) resolve(l Lang) (Spec, string, map[string]string, Status) {
 		if !ok {
 			if i == 0 {
 				miss = Status{Lang: l, Server: sp.Name, State: StateMissing, Readiness: sp.Readiness,
-					Message: sp.Name + "을(를) 찾지 못했습니다.", Install: sp.Install}
+					Message: "언어 서버(" + sp.Name + ")를 찾지 못했습니다.", Install: sp.Install}
 			}
 			continue
 		}
@@ -202,9 +203,13 @@ func (m *Manager) resolve(l Lang) (Spec, string, map[string]string, Status) {
 			}
 			if !ok {
 				return sp, "", nil, Status{Lang: l, Server: sp.Name, Command: cmd, State: StateMissing, Readiness: sp.Readiness,
-					Message: sp.Name + "이(가) 쓰는 " + t + "을(를) 찾지 못했습니다.", Install: sp.Install}
+					Message: sp.Name + "에 필요한 " + t + " 실행 파일을 찾지 못했습니다.", Install: sp.Install}
 			}
 			tools[t] = p
+		}
+		if l == Rust && m.namesCompiler(cmd, tools) {
+			return sp, "", nil, Status{Lang: l, Server: sp.Name, Command: cmd, State: StateMissing, Readiness: sp.Readiness,
+				Message: ownToolchainWhy, Install: "brew install rust (rustup 밖의 cargo와 rustc는 이 파일을 따르지 않습니다)"}
 		}
 		return sp, cmd, tools, Status{}
 	}
@@ -305,6 +310,10 @@ func (m *Manager) changed(changes []watch.Change) {
 			}
 		}
 		if len(mine) > 0 {
+			if l == Rust && slices.ContainsFunc(mine, movesToolchain) && m.namesCompiler(s.command, s.tools) {
+				m.letGo(l, s) // before it is told: it would run cargo again
+				continue
+			}
 			s.FilesChanged(mine)
 			// after the server was told, before the screen is: a count asked
 			// from now on is asked anew, and the module index asks these
@@ -325,6 +334,17 @@ func (m *Manager) changed(changes []watch.Change) {
 			}
 		}
 	}
+}
+
+// letGo stops the server of l, and tells why there is none now.
+func (m *Manager) letGo(l Lang, s *Server) {
+	m.mu.Lock()
+	if m.servers[l] == s {
+		delete(m.servers, l)
+	}
+	m.mu.Unlock()
+	s.Stop()
+	m.Ensure(l)
 }
 
 // forget drops what is remembered about language l (use counts, semantic

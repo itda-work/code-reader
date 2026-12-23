@@ -366,6 +366,12 @@ export class Changes {
 
   /** The folder's trust was asked for again. */
   trust(on: boolean) {
+    if (on && this.open && this.scanning && !this.set && !this.range) {
+      // The first look is still out. Starting over would close the menu that was
+      // just opened (⇧⌘0 right after the start); looking once more is enough.
+      this.rescan();
+      return;
+    }
     const set = this.set ?? this.held?.set; // while commits are looked up there is no set of theirs
     if (set && on === (set.state !== "untrusted")) return;
     this.drop();
