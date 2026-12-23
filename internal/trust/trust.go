@@ -4,12 +4,13 @@
 //
 // Policy today (the #16 recommendation): ask once per folder, remember the
 // answer by the folder's real path, let the user take it back. Until a folder
-// is trusted no language server is started for it and no git object is read;
+// is trusted no language server or cargo is started for it and no git object is read;
 // the language server package checks Trusted immediately before starting a
 // process.
 //
 // Trusting a folder means two things. Its build scripts, proc macros and the
-// tools it names may run on this machine when a language server analyses it.
+// tools it names may run on this machine when a language server analyses it or
+// cargo check looks for its errors.
 // And its git history is read, the earlier contents of its files included
 // (internal/gitlist checks Trusted immediately before starting git for it),
 // wherever the repository says its objects are, also outside the folder;
@@ -44,6 +45,7 @@ func Consequences() []string {
 		"Rust: 빌드 스크립트(build.rs)와 proc macro가 이 기기에서 컴파일되어 실행됩니다.",
 		"Rust: 연 폴더 밖이라도 cargo가 닿는 곳의 빌드 스크립트와 proc macro도 실행됩니다. 경로 의존성(path = \"../다른-크레이트\")과, 연 폴더를 품은 상위 워크스페이스의 다른 구성원이 그렇습니다.",
 		"Rust: 저장소의 .cargo/config.toml이 cargo에 주는 설정(환경 변수, 링커 등)이 적용될 수 있습니다. 컴파일러와 컴파일러 래퍼는 앱이 정한 것으로 덮어씁니다.",
+		"Rust: 오류를 찾으려고 앱이 cargo check를 돌립니다. 위의 빌드 스크립트, proc macro, 링커가 이때도 실행됩니다. 오류 검사는 설정에서 끌 수 있습니다.",
 		"Python: 언어 서버가 저장소의 설정 파일(pyproject.toml, ty.toml)을 읽습니다.",
 		"Go: 언어 서버가 go 명령을 돌립니다. cgo를 쓰는 저장소에서는 저장소의 C 코드를 C 컴파일러로 컴파일하고 pkg-config를 부릅니다. 저장소의 프로그램과 go:generate는 실행하지 않습니다.",
 		"Go: 연 폴더 위쪽의 go.mod와 go.work를 따라 폴더 밖의 모듈도 읽습니다.",

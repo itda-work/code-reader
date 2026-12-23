@@ -83,6 +83,8 @@ type Server struct {
 	cacheDir string
 	log      *serverLog
 	onStatus func(Status)
+	// onProblems is told when the server wants to be asked for errors again
+	onProblems atomic.Pointer[func()]
 
 	mu       sync.Mutex
 	cond     *sync.Cond
@@ -283,7 +285,12 @@ func (h handler) Request(method string, params json.RawMessage) (any, error) {
 		s.mu.Unlock()
 		return nil, nil
 	case "window/workDoneProgress/create", "window/showMessageRequest", "workspace/codeLens/refresh",
-		"workspace/semanticTokens/refresh", "workspace/inlayHint/refresh", "workspace/diagnostic/refresh":
+		"workspace/semanticTokens/refresh", "workspace/inlayHint/refresh":
+		return nil, nil
+	case "workspace/diagnostic/refresh":
+		if f := s.onProblems.Load(); f != nil {
+			go (*f)()
+		}
 		return nil, nil
 	case "workspace/workspaceFolders":
 		return []any{s.folder()}, nil
@@ -663,6 +670,7 @@ var clientCapabilities = map[string]any{
 		"didChangeWatchedFiles":  map[string]any{"dynamicRegistration": true, "relativePatternSupport": true},
 		"symbol":                 map[string]any{"dynamicRegistration": false},
 		"didChangeConfiguration": map[string]any{"dynamicRegistration": false},
+		"diagnostics":            map[string]any{"refreshSupport": true},
 	},
 	"textDocument": map[string]any{
 		"synchronization": map[string]any{"dynamicRegistration": false, "didSave": false},
@@ -673,6 +681,7 @@ var clientCapabilities = map[string]any{
 		"typeHierarchy":   map[string]any{"dynamicRegistration": false},
 		"documentSymbol":  map[string]any{"hierarchicalDocumentSymbolSupport": true},
 		"inlayHint":       map[string]any{"dynamicRegistration": false},
+		"diagnostic":      map[string]any{"dynamicRegistration": false},
 		"semanticTokens": map[string]any{
 			"dynamicRegistration":     false,
 			"requests":                map[string]any{"full": true, "range": false},

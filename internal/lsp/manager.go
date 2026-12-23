@@ -4,7 +4,8 @@
 // One process per (folder, language), started late (when the first file of
 // that language is viewed) and only for a folder the user trusts: spawn, in
 // spawn.go, is the only place that starts one and it checks the trust store
-// itself. Answers are candidates: every location a server gives goes through
+// itself. The same spawn runs cargo check (check.go), which finds the errors in
+// Rust. Answers are candidates: every location a server gives goes through
 // repo.Locate, the same rules as repo.Read. Inside the folder it becomes a
 // relative name; outside it is only named, unless it is a library's source file
 // that the app may open (outside.go).
@@ -69,6 +70,8 @@ type Manager struct {
 	out   *outside.Door // to library files outside the folder (outside.go)
 	outMu sync.RWMutex  // held to let go of the servers' answers: see open
 
+	probs probs // what looking for errors needs (problems.go, check.go)
+
 	mods     map[Lang]*modIndex // module indexes (modules.go), under mu
 	modAsked atomic.Int64       // requests sent for module questions and indexes
 }
@@ -80,7 +83,9 @@ func NewManager(o Options) *Manager {
 		f = *o.Finder
 		f.Exclude = o.Repo.Path()
 	}
-	return &Manager{o: o, finder: f, servers: map[Lang]*Server{}, missing: map[Lang]Status{}, out: outside.New(o.Repo.Path())}
+	m := &Manager{o: o, finder: f, servers: map[Lang]*Server{}, missing: map[Lang]Status{}, out: outside.New(o.Repo.Path())}
+	m.probs.init(m)
+	return m
 }
 
 // Trusted reports whether the folder is trusted.
@@ -117,6 +122,7 @@ func (m *Manager) emit(st Status) {
 	if m.o.OnStatus != nil {
 		m.o.OnStatus(st)
 	}
+	m.probs.status(st)
 }
 
 // Statuses returns the status of each language.
@@ -240,15 +246,22 @@ func (m *Manager) Ensure(l Lang) (*Server, Status) {
 		defer m.mu.Unlock()
 		return m.servers[l] != s
 	}
+	again := func() { m.probs.refreshed(l) }
+	s.onProblems.Store(&again)
 	m.servers[l] = s
-	if m.tree == nil { // first: what changes before its first look is not told
-		m.tree = watch.NewTree(m.o.Repo, m.o.Interval, m.relevant, m.changed)
-		m.tree.Start()
-	}
+	m.followLocked() // first: what changes before its first look is not told
 	if sp.Sources != nil {
 		m.out.Allow(sp.Sources(thisUser(), cmd, tools, cache)...)
 	}
 	return s, s.Status()
+}
+
+// followLocked starts following the files on disk. m.mu is held.
+func (m *Manager) followLocked() {
+	if m.tree == nil && !m.closed {
+		m.tree = watch.NewTree(m.o.Repo, m.o.Interval, m.relevant, m.changed)
+		m.tree.Start()
+	}
 }
 
 func (m *Manager) relevant(rel string) bool {
@@ -277,6 +290,7 @@ func (m *Manager) relevant(rel string) bool {
 }
 
 func (m *Manager) changed(changes []watch.Change) {
+	m.probs.changed(changes)
 	m.mu.Lock()
 	servers := make(map[Lang]*Server, len(m.servers))
 	for l, s := range m.servers {
@@ -411,6 +425,7 @@ func (m *Manager) WaitSettled(ctx context.Context, l Lang) Status {
 
 func (m *Manager) stopServers() {
 	m.dropMods("")
+	m.probs.drop()
 	m.mu.Lock()
 	servers := m.servers
 	m.servers = map[Lang]*Server{}
@@ -434,6 +449,7 @@ func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
 	m.mu.Unlock()
+	m.probs.check.close()
 	m.stopServers()
 	m.out.Close()
 }

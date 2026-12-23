@@ -179,8 +179,7 @@ func RustAnalyzerConfig(cacheDir string) map[string]any {
 			"autoreload":        true,
 		},
 		"procMacro":    map[string]any{"enable": true, "attributes": map[string]any{"enable": true}},
-		"checkOnSave":  false, // no cargo check on save: a reader needs no diagnostics
-		"check":        map[string]any{"extraArgs": offline},
+		"checkOnSave":  false,                               // the app runs cargo check itself (check.go)
 		"files":        map[string]any{"watcher": "client"}, // the app tells about changes (watch.Tree)
 		"cachePriming": map[string]any{"enable": true},
 		"diagnostics":  map[string]any{"enable": false},
@@ -416,9 +415,10 @@ func noConfig(string) map[string]any { return map[string]any{} }
 
 // TyConfig is everything given to ty: inferred variable types on, argument
 // names off. ty does not count import lines as uses, so nothing is needed
-// for that.
+// for that. With diagnosticMode at its default ty says of a file that is not
+// open that it has no errors, whatever is in it.
 func TyConfig(string) map[string]any {
-	return map[string]any{"inlayHints": map[string]any{"variableTypes": true, "callArgumentNames": false}}
+	return map[string]any{"inlayHints": map[string]any{"variableTypes": true, "callArgumentNames": false}, "diagnosticMode": "workspace"}
 }
 
 // specsFor returns the candidate specs for l, given the app's settings. A
