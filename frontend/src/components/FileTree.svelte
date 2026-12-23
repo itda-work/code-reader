@@ -9,10 +9,12 @@
     files: string[];
     current: string | null;
     onopen: (path: string) => void;
+    /** two presses: the file is to stay open */
+    onkeep?: (path: string) => void;
     /** right click on a row (the screen's menu: the module picture) */
     oncontext?: (path: string, dir: boolean, x: number, y: number) => void;
   }
-  let { files, current, onopen, oncontext }: Props = $props();
+  let { files, current, onopen, onkeep, oncontext }: Props = $props();
 
   const ROW = 22;
   let open = $state(new Set<string>());
@@ -144,6 +146,7 @@
         style:padding-left="{8 + r.depth * 14}px"
         onmousedown={() => (focused = first + k)}
         onclick={() => activate(first + k)}
+        ondblclick={() => r.node.dir || onkeep?.(r.node.path)}
         oncontextmenu={(e) => {
           if (!oncontext) return;
           e.preventDefault();

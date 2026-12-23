@@ -119,6 +119,18 @@
     });
   });
 
+  // The size of the code's letters changed: the line at the top stays.
+  // svelte-ignore state_referenced_locally
+  let drawnAt = lineHeight;
+  $effect(() => {
+    const now = lineHeight;
+    untrack(() => {
+      if (now === drawnAt) return;
+      if (box) box.scrollTop = (box.scrollTop / drawnAt) * now;
+      drawnAt = now;
+    });
+  });
+
   export function focus() {
     box?.focus();
   }

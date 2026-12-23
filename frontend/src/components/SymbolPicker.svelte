@@ -4,7 +4,8 @@
   // language servers as you type).
   import { onMount, tick } from "svelte";
   import type { Location, SymbolAnswer, SymbolItem } from "../lib/bridge/types";
-  import { currentSymbol, flattenOutline, type FlatSymbol } from "../lib/nav";
+  import { placeName } from "../lib/cm/hoverRender";
+  import { canOpen, currentSymbol, flattenOutline, type FlatSymbol } from "../lib/nav";
 
   interface Props {
     mode: "outline" | "symbols";
@@ -81,7 +82,7 @@
 
   function pick(s: SymbolItem | undefined) {
     // land on the name, not the whole body
-    if (s?.location.path) onpick({ ...s.location, end: { line: s.location.start.line, col: s.location.start.col + s.name.length } });
+    if (s && canOpen(s.location)) onpick({ ...s.location, end: { line: s.location.start.line, col: s.location.start.col + s.name.length } });
   }
 
   function onkey(e: KeyboardEvent) {
@@ -115,7 +116,7 @@
           <span class="kind" title={r.sym.kind}>{kindMark[r.sym.kind] ?? "•"}</span>
           <span class="name">{r.sym.name}</span>
           {#if mode === "symbols"}
-            <span class="where">{r.sym.container ? r.sym.container + " · " : ""}{r.sym.location.path}:{r.sym.location.start.line}</span>
+            <span class="where">{r.sym.container ? r.sym.container + " · " : ""}{placeName(r.sym.location)}</span>
           {:else if r.sym.detail}
             <span class="where">{r.sym.detail}</span>
           {/if}

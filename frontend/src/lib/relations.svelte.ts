@@ -9,7 +9,7 @@ import type { Answer, Backend, FileData, Location, ModProgress, RelAnswer, RelNo
 import { answerKey, centre, needed, select, showMore, toggle, type GraphView, type RelKind, type VNode } from "./graph";
 import type { History } from "./history";
 import { dirOf, fileNode, folderLang, folderNode, isFolder, toRel } from "./modgraph";
-import { langOf, type Lang, type Spot } from "./nav";
+import { canOpen, isOutside, langOf, noPicture, PICTURED, picturedLang, type Lang, type Spot } from "./nav";
 
 export interface RelScreen {
   /** the file on screen */
@@ -59,6 +59,7 @@ export interface Picture {
 }
 
 const SIDES: RelSide[] = ["in", "out"];
+const OUTSIDE = "저장소 밖 원문에서는 관계 그림을 그리지 않습니다.";
 
 /** Marks for the size test's breakdown of the first picture (window.__relProf = []) */
 const prof = (name: string) => {
@@ -121,6 +122,8 @@ export class Relations {
   async open(kind: "calls" | "types", at?: Spot) {
     const h = this.screen.here(at);
     if (!h) return;
+    const no = isOutside(h.path) ? OUTSIDE : kind === "types" ? noPicture(langOf(h.path), "types") : "";
+    if (no) return this.screen.say(no);
     this.screen.clearBottom();
     const startLoc: Location = { path: h.path, start: h.at, end: h.at };
     await this.startSymbol(kind, h.path, h.at, startLoc);
@@ -131,8 +134,12 @@ export class Relations {
     const file = this.screen.file();
     const p = path ?? (file?.kind === "text" ? file.path : "");
     if (!p) return this.screen.say("모듈 그림은 파일에서 엽니다. 파일을 열거나 트리에서 오른쪽 클릭으로 고르세요.");
-    const lang = (dir ? folderLang(this.screen.files(), p, langOf) : langOf(p)) as Lang;
-    if (!lang) return this.screen.say(dir ? "이 폴더에는 Rust나 Python 파일이 없습니다." : "이 파일에는 언어 서버가 없어 모듈 그림을 그리지 않습니다.");
+    if (isOutside(p)) return this.screen.say(OUTSIDE);
+    // in a folder of several languages the one that has a picture
+    const lang = (dir ? folderLang(this.screen.files(), p, picturedLang) || folderLang(this.screen.files(), p, langOf) : langOf(p)) as Lang;
+    if (dir && !lang) return this.screen.say(`이 폴더에는 모듈 그림을 그릴 파일(${PICTURED})이 없습니다.`);
+    const no = noPicture(lang, "modules");
+    if (no) return this.screen.say(no);
     this.screen.clearBottom();
     const caret = file?.kind === "text" ? (this.screen.caret() ?? { line: this.screen.line(), col: 0 }) : null;
     const startLoc: Location | null = caret && file ? { path: file.path, start: caret, end: caret } : null;
@@ -205,8 +212,8 @@ export class Relations {
     this.pic = { kind: view.kind, lang, view, start: this.start, stale: false, rootNote: "" };
     this.foot = new Set();
     this.version++;
-    // the place where the picture was opened is the first step
-    this.history.setGraph(view, startLoc?.start);
+    // the place where the picture was opened is the first step (from the side pane it is not in the file on screen)
+    this.history.setGraph(view, startLoc?.path === this.screen.file()?.path ? startLoc?.start : undefined);
     tick().then(() => this.panel?.focus());
   }
 
@@ -218,7 +225,7 @@ export class Relations {
     const before = this.pic.view;
     this.pic.view = next;
     this.fill();
-    if (loc?.path) await this.screen.jumpTo(loc, false, before);
+    if (loc && canOpen(loc)) await this.screen.jumpTo(loc, false, before);
     else if (loc) this.screen.say(`저장소 밖이라 열지 않습니다: ${loc.outside}`);
     this.panel?.focus();
   }
@@ -265,7 +272,7 @@ export class Relations {
       this.screen.showFolder(v.node.location.path!);
       return this.stepHere(next);
     }
-    if (!v.node.location.path) {
+    if (!canOpen(v.node.location)) {
       this.pic.view = next;
       this.screen.say(`저장소 밖이라 열지 않습니다: ${v.node.location.outside}`);
       return;

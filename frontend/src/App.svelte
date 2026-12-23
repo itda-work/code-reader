@@ -1,15 +1,23 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import {
     pickBackend, type Answer, type AppInfo, type FileData, type LangChanged, type LangStatus, type Listing, type Location, type RepoInfo,
     type SymbolAnswer, type TrustInfo, type TypographyInfo,
   } from "./lib/bridge";
-  import { applyVars, loadCodeFont, profileVars, type FontState } from "./lib/profile";
+  import { applyVars, fontStack, loadCodeFont, profileVars, type FontState } from "./lib/profile";
+  import { faceMetrics, sized, stepSize, type FaceMetrics } from "./lib/codesize";
   import { History } from "./lib/history";
   import { prepare, type Prepared } from "./lib/fuzzy";
-  import { isAt, langOf, wordAtText, type Lang, type MenuItem, type Spot } from "./lib/nav";
+  import { shellCommand, type ShellCommand } from "./lib/keys";
+  import { canOpen, isAt, isOutside, langOf, placeOf, wordAtText, type Lang, type MenuItem, type Spot } from "./lib/nav";
+  import { placesOf, Recent } from "./lib/place";
+  import { ProblemController, stepProblem, verdict } from "./lib/problems";
+  import { Tabs, type Via } from "./lib/tabs.svelte";
   import FileTree from "./components/FileTree.svelte";
+  import TabStrip from "./components/TabStrip.svelte";
   import CodeView from "./components/CodeView.svelte";
+  import SidePane from "./components/SidePane.svelte";
+  import ImageView from "./components/ImageView.svelte";
   import QuickOpen from "./components/QuickOpen.svelte";
   import LocationList from "./components/LocationList.svelte";
   import SymbolPicker from "./components/SymbolPicker.svelte";
@@ -17,6 +25,8 @@
   import ContextMenu from "./components/ContextMenu.svelte";
   import TitleBar from "./components/TitleBar.svelte";
   import SearchPanel from "./components/SearchPanel.svelte";
+  import ProblemList from "./components/ProblemList.svelte";
+  import SettingsSheet from "./components/SettingsSheet.svelte";
   import RelationPanel from "./components/RelationPanel.svelte";
   import ChatPanel, { type Context as ChatContext } from "./components/ChatPanel.svelte";
   import { Conversation } from "./lib/chat.svelte";
@@ -30,7 +40,9 @@
   import type { GraphView } from "./lib/graph";
   import { Relations } from "./lib/relations.svelte";
   import { AuthorController, declRanges, declsIn, OverlayController, stillThere, symbolPath, type Shown } from "./lib/inlays";
-  import type { ChatPanelState, Inlays, SearchOptions, ViewSettings } from "./lib/bridge/types";
+  import type {
+    ChatPanelState, Inlays, LineRange, OutsideSource, ProblemAnswer, Question, ScreenSettings, SearchOptions, TypographyProfile, ViewSettings,
+  } from "./lib/bridge/types";
   import type { LinkAnswer } from "./lib/doclinks";
   import { PeekBox } from "./lib/peek";
   import { folderLang } from "./lib/modgraph";
@@ -59,6 +71,8 @@
   let fileError = $state("");
   let loadingPath = $state("");
   let langName = $state("");
+  /** the other places of the name at the cursor, in words (CodeView) */
+  let names = $state("");
   let reloadedAt = $state(0);
 
   let sidebar = $state(true);
@@ -66,13 +80,22 @@
   // and the band's text dims while the window is behind others
   let fullscreen = $state(false);
   let windowActive = $state(document.hasFocus());
-  let quick = $state(false);
   let canBack = $state(false);
   let canForward = $state(false);
 
   let tree = $state<FileTree>();
   let code: CodeView;
+  let picture = $state<ImageView>();
   let root: HTMLDivElement;
+
+  // the tabs over the main pane, and the files seen lately, each with the
+  // place where it was being read (tabs, ⌘E and the next start share it)
+  const tabs = new Tabs();
+  const seen = new Recent();
+  /** files of tabs that are not on the disk any more, as far as it is known */
+  let gone = $state.raw<ReadonlySet<string>>(new Set());
+  /** the libraries of the files read from outside the folder */
+  const sources = new Map<string, OutsideSource>();
 
   // ---- trust and language servers ----
 
@@ -92,9 +115,27 @@
     } catch {
       trustInfo = null;
     }
-    code?.refreshLinks();
+    trustTold();
+  }
+
+  /** Whether the folder is trusted is known, or it changed: what stands on it follows. */
+  function trustTold() {
+    const on = trustInfo?.trusted === true;
+    refreshLinks();
     trustForAuthors();
-    changes.trust(trustInfo?.trusted === true);
+    trustForChanges(on);
+    problems.ask();
+    if (!on) leaveOutside();
+  }
+
+  /**
+   * Told of trust while its first look is still out, the inbox would start over
+   * and close the menu that was just opened (⇧⌘0 right after the start). It only
+   * has to look once more.
+   */
+  function trustForChanges(on: boolean) {
+    if (on && changes.open && changes.scanning && !changes.set && !changes.range) changes.rescan();
+    else changes.trust(on);
   }
 
   function trustForAuthors() {
@@ -127,12 +168,10 @@
       if (on) trustAsking = false;
     }
     if (on && !trustInfo.trusted) return; // cancelled: the band stays as it was
-    code?.refreshLinks();
-    trustForAuthors();
-    changes.trust(trustInfo.trusted);
     notice = "";
+    trustTold();
     await refreshLangs();
-    if (on && file?.kind === "text") backend.watchFile(file.path, file.hash).catch(() => {}); // starts the server for this file
+    if (on && file?.kind === "text" && !file.outside) backend.watchFile(file.path, file.hash).catch(() => {}); // starts the server for this file
     if (!on) trustDismissed = true;
   }
 
@@ -145,8 +184,8 @@
     }
     langs = { ...langs, [st.lang]: st };
     const settled = st.state === "ready" || st.state === "unknown";
+    refreshLinks(st.lang);
     if (st.lang === fileLang) {
-      code?.refreshLinks();
       // The core forgot its counts with this change; so does the screen. A
       // server that is not ready any more takes its counts off at once.
       overlays.forget(settled);
@@ -184,14 +223,15 @@
 
   /** Ask who last changed the declarations of the file on screen, if that is known to be askable. */
   function askAuthors() {
-    if (!inlays.lastAuthor || !fileLang || !file || trustInfo?.trusted !== true) return;
+    if (!inlays.lastAuthor || !fileLang || !file || file.outside || trustInfo?.trusted !== true) return;
     if (fileOutline?.state !== "final" || outlineHash !== file.hash) return; // asked once the outline is here
     authors.ask(declRanges(fileOutline.symbols));
   }
 
   /** The text on screen is now f's. */
   function authorsFor(f: FileData | null) {
-    authors.setText(f?.kind === "text" ? f.path : "", f?.kind === "text" ? f.hash : "");
+    const mine = f?.kind === "text" && !f.outside;
+    authors.setText(mine ? f.path : "", mine ? f.hash : "");
   }
 
   const crumbs = $derived(fileOutline?.state === "final" ? symbolPath(fileOutline.symbols, readLine) : []);
@@ -200,7 +240,8 @@
   function onViewport(first: number, last: number) {
     readLine = code.readingLine();
     shownLines = { first, last };
-    if (!fileLang || !file || trustInfo?.trusted === false || !settledState(curLang)) return;
+    placesLater();
+    if (!fileLang || !file || file.outside || trustInfo?.trusted === false || !settledState(curLang)) return;
     const syms = fileOutline?.state === "final" ? fileOutline.symbols : null;
     overlays.visible(first, last, syms ? declsIn(syms, first, last) : [], {
       counts: inlays.useCounts && !!syms, types: inlays.inferredTypes, marks: true,
@@ -239,23 +280,234 @@
     }
   }
 
-  /** Where a code link in a doc comment goes: only a place inside the folder, and only once the server can answer. */
+  /** Where a code link in a doc comment goes: only a place that can be opened, and only once the server can answer. */
   async function linkAsk(path: string, line: number, col: number): Promise<LinkAnswer> {
     const lang = langOf(path);
     if (!lang || trustInfo?.trusted !== true || !settledState(langs[lang])) return "later";
     const a = await backend.definition(path, line, col).catch(() => null);
     if (!a || a.state === "counting" || a.state === "unavailable") return "later";
-    return a.items.find((l) => l.path) ?? null;
+    return a.items.find(canOpen) ?? null;
   }
 
-  async function toggleView(k: keyof ViewSettings) {
-    viewSet = { ...viewSet, [k]: !viewSet[k] };
-    code?.setView(viewSet);
+  /** Ask again where links go and where else a name is; lang: only where a file of it is on screen. */
+  function refreshLinks(lang?: Lang) {
+    if (!lang || lang === fileLang) code?.refreshLinks();
+    if (sideFile && (!lang || lang === langOf(sideFile.path))) sideRef?.surface().refreshLinks();
+  }
+
+  async function setView(v: ViewSettings) {
+    const looked = v.problems !== viewSet.problems;
+    viewSet = v;
     try {
-      viewSet = await backend.setView(viewSet);
+      viewSet = await backend.setView(v);
+      if (looked) {
+        problems.ask();
+        problemsVersion++;
+      }
     } catch (e) {
       say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`);
     }
+  }
+
+  // ---- the size of the letters, the settings (⌘,) ----
+
+  let screenSet = $state<ScreenSettings>({ codeSize: 0, reopen: true });
+  /** the typography as drawn: the profile, at the size chosen */
+  let drawn = $state<TypographyProfile | null>(null);
+  let metrics: FaceMetrics | null = null;
+  let sizeTimer: ReturnType<typeof setTimeout> | undefined;
+  let settingsOpen = $state(false);
+
+  function drawSize() {
+    if (!typo || !font) return;
+    metrics ??= faceMetrics(fontStack(typo.profile, typo.font, font.faceLoaded));
+    drawn = sized(typo.profile, screenSet.codeSize, metrics);
+    applyVars(root, profileVars(drawn, typo.font, font.faceLoaded));
+  }
+
+  /** px: 0 or the profile's own size for that size. */
+  function setSize(px: number) {
+    if (!typo) return;
+    const codeSize = px === typo.profile.fontSize ? 0 : px;
+    if (codeSize === screenSet.codeSize) return;
+    closePeek(!!document.activeElement?.closest(".cm-peek")); // its height was measured in the old lines
+    screenSet = { ...screenSet, codeSize };
+    drawSize();
+    code.remeasure();
+    sideRef?.surface().remeasure();
+    clearTimeout(sizeTimer); // a key held down is one change
+    sizeTimer = setTimeout(() => {
+      backend.setCodeSize(screenSet.codeSize).catch((e) => say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`));
+    }, 300);
+  }
+
+  /** ⌘+ ⌘- ⌃0: the letters, or the picture on screen. */
+  function resize(by: 1 | -1 | 0) {
+    const image = surface() === "side" ? sideRef?.image() : pane ? undefined : picture;
+    if (image) return by > 0 ? image.bigger() : by < 0 ? image.smaller() : image.fit();
+    if (drawn) setSize(by ? stepSize(drawn.fontSize, by) : 0);
+  }
+
+  async function setReopen(on: boolean) {
+    screenSet = { ...screenSet, reopen: on };
+    try {
+      screenSet = { ...screenSet, reopen: (await backend.setReopen(on)).reopen };
+    } catch (e) {
+      screenSet = { ...screenSet, reopen: !on };
+      say(`설정을 저장하지 못했습니다: ${(e as Error).message ?? e}`);
+    }
+  }
+
+  function closeSettings() {
+    settingsOpen = false;
+    focusMain();
+  }
+
+  // ---- errors of the file on screen (⌘6, F2, ⇧F2) ----
+
+  let problemAnswer = $state.raw<ProblemAnswer | null>(null);
+  const said = $derived(verdict(problemAnswer));
+  let problemsVersion = $state(0);
+  let problemsOpen = $state(false);
+  let problemsRef = $state<ProblemList>();
+  const problems = new ProblemController(backend, (a) => {
+    problemAnswer = a;
+    code?.setProblems(a);
+  });
+
+  /** The text on screen is now f's. */
+  function problemsFor(f: FileData | null) {
+    const mine = f?.kind === "text" && !f.outside && !!langOf(f.path);
+    problems.setText(mine ? f.path : "", mine ? f.hash : "");
+  }
+
+  function showProblems() {
+    if (problemsOpen && document.activeElement?.closest(".bottom")) return closeProblems();
+    panel = null;
+    searchOpen = false;
+    relations.hide();
+    problemsOpen = true;
+    tick().then(() => problemsRef?.focus());
+  }
+
+  function closeProblems() {
+    problemsOpen = false;
+    focusMain();
+  }
+
+  async function goProblem(dir: 1 | -1) {
+    const from = file?.kind === "text" ? code.selectionStart() : null;
+    if (!file || !from) return;
+    if (file.outside) return say("저장소 밖 원문의 오류는 찾지 않습니다.");
+    const { to, say: words } = stepProblem(problemAnswer, file.hash, from, dir);
+    if (to) {
+      await jumpTo({ path: file.path, start: to.start, end: to.end });
+      code.hoverHere();
+    }
+    if (words) say(words);
+  }
+
+  // ---- the side pane (⌘\): a file kept in sight (SidePane.svelte) ----
+
+  type Pane = "main" | "side";
+  const NARROW = 720;
+  const TOO_NARROW = "창이 좁아 옆 면을 감췄습니다. 트리(⌘1)나 대화(⌃⌥C)를 접으면 보입니다.";
+  let sideOpen = $state(false);
+  let sideRef = $state<SidePane>();
+  let sideFile = $state<FileData | null>(null);
+  let sideAt = $state.raw<{ visible: LineRange | null; selection: Question["selection"] }>({ visible: null, selection: null });
+  let sideShare = $state(0.45);
+  let mainWidth = $state(0);
+  const sideShown = $derived(sideOpen && mainWidth >= NARROW);
+  const sideWidth = $derived(sideShown ? Math.round(Math.min(Math.max(320, mainWidth * sideShare), mainWidth - 400)) : 0);
+  /** the pane the keys were in last */
+  let lastPane = $state<Pane>("main");
+  /** the pane a menu was opened on, while its item runs */
+  let asking: Pane | null = null;
+
+  const codeOf = (p: Pane): CodeView => (p === "side" && sideRef ? sideRef.surface() : code);
+  const fileOf = (p: Pane) => (p === "side" ? sideFile : file);
+
+  /** The pane that a key speaks of: the side one while the focus is in it, else the main one. */
+  function surface(): Pane {
+    if (asking) return asking;
+    return sideShown && document.activeElement?.closest(".side-view") ? "side" : "main";
+  }
+
+  function onfocusin(e: FocusEvent) {
+    const at = e.target as HTMLElement | null;
+    if (at?.closest?.(".side-view")) lastPane = "side";
+    else if (at?.closest?.(".primary")) lastPane = "main";
+  }
+
+  // hidden with the focus in it, it would still get the keys
+  $effect(() => {
+    const shown = sideShown;
+    if (!sideOpen || mainWidth === 0) return;
+    untrack(() => {
+      if (shown) {
+        if (notice === TOO_NARROW) say(""); // it is there again
+        return;
+      }
+      say(TOO_NARROW);
+      if (document.activeElement?.closest(".side-view")) focusMain();
+    });
+  });
+
+  // Beside the side pane the main one can be too narrow for the minimap.
+  const paneView = $derived<ViewSettings>({ ...viewSet, minimap: viewSet.minimap && !(sideShown && mainWidth - sideWidth < NARROW) });
+  const paneViewKey = $derived(JSON.stringify(paneView));
+  $effect(() => {
+    paneViewKey;
+    untrack(() => code?.setView(paneView));
+  });
+
+  function focusMain() {
+    if (pane) paneRef?.focus();
+    else if (file?.image) picture?.focus();
+    else code.focus();
+  }
+
+  function focusSide() {
+    if (sideShown) sideRef?.focus();
+    else say(sideOpen ? TOO_NARROW : "옆 면이 닫혀 있습니다. ⌘\\ 로 지금 파일을 놓습니다.");
+  }
+
+  /** Have the side pane open something, opening it first. */
+  async function beside(open: (p: SidePane) => Promise<boolean>) {
+    sideOpen = true;
+    await tick();
+    const ok = sideRef ? await open(sideRef) : false;
+    if (!ok && !sideFile) sideOpen = false;
+    else if (!sideShown) say(TOO_NARROW);
+  }
+
+  /** ⌘\: put the file on screen aside, or put the side pane away. */
+  function toggleSide() {
+    if (sideOpen) return sideShown ? closeSide() : say(TOO_NARROW);
+    if (!file) return say("옆 면에 놓을 파일이 없습니다. 파일을 먼저 여세요.");
+    keepPlace();
+    const { path } = file;
+    beside((p) => p.open(path, undefined, seen.get(path)));
+  }
+
+  function closeSide() {
+    const inside = !!document.activeElement?.closest(".side-view");
+    keepPlace();
+    if (peekIn === "side") closePeek(false);
+    sideOpen = false;
+    sideFile = null;
+    sideAt = { visible: null, selection: null };
+    lastPane = "main";
+    if (inside) focusMain();
+    placesLater();
+  }
+
+  function onSideFile(f: FileData) {
+    sideFile = f;
+    if (f.outside) sources.set(f.path, f.outside);
+    seen.aside(f.path);
+    placesLater();
   }
 
   // ---- going to a place: definition, implementation, uses ----
@@ -272,14 +524,16 @@
     answer: Answer | null;
     /** the asked place no longer holds the asked word: not asked again */
     stale: boolean;
+    /** what is chosen opens in the side pane */
+    side?: boolean;
   }
   let panel = $state<Panel | null>(null);
   let panelSeq = 0;
   let list = $state<LocationList>();
 
   /** The identifier around a place, for the list's title. */
-  function wordAt(at: Spot): string {
-    const v = code?.editor();
+  function wordAt(at: Spot, from: Pane = "main"): string {
+    const v = codeOf(from)?.editor();
     if (!v) return "";
     const line = v.state.doc.line(Math.min(at.line, v.state.doc.lines)).text;
     const isWord = (c: string) => /[\p{L}\p{N}_]/u.test(c);
@@ -289,15 +543,16 @@
     return line.slice(s, e);
   }
 
-  function here(at?: Spot): { path: string; at: Spot } | null {
-    if (!file || file.kind !== "text") return null;
-    const spot = at ?? code.caret();
+  function here(at?: Spot, from: Pane = surface()): { path: string; at: Spot; from: Pane } | null {
+    const f = fileOf(from);
+    if (!f || f.kind !== "text") return null;
+    const spot = at ?? codeOf(from).caret();
     if (!spot) return null;
-    if (!langOf(file.path)) {
+    if (!langOf(f.path)) {
       say("이 파일에는 언어 서버가 없습니다. 구문 강조와 찾기만 됩니다.");
       return null;
     }
-    return { path: file.path, at: spot };
+    return { path: f.path, at: spot, from };
   }
 
   function explainUnavailable(a: Answer | SymbolAnswer) {
@@ -307,19 +562,24 @@
     } else say(a.reason ?? "답이 없습니다.");
   }
 
-  /** Jump to a location inside the folder, recording it in back/forward
+  /** Jump to a location that can be opened, recording it in back/forward
    * (with the relation picture as it is now, when one is open; leaving is
-   * what the step being left showed). */
-  async function jumpTo(loc: Location, focusCode = true, leaving?: GraphView) {
-    if (!loc.path) {
+   * what the step being left showed). side: in the side pane, whose back and
+   * forward are its own. */
+  async function jumpTo(loc: Location, focusCode = true, leaving?: GraphView, o: { via?: Via; side?: boolean } = {}) {
+    if (!canOpen(loc)) {
       say(`저장소 밖이라 열지 않습니다: ${loc.outside}`);
       return;
     }
+    if (o.side) return beside((p) => p.jump(loc, focusCode));
+    const path = placeOf(loc);
     const top = Math.max(1, loc.start.line - 6);
     const fromLine = file ? code.currentLine() : undefined;
-    const place = { path: loc.path, line: top, target: loc.start.line, col: loc.start.col, graph: relations.pic?.view ?? undefined };
-    if (!(file && file.path === loc.path && file.kind === "text")) await openFile(loc.path, top, false);
-    if (file?.path === loc.path) {
+    const place = { path, line: top, target: loc.start.line, col: loc.start.col, graph: relations.pic?.view ?? undefined };
+    if (!(file && file.path === path && file.kind === "text")) {
+      if (!(await openFile(path, { via: o.via, line: top, record: false }))) return;
+    } else if (o.via === "name") tabs.keep(path);
+    if (file?.path === path) {
       changes.pane = false;
       history.jump(place, fromLine, leaving);
       syncNav();
@@ -328,21 +588,24 @@
     }
   }
 
-  async function goDefinition(at?: Spot, viaClick = false) {
-    const h = here(at);
+  /** From either pane to the main one; side: to the side pane. */
+  async function goDefinition(at?: Spot, viaClick = false, from: Pane = surface(), side = false) {
+    const h = here(at, from);
     if (!h) return;
+    const subject = wordAt(h.at, from);
     const a = await backend.definition(h.path, h.at.line, h.at.col);
-    const inside = a.items.filter((l) => l.path);
     if (a.state === "unavailable") return explainUnavailable(a);
     if (!a.items.length) {
-      say(a.state === "counting" ? "언어 서버가 색인 중이라 아직 찾지 못했습니다. 잠시 뒤 다시 해 보세요." : `「${wordAt(h.at)}」의 정의를 찾지 못했습니다.`);
+      say(a.state === "counting" ? "언어 서버가 색인 중이라 아직 찾지 못했습니다. 잠시 뒤 다시 해 보세요." : `「${subject}」의 정의를 찾지 못했습니다.`);
       return;
     }
     // ⌘-click on the definition itself shows its uses (as in PyCharm).
-    if (viaClick && a.items.some((l) => isAt(l, h.path, h.at.line, h.at.col))) return showList("references", h.at);
-    if (a.items.length === 1 && inside.length === 1) return jumpTo(inside[0]);
-    if (!inside.length && a.items.length === 1) return say(`정의가 저장소 밖에 있어 열지 않습니다: ${a.items[0].outside}`);
-    panel = { kind: "definition", title: "정의", what: "정의", subject: wordAt(h.at), path: h.path, at: h.at, lang: langOf(h.path), answer: a, stale: false };
+    if (viaClick && !side && a.items.some((l) => isAt(l, h.path, h.at.line, h.at.col))) return showList("references", h.at, from);
+    if (a.items.length === 1 && canOpen(a.items[0])) return jumpTo(a.items[0], true, undefined, { side });
+    if (a.items.length === 1) return say(`정의가 저장소 밖에 있어 열지 않습니다: ${a.items[0].outside}`);
+    searchOpen = problemsOpen = false;
+    relations.hide();
+    panel = { kind: "definition", title: "정의", what: "정의", subject, path: h.path, at: h.at, lang: langOf(h.path), answer: a, stale: false, side };
   }
 
   async function askPanel(fresh: boolean) {
@@ -354,21 +617,21 @@
     const a = await f(p.path, p.at.line, p.at.col);
     if (my !== panelSeq || !panel) return;
     panel.answer = a;
-    if (p.kind === "implementation" && fresh && a.state === "final" && a.items.length === 1 && a.items[0].path) {
+    if (p.kind === "implementation" && fresh && a.state === "final" && a.items.length === 1 && canOpen(a.items[0])) {
       const only = a.items[0];
       panel = null;
       jumpTo(only);
     }
   }
 
-  async function showList(kind: "references" | "implementation", at?: Spot) {
-    const h = here(at);
+  async function showList(kind: "references" | "implementation", at?: Spot, from: Pane = surface()) {
+    const h = here(at, from);
     if (!h) return;
-    searchOpen = false;
+    searchOpen = problemsOpen = false;
     relations.hide();
     panel = {
       kind, title: kind === "references" ? "사용처" : "구현", what: kind === "references" ? "사용처" : "구현",
-      subject: wordAt(h.at), path: h.path, at: h.at, lang: langOf(h.path), answer: null, stale: false,
+      subject: wordAt(h.at, from), path: h.path, at: h.at, lang: langOf(h.path), answer: null, stale: false,
     };
     await askPanel(true);
     if (panel?.answer?.state === "unavailable" && panel.answer.server?.state === "untrusted") trustDismissed = false;
@@ -376,7 +639,7 @@
 
   function closePanel() {
     panel = null;
-    code.focus();
+    focusMain();
   }
 
   // ---- open answers follow the disk ----
@@ -402,7 +665,7 @@
     if (p && p.kind !== "definition" && !p.stale && langsNow.has(p.lang)) {
       let same = true;
       if (paths.has(p.path)) {
-        const f = await backend.readFile(p.path).catch(() => null);
+        const f = await readAny(p.path).catch(() => null);
         same = f?.kind === "text" && wordAtText(f.content, p.at.line, p.at.col) === p.subject;
       }
       if (panel === p) {
@@ -413,8 +676,9 @@
     relations.changed(langsNow);
     if (picker === "outline" && file && paths.has(file.path)) loadOutline();
     peek?.changed(paths);
+    for (const l of langsNow) refreshLinks(l as Lang);
     if (fileLang && langsNow.has(fileLang)) {
-      code?.refreshLinks();
+      problems.ask();
       overlays.forget(true);
       if (file && paths.has(file.path)) loadFileOutline();
       else refreshOverlays();
@@ -424,26 +688,29 @@
   // ---- peek (⌥Space definition, ⇧⌥Space uses): one at a time, under the caret's line ----
 
   let peek: PeekBox | null = null;
+  let peekIn: Pane = "main";
   let peekSeq = 0;
 
   function closePeek(focusCode = true) {
     if (!peek) return;
     peekSeq++;
-    code?.closePeek();
+    codeOf(peekIn)?.closePeek();
     peek.destroy();
     peek = null;
-    if (focusCode) code?.focus();
+    if (focusCode) codeOf(peekIn)?.focus();
   }
 
-  async function openPeek(kind: "definition" | "references", at?: Spot) {
-    if (!file || file.kind !== "text") return;
-    const spot = at ?? code.caret();
+  async function openPeek(kind: "definition" | "references", at?: Spot, from: Pane = surface()) {
+    const f = fileOf(from), its = codeOf(from);
+    if (!f || f.kind !== "text") return;
+    const spot = at ?? its.caret();
     if (!spot) return;
     closePeek(false);
-    const path = file.path;
+    peekIn = from;
+    const path = f.path;
     const box = new PeekBox({
-      kind, subject: wordAt(spot), lineHeight: code.editor()?.defaultLineHeight ?? 23,
-      read: (p) => backend.readFile(p).catch(() => null),
+      kind, subject: wordAt(spot, from), lineHeight: its.editor()?.defaultLineHeight ?? 23,
+      read: (p) => readAny(p).catch(() => null),
       onopen: (loc) => {
         closePeek(false);
         jumpTo(loc);
@@ -452,7 +719,7 @@
     });
     peek = box;
     const my = ++peekSeq;
-    code.openPeek(spot.line, box);
+    its.openPeek(spot.line, box);
     tick().then(() => box.dom.focus({ preventScroll: true }));
     if (!langOf(path)) return box.say("이 파일에는 언어 서버가 없어 엿볼 수 없습니다.");
     if (trustInfo?.trusted === false) {
@@ -483,7 +750,7 @@
     showFolder,
     clearBottom: () => {
       panel = null;
-      searchOpen = false;
+      searchOpen = problemsOpen = false;
     },
     focusCode: () => code.focus(),
     say,
@@ -512,7 +779,7 @@
   }
 
   function openOutline() {
-    if (!here()) return;
+    if (!here(undefined, "main")) return;
     outlineAnswer = null;
     // the caret's line (a click or a jump puts it where one is reading)
     outlineLine = code.caret()?.line ?? code.currentLine();
@@ -538,10 +805,11 @@
 
   function openSearch() {
     if (!repo) return;
-    const v = code?.editor();
+    const v = codeOf(surface())?.editor();
     const sel = v ? v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to) : "";
     if (sel && !sel.includes("\n")) searchInit = { ...searchInit, query: sel };
     panel = null;
+    problemsOpen = false;
     relations.hide();
     if (searchOpen) searchRef?.focusField();
     searchOpen = true;
@@ -605,7 +873,7 @@
 
   function hidePane() {
     changes.pane = false;
-    code.focus();
+    focusMain();
   }
 
   /** ⏎: the code of the change on screen. Its pane goes away; ⌘⏎ brings it back. */
@@ -708,12 +976,18 @@
   let selected = $state<ChatContext["selection"]>(null);
 
   const chatOpen = $derived(chatSet.open && !!repo);
-  // Under the change pane no code is on screen, so none goes along; the pane's
-  // old text never does.
-  const chatContext = $derived<ChatContext>(pane ? { path: "", hash: "", visible: null, selection: null } : {
-    path: file?.path ?? "", hash: file?.hash ?? "",
-    visible: file?.kind === "text" && shownLines ? { from: shownLines.first, to: shownLines.last } : null,
-    selection: file?.kind === "text" ? selected : null,
+  // What goes along is of the pane the keys were in last. Under the change pane
+  // no code is on screen, so none goes along; the pane's old text never does.
+  // Nor does a file outside the folder (the core would refuse it, too).
+  const chatFrom = $derived<Pane>(sideShown && lastPane === "side" ? "side" : "main");
+  const chatFile = $derived(chatFrom === "side" ? sideFile : pane ? null : file);
+  const NOT_TOLD = "저장소 밖 원문은 대화에 붙이지 않습니다";
+  const chatContext = $derived.by<ChatContext>(() => {
+    const f = chatFile;
+    if (!f || f.outside) return { path: "", hash: "", visible: null, selection: null };
+    const at = chatFrom === "side" ? sideAt : { visible: shownLines && { from: shownLines.first, to: shownLines.last }, selection: selected };
+    const text = f.kind === "text";
+    return { path: f.path, hash: f.hash, visible: text ? at.visible : null, selection: text ? at.selection : null };
   });
 
   function keepChat(to: Partial<ChatPanelState>, save = true) {
@@ -725,18 +999,20 @@
     if (!repo) return;
     if (open !== chatSet.open) keepChat({ open });
     if (open) tick().then(() => chatRef?.focus());
-    else code.focus();
+    else focusMain();
   }
 
   /** ⌥⏎ and the menu: ask about the selection, from the menu about the clicked line when nothing is selected. */
-  function askAbout(at?: Spot) {
-    if (at) code.selectLineAt(at);
+  function askAbout(at?: Spot, from: Pane = surface()) {
+    if (fileOf(from)?.outside) return say(`${NOT_TOLD}.`);
+    if (at) codeOf(from).selectLineAt(at);
+    lastPane = from;
     toggleChat(true);
   }
 
   // ---- right-click menus and the notice ----
 
-  let menu = $state<{ x: number; y: number; at: Spot } | null>(null);
+  let menu = $state<{ x: number; y: number; at: Spot; from: Pane } | null>(null);
   let treeMenu = $state<{ x: number; y: number; path: string; dir: boolean } | null>(null);
   let notice = $state("");
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -754,62 +1030,92 @@
     return [{ label: dir ? "모듈 관계 (폴더로 묶어)" : "모듈 관계", keys: dir ? "" : "⌃⌥M", action: () => relations.openModules(path, dir), disabled: !ok }];
   }
 
-  function menuItems(at: Spot): MenuItem[] {
-    const ok = !!fileLang;
-    return [
+  function menuItems(at: Spot, from: Pane): MenuItem[] {
+    const ok = !!langOf(fileOf(from)?.path ?? "");
+    const items: MenuItem[] = [
       { label: "정의로 가기", keys: "⌘B", action: () => goDefinition(at), disabled: !ok },
+      { label: "정의를 옆 면에서 열기", keys: "⌃⌥B", action: () => goDefinition(at, false, from, true), disabled: !ok },
       { label: "구현으로 가기", keys: "⌥⌘B", action: () => showList("implementation", at), disabled: !ok },
       { label: "사용처 찾기", keys: "⌥F7", action: () => showList("references", at), disabled: !ok },
       { label: "정의 엿보기", keys: "⌥Space", action: () => openPeek("definition", at), disabled: !ok },
       { label: "사용처 엿보기", keys: "⇧⌥Space", action: () => openPeek("references", at), disabled: !ok },
       { label: "호출 관계 그림", keys: "⌃⌥H", action: () => relations.open("calls", at), disabled: !ok },
       { label: "타입 관계 그림", keys: "⌃H", action: () => relations.open("types", at), disabled: !ok },
-      { label: "모듈 관계 그림", keys: "⌃⌥M", action: () => relations.openModules(), disabled: !ok },
-      { label: "개요", keys: "⌘F12", action: openOutline, disabled: !ok },
+      { label: "모듈 관계 그림", keys: "⌃⌥M", action: () => relations.openModules(fileOf(from)?.path), disabled: !ok },
+      // the outline is of the main pane's file
+      { label: "개요", keys: "⌘F12", action: openOutline, disabled: !ok || from === "side" },
       { label: "심볼 찾기", keys: "⌥⌘O", action: openSymbols },
       { label: "이 코드에 대해 묻기", keys: "⌥⏎", action: () => askAbout(at) },
       { label: "변경함", keys: "⌘0", action: showInbox },
     ];
+    // the menu had the focus, so what it asks is told which pane it was on
+    return items.map((it) => ({
+      ...it,
+      action: () => {
+        asking = from;
+        try {
+          it.action();
+        } finally {
+          asking = null;
+        }
+      },
+    }));
   }
 
   // ---- opening a folder and a file, back and forward ----
 
+  /** How the file on screen is named to people; the place of a library on this disk is nobody's business. */
+  const nameOf = (f: FileData | null) => (f?.outside ? `저장소 밖 · ${f.outside.label} · ${f.outside.rel}` : f?.path ?? "");
+
   function setTitle() {
-    const t = repo ? (file ? `${repo.name} — ${file.path}` : repo.name) : info.name;
+    const t = repo ? (file ? `${repo.name} — ${nameOf(file)}` : repo.name) : info.name;
     document.title = t;
     backend.setTitle(t).catch(() => {});
   }
 
+  /** The folder of the last time, while it is opened by itself at the start. */
+  let reopening = $state("");
+  let repoSeq = 0;
+
   async function openRepo(path: string) {
     repoError = "";
+    const my = ++repoSeq;
+    await savePlaces(); // of the folder that is left
     try {
       const r = await backend.openRepo(path);
+      // another one was asked for meanwhile: the screen shows the one the core has
+      if (my !== repoSeq && (await backend.currentRepo())?.path !== r.path) return;
       repo = r;
-      file = null;
-      fileError = "";
-      code?.clear();
+      keeping = false;
+      openSeq++;
+      tabs.clear();
+      seen.forget(() => true);
+      gone = new Set();
+      sources.clear();
+      sideOpen = false;
+      sideFile = null;
+      quick = null;
+      problemsOpen = false;
+      closePeek(false);
       history.clear();
-      syncNav();
+      closeFile();
       listing = null;
       prepared = [];
       panel = null;
       picker = null;
       searchOpen = false;
       relations.reset();
-      overlays.setFile("");
-      authorsFor(null);
-      fileOutline = null;
       trustDismissed = false;
       langs = {};
-      shownLines = null;
-      selected = null;
       chat.reset();
       changes.hide();
       changes.drop();
       setTitle();
       refreshTrust();
       refreshLangs();
-      await refreshList();
+      await Promise.all([refreshList(), takeUpPlaces(r.path)]);
+      await tick();
+      if (file && !file.outside) tree?.reveal(file.path); // the tree came after the file
     } catch (e) {
       repoError = `열지 못했습니다: ${path} (${(e as Error).message ?? e})`;
       recent = await backend.recentRepos();
@@ -832,6 +1138,7 @@
       if (my !== listSeq) return;
       listing = l;
       prepared = l.files.map(prepare);
+      lookForTabs(new Set(l.files));
     } catch (e) {
       if (my === listSeq) listError = String((e as Error).message ?? e);
     } finally {
@@ -839,38 +1146,90 @@
     }
   }
 
+  function setGone(path: string, is: boolean) {
+    if (is === gone.has(path)) return;
+    const next = new Set(gone);
+    if (is) next.add(path);
+    else next.delete(path);
+    gone = next;
+  }
+
+  /** Only the files on screen are watched. A tab whose file is not in the list is looked for: it can also be one that git ignores. */
+  async function lookForTabs(listed: Set<string>) {
+    const root = repo?.path;
+    for (const { path } of [...tabs.list]) {
+      if (isOutside(path) || path === file?.path) continue;
+      const there = listed.has(path) || (await backend.readFile(path).then((f) => f.kind !== "missing", () => true));
+      if (repo?.path !== root) return;
+      setGone(path, !there);
+    }
+  }
+
+  /** Any file that may be on screen. One outside the folder is read only when a language server named it (the core decides). */
+  const readAny = (path: string) => (isOutside(path) ? backend.readOutside(path) : backend.readFile(path));
+
+  interface Opening {
+    /** how it is asked for, which decides about its tab */
+    via?: Via;
+    /** the line to put at the top; without one, where the file was being read (one with a tab, or `again`), else its start */
+    line?: number;
+    again?: boolean;
+    /** going among what was open already (tabs, back and forward): the tab that is left stays as passing as it was */
+    step?: boolean;
+    /** false: the caller puts it in back/forward */
+    record?: boolean;
+  }
+
   let openSeq = 0;
-  /** Open a file. record=false when moving through history. */
-  async function openFile(path: string, line = 1, record = true) {
-    if (!repo) return;
+  /** Open a file in the main pane. True when it is on screen. */
+  async function openFile(path: string, { via = "jump", line, again = false, step = false, record = true }: Opening = {}): Promise<boolean> {
+    if (!repo) return false;
     const my = ++openSeq;
     const fromLine = file ? code.currentLine() : undefined;
     loadingPath = path;
     let f: FileData;
     try {
-      f = await backend.readFile(path);
+      f = await readAny(path);
     } catch (e) {
-      if (my !== openSeq) return;
+      if (my !== openSeq) return false;
       loadingPath = "";
-      fileError = String((e as Error).message ?? e);
-      file = null;
-      return;
+      const why = String((e as Error).message ?? e);
+      if (isOutside(path)) {
+        // what is on screen stays
+        say(`저장소 밖 원문을 열지 못했습니다: ${why}`);
+        if (step) history.drop((p) => p === path);
+        return false;
+      }
+      closeFile();
+      fileError = why;
+      tabs.active = "";
+      return false;
     }
-    if (my !== openSeq) return;
+    if (my !== openSeq) return false;
+    keepPlace(); // of the file that is left
     changes.pane = false; // what was asked for is the code
     loadingPath = "";
     fileError = "";
-    if (record) history.visit({ path, line }, fromLine);
-    syncNav();
     const prev = file;
     const newFile = prev?.path !== f.path;
+    const place = again || step || tabs.has(path) ? seen.get(path) : undefined;
+    // the file on screen, asked for by its name: one is there already
+    const stay = !newFile && line === undefined && prev?.kind === "text";
+    const top = stay ? fromLine ?? 1 : line ?? place?.line ?? 1;
+    if (record) history.visit({ path, line: top }, fromLine);
+    if (!step) tabs.leave(via);
+    if (f.outside) sources.set(path, f.outside);
+    tabs.open(path, via);
+    seen.visit(path);
+    setGone(path, f.kind === "missing");
     file = f;
+    syncNav();
     authorsFor(f);
     if (newFile) {
       closePeek(false);
-      overlays.setFile(f.kind === "text" ? path : "");
+      overlays.setFile(f.kind === "text" && !f.outside ? path : "");
       fileOutline = null;
-      readLine = line;
+      readLine = top;
     }
     if (!newFile && prev?.kind === "text" && f.kind === "text") {
       // The file on screen (back/forward, a jump inside it): only the line
@@ -882,24 +1241,49 @@
         code.reload(f);
         loadFileOutline();
       }
-      code.moveTo(line);
+      if (!stay) code.moveTo(top);
     } else {
-      if (f.kind === "text") code.show(f, line);
+      if (f.kind === "text") code.show(f, line, place);
       else code.clear();
       if (newFile) loadFileOutline();
     }
-    backend.watchFile(path, f.hash).catch(() => {});
+    problemsFor(f);
+    if (!f.outside) backend.watchFile(path, f.hash).catch(() => {});
     setTitle();
-    tree?.reveal(path);
+    if (!f.outside) tree?.reveal(path);
+    placesLater();
+    return true;
+  }
+
+  /** No file is on screen any more. */
+  function closeFile() {
+    openSeq++;
+    loadingPath = "";
+    fileError = "";
+    file = null;
+    closePeek(false);
+    code?.clear();
+    overlays.setFile("");
+    authorsFor(null);
+    problemsFor(null);
+    fileOutline = null;
+    shownLines = null;
+    selected = null;
+    names = "";
+    langName = "";
+    syncNav();
+    setTitle();
   }
 
   async function onDiskChange(path: string) {
+    sideRef?.changed(path);
     if (!file || path !== file.path) return;
     const f = await backend.readFile(path);
     if (!file || f.path !== file.path) return;
     peek?.changed(new Set([path]));
     const wasText = file.kind === "text";
     file = f;
+    setGone(path, f.kind === "missing");
     authorsFor(f);
     reloadedAt = Date.now();
     // the hints were for the old text; the server hears of the change through
@@ -909,33 +1293,270 @@
       if (wasText) code.reload(f);
       else code.show(f, history.current?.line ?? 1);
     } else code.clear();
+    problemsFor(f);
     loadFileOutline();
+    placesLater();
   }
 
+  /** Back is also the way to where one was last, when that is not on screen (its tab was closed, it could not be read). */
+  const awayFrom = () => (history.current && history.current.path !== file?.path ? history.current : null);
+
   function syncNav() {
-    canBack = history.canBack;
+    canBack = history.canBack || !!awayFrom();
     canForward = history.canForward;
   }
 
-  async function goBack() {
-    const p = history.back(file ? code.currentLine() : undefined);
-    if (p) await openFile(p.path, p.line, false);
+  async function goTo(by: 1 | -1) {
+    if (surface() === "side") return sideRef?.step(by);
+    const from = file ? code.currentLine() : undefined;
+    const p = by > 0 ? history.forward(from) : awayFrom() ?? history.back(from);
+    if (p) await openFile(p.path, { line: p.line, step: true, record: false });
     if (p?.target !== undefined && file?.path === p.path) code.placeCaret({ line: p.target, col: p.col ?? 0 });
     if (p?.graph) relations.restore(p.graph);
     syncNav();
   }
 
-  async function goForward() {
-    const p = history.forward(file ? code.currentLine() : undefined);
-    if (p) await openFile(p.path, p.line, false);
-    if (p?.target !== undefined && file?.path === p.path) code.placeCaret({ line: p.target, col: p.col ?? 0 });
-    if (p?.graph) relations.restore(p.graph);
+  /** What stood outside the folder may not be read any more: it goes, and the last place inside comes back. */
+  async function leaveOutside() {
+    seen.forget(isOutside);
+    history.drop(isOutside);
+    const was = !!file?.outside;
+    for (const t of [...tabs.list]) if (isOutside(t.path) && t.path !== file?.path) tabs.close(t.path);
+    if (was || (sideFile?.outside && peekIn === "side")) closePeek(false);
+    if (sideRef && !(await sideRef.forget(isOutside))) closeSide();
+    if (was && file?.outside) {
+      const next = tabs.close(file.path);
+      const last = history.current;
+      if (last) await openFile(last.path, { line: last.line, step: true, record: false });
+      else if (next) await openFile(next, { step: true });
+      else closeFile();
+    }
     syncNav();
+  }
+
+  // ---- tabs ----
+
+  /** Go to a tab: the file is where it was left. */
+  async function showTab(path: string) {
+    await openFile(path, { step: true });
+    // from a field one goes on writing
+    if (!document.activeElement?.closest("input, textarea, .chat")) focusMain();
+  }
+
+  function closeTab(path = tabs.active) {
+    if (!path && !fileError) return;
+    keepPlace();
+    const front = path === tabs.active;
+    const next = tabs.close(path);
+    placesLater();
+    if (!front) return;
+    if (next) showTab(next);
+    else closeFile();
+  }
+
+  function besideTab(by: 1 | -1) {
+    const to = tabs.beside(by);
+    if (to) showTab(to);
+  }
+
+  /** ⌘W: what is in front goes. Never the window: with nothing to close nothing happens. */
+  function closeFront() {
+    if (settingsOpen) closeSettings();
+    else if (menu || treeMenu) menu = treeMenu = null;
+    else if (quick) closeQuick();
+    else if (picker) closePicker();
+    else if (surface() === "side") closeSide();
+    else if (pane) hidePane();
+    else closeTab();
+  }
+
+  // ---- where one was reading: kept for each folder, taken up when it is opened again ----
+
+  /** false until the places of the folder were taken up: nothing is written over them */
+  let keeping = false;
+  let placesTimer: ReturnType<typeof setTimeout> | undefined;
+  let placesBy = 0;
+  let placesSaid = "";
+  let placesFailed = "";
+
+  /** Where the files on screen are being read, now. */
+  function keepPlace() {
+    for (const [f, its] of [[sideFile, sideRef?.surface()], [file, code]] as const) {
+      const at = f?.kind === "text" ? its?.where() : null;
+      if (at && at.path === f?.path) seen.update(at); // of a file in both panes the main one's
+    }
+  }
+
+  /** Write it down a second after the last move, or every five while one goes on. */
+  function placesLater() {
+    if (!keeping) return;
+    const now = Date.now();
+    placesBy ||= now + 5000;
+    clearTimeout(placesTimer);
+    placesTimer = setTimeout(savePlaces, Math.max(0, Math.min(1000, placesBy - now)));
+  }
+
+  async function savePlaces() {
+    clearTimeout(placesTimer);
+    placesBy = 0;
+    if (!keeping || !repo) return;
+    keepPlace();
+    const root = repo.path;
+    const now = placesOf($state.snapshot(tabs.list), tabs.active, sideOpen ? sideFile?.path ?? "" : "", seen);
+    const said = JSON.stringify([root, now]);
+    if (said === placesSaid) return;
+    placesSaid = said;
+    try {
+      await backend.setPlaces(root, now);
+    } catch (e) {
+      if (placesFailed !== root) say(`보던 자리를 남기지 못했습니다: ${(e as Error).message ?? e}`);
+      placesFailed = root; // once for each folder
+    }
+  }
+
+  async function takeUpPlaces(root: string) {
+    const p = await backend.places().catch(() => null);
+    if (repo?.path !== root) return;
+    if (p) {
+      tabs.restore(p.tabs, p.files.map((f) => f.path));
+      seen.restore(p.files);
+      // the one in front may be gone: then the one seen last
+      const front = p.active || seen.files.find((f) => tabs.has(f.path))?.path || "";
+      if (front && !file && !loadingPath) await openFile(front, { step: true });
+      if (repo?.path !== root) return;
+      if (p.side && !sideOpen) await beside((s) => s.open(p.side, undefined, seen.get(p.side)));
+      if (repo?.path !== root) return;
+    }
+    keeping = true;
+    placesSaid = ""; // one is sent in any case: it tells that the folder was opened in good order
+    savePlaces();
+  }
+
+  // ---- quick open (⌘P), recent files (⌘E), go to a line (⌘L) ----
+
+  interface Quick {
+    kind: "open" | "recent" | "goto";
+    items: Prepared[];
+    start: number;
+    /** the pane whose text a line without a file is of, and its lines */
+    from: Pane;
+    lines: number;
+  }
+  let quick = $state.raw<Quick | null>(null);
+
+  function openQuick(kind: Quick["kind"]) {
+    if (!repo || quick?.kind === kind) return;
+    const from = surface();
+    const lines = fileOf(from)?.kind === "text" ? codeOf(from).editor()?.state.doc.lines ?? 0 : 0;
+    let items = prepared, start = 0;
+    if (kind === "recent") {
+      items = seen.files.map(({ path }) => {
+        const lib = sources.get(path);
+        return lib ? { ...prepare(`저장소 밖 · ${lib.label} · ${lib.rel}`), path } : prepare(path);
+      });
+      if (items.length > 1 && items[0].path === file?.path) start = 1; // the file before: ⌘E ⏎ goes between two
+    }
+    menu = treeMenu = null;
+    picker = null;
+    quick = { kind, items, start, from, lines };
+  }
+
+  function closeQuick() {
+    const from = quick?.from;
+    quick = null;
+    if (from === "side" && sideShown) focusSide();
+    else focusMain();
+  }
+
+  function closePicker() {
+    picker = null;
+    focusMain();
+  }
+
+  async function pickFromQuick(path: string, at: Spot | null) {
+    const again = quick?.kind === "recent";
+    quick = null;
+    if (at) return goToLine(path, at);
+    await openFile(path, { via: "name", again });
+    focusMain();
+  }
+
+  /** Go to a line typed by its number; past the end that is the last one. */
+  async function goToLine(path: string, at: Spot, into: Pane = "main", via: Via = "name") {
+    const shown = fileOf(into);
+    const f = shown?.path === path ? shown : await readAny(path).catch(() => null);
+    if (f?.kind !== "text") {
+      await openFile(path, { via });
+      return;
+    }
+    const lines = f.content.split(/\r\n?|\n/).length;
+    const to = at.line > lines ? { line: lines, col: 0 } : at;
+    await jumpTo({ path, start: to, end: to }, true, undefined, { via, side: into === "side" });
+    if (at.line > lines) say(`${lines.toLocaleString()}줄까지 있습니다. 마지막 줄로 갔습니다.`);
+  }
+
+  function lineFromQuick(at: Spot) {
+    const from = quick?.from ?? "main";
+    const f = fileOf(from);
+    quick = null;
+    if (f) goToLine(f.path, at, from, "jump");
   }
 
   // ---- keys ----
 
+  const PANE_FIRST = "변경을 보는 중입니다. ⏎로 코드를 연 뒤에 쓰세요.";
+  /** what speaks of the caret or the text of the main pane: under the change pane nobody sees where that is */
+  const UNDER_PANE = new Set<ShellCommand>(["goto", "side", "definitionSide", "hover", "nextProblem", "prevProblem"]);
+  /** what goes on while the key is held down; the others are done once */
+  const REPEATS = new Set<ShellCommand>(["nextTab", "prevTab", "bigger", "smaller", "nextProblem", "prevProblem"]);
+  /** what is heard with the settings open, and with a picker or a menu open */
+  const OVER_SETTINGS = new Set<ShellCommand>(["settings", "closeTab", "bigger", "smaller", "resetSize"]);
+  const OVER_PICKER = new Set<ShellCommand>([...OVER_SETTINGS, "recent", "goto"]);
+
+  /** Do what a key or an item of the menu 보기 asks. */
+  function shell(c: ShellCommand, held = false) {
+    if (held && !REPEATS.has(c)) return;
+    if (settingsOpen && !OVER_SETTINGS.has(c)) return;
+    if ((quick || picker || menu || treeMenu) && !OVER_PICKER.has(c)) return;
+    if (c === "settings") {
+      if (settingsOpen) return closeSettings();
+      quick = picker = menu = treeMenu = null;
+      settingsOpen = true;
+      return;
+    }
+    if (c === "bigger" || c === "smaller" || c === "resetSize") return resize(c === "bigger" ? 1 : c === "smaller" ? -1 : 0);
+    if (c === "closeTab") return closeFront();
+    if (!repo) return;
+    // with the side pane open, ⌘\ puts away what is in sight
+    if (pane && UNDER_PANE.has(c) && surface() === "main" && !(c === "side" && sideOpen)) return say(PANE_FIRST);
+    switch (c) {
+      case "nextTab": return besideTab(1);
+      case "prevTab": return besideTab(-1);
+      case "recent": return openQuick("recent");
+      case "goto": return openQuick("goto");
+      case "side": return toggleSide();
+      case "definitionSide": return void goDefinition(undefined, false, surface(), true);
+      case "focusMain": return focusMain();
+      case "focusSide": return focusSide();
+      case "problems": return showProblems();
+      case "nextProblem": return void goProblem(1);
+      case "prevProblem": return void goProblem(-1);
+      case "hover":
+        if (document.activeElement?.closest(".cm-peek")) return say("엿보기 안에서는 타입과 설명을 띄우지 않습니다. ⏎로 연 뒤에 쓰세요.");
+        if (fileOf(surface())?.kind === "text") codeOf(surface()).hoverHere();
+    }
+  }
+
   function onkey(e: KeyboardEvent) {
+    const cmd = shellCommand(e);
+    if (cmd) {
+      // also when nothing comes of it: the same key of the menu is not to be heard then
+      shell(cmd, e.repeat);
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (settingsOpen) return; // its own keys, and nothing behind it
     if (inboxKey(e)) {
       e.preventDefault();
       e.stopPropagation();
@@ -943,8 +1564,8 @@
     }
     // the menu of commits has ⏎, ⌥⏎, arrows and esc for itself
     if (changes.menu && !e.metaKey && !e.ctrlKey && document.activeElement?.closest(".inbox .menu")) return;
-    if (pane && codeKey(e) && !(document.activeElement as HTMLElement | null)?.closest("input, textarea, .chat")) {
-      say("변경을 보는 중입니다. ⏎로 코드를 연 뒤에 쓰세요.");
+    if (pane && codeKey(e) && surface() === "main" && !(document.activeElement as HTMLElement | null)?.closest("input, textarea, .chat")) {
+      say(PANE_FIRST);
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -954,7 +1575,7 @@
       e.stopPropagation();
       return;
     }
-    const overlay = quick || picker !== null || menu !== null;
+    const overlay = !!quick || picker !== null || menu !== null;
     const inChat = !!(document.activeElement as HTMLElement | null)?.closest(".chat");
     if (repo && !overlay && e.altKey && !e.metaKey && !e.shiftKey && ((e.ctrlKey && e.code === "KeyC") || (!e.ctrlKey && e.key === "Enter" && !inChat))) {
       // ⌃⌥C opens and closes the conversation, ⌥⏎ opens it with the selection
@@ -966,7 +1587,13 @@
     }
     if (e.ctrlKey) return;
     if (inChat && e.altKey && !e.metaKey) return; // letters typed with ⌥
-    // Esc closes the peek first, wherever the focus is; the next Esc the relation picture
+    // Esc closes the box with type and docs first, then the peek, wherever the
+    // focus is; the next Esc the relation picture
+    if (e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && !overlay && (code.closeHover() || sideRef?.surface().closeHover())) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (peek && e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && !overlay) {
       closePeek();
       e.preventDefault();
@@ -1001,29 +1628,29 @@
     } else if (e.metaKey && e.shiftKey && !e.altKey && (e.code === "KeyF" || e.key.toLowerCase() === "f")) {
       if (!overlay) openSearch();
     } else if (e.metaKey && e.shiftKey && !e.altKey && (e.code === "KeyO" || e.key.toLowerCase() === "o")) {
-      if (repo && !overlay) quick = true;
+      if (!overlay) openQuick("open");
     } else if (e.metaKey && !e.altKey && !e.shiftKey && (e.code === "KeyB" || e.key.toLowerCase() === "b")) {
       if (!overlay) goDefinition();
     } else if (!e.metaKey || e.altKey) {
       return;
-    } else if (e.key.toLowerCase() === "p" && !e.shiftKey) {
-      if (repo) quick = true;
-    } else if (e.key === "[" || e.code === "BracketLeft") {
-      goBack();
-    } else if (e.key === "]" || e.code === "BracketRight") {
-      goForward();
-    } else if (e.key.toLowerCase() === "f" && !e.shiftKey) {
+    } else if ((e.code === "KeyP" || e.key.toLowerCase() === "p") && !e.shiftKey) {
+      openQuick("open");
+    } else if ((e.key === "[" || e.code === "BracketLeft") && !e.shiftKey) {
+      goTo(-1);
+    } else if ((e.key === "]" || e.code === "BracketRight") && !e.shiftKey) {
+      goTo(1);
+    } else if ((e.code === "KeyF" || e.key.toLowerCase() === "f") && !e.shiftKey) {
       if (quick) return;
-      if (file?.kind === "text") code.find();
+      if (fileOf(surface())?.kind === "text") codeOf(surface()).find();
     } else if ((e.code === "KeyO" || e.key.toLowerCase() === "o") && !e.shiftKey) {
       pickRepo();
-    } else if (e.key === "1") {
+    } else if ((e.code === "Digit1" || e.key === "1") && !e.shiftKey) {
       // ⌘1 shows the tree and moves there; pressed in the tree it hides it
       // (⌘B now goes to the definition, as in PyCharm).
       if (changes.open) showTree();
       else if (sidebar && document.activeElement?.closest(".side")) {
         sidebar = false;
-        code.focus();
+        focusMain();
       } else {
         sidebar = true;
         tick().then(() => tree?.focus());
@@ -1031,12 +1658,6 @@
     } else return;
     e.preventDefault();
     e.stopPropagation();
-  }
-
-  async function pickFromQuick(path: string) {
-    quick = false;
-    await openFile(path);
-    code.focus();
   }
 
   // ---- what the end-to-end and typography tests read (window.__cr) ----
@@ -1060,13 +1681,26 @@
         lang: langName,
         canBack,
         canForward,
-        quick,
+        quick: !!quick,
         reloadedAt,
       }),
+      /** tabs ("~" before the passing one), panes, the size, the settings */
+      shell: () => ({
+        tabs: tabs.list.map((t) => (t.keep ? "" : "~") + t.path), active: tabs.active, gone: [...gone], strip: !!document.querySelector("[data-testid=tabs]"),
+        quick: quick?.kind ?? null, settings: settingsOpen, problems: problemsOpen, pane: !!pane,
+        side: sideOpen ? sideRef?.probe() ?? null : null, sideWidth, mainWidth, surface: surface(), chatFrom, chat: { path: chatContext.path, visible: chatContext.visible, selection: chatContext.selection },
+        size: drawn?.fontSize ?? 0, lineHeight: drawn?.lineHeight ?? 0, minimap: paneView.minimap, names, verdict: said.text,
+        recent: seen.files.map((f) => `${f.path}:${f.line}`), keeping, image: !!picture, outside: file?.outside?.label ?? null,
+        window: [document.hasFocus(), document.visibilityState],
+      }),
+      side: codeProbe(() => codeOf("side")),
+      where: (p: Pane = "main") => codeOf(p).where(),
       ...codeProbe(() => code),
       setSidebar: (b: boolean) => (sidebar = b),
       openRepo: (p: string) => openRepo(p),
-      open: (p: string) => openFile(p),
+      /** to its first line, as a jump does; by: as from the tree or by its name */
+      open: (p: string, by?: Via) => openFile(p, by ? { via: by } : { line: 1 }),
+      beside: (p: string, line = 1) => beside((s) => s.open(p, line)),
       lsp: () => ({
         trusted: trustInfo?.trusted ?? null,
         band: showTrustBand,
@@ -1111,7 +1745,7 @@
       search: () => (searchOpen ? searchRef?.probe() ?? null : null),
       peek: () => (peek ? peek.probe() : null),
       setView: async (v: Partial<ViewSettings>) => {
-        for (const k of Object.keys(v) as (keyof ViewSettings)[]) if (viewSet[k] !== v[k]) await toggleView(k);
+        await setView({ ...viewSet, ...v });
         return { ...viewSet };
       },
       chat: () => ({
@@ -1149,12 +1783,23 @@
     const offModules = backend.onModules((p) => relations.progress(p));
     const offChat = backend.onChat((e) => chat.take(e));
     const offMoved = backend.onChangesMoved(() => changes.moved());
+    const offMenu = backend.onMenu((c) => shell(c));
+    const offProblems = backend.onProblems(({ lang }) => {
+      problemsVersion++;
+      if (lang === fileLang) problems.ask();
+    });
     const onFocus = () => {
       if (repo) refreshList();
     };
     const onVis = () => {
-      if (document.visibilityState === "visible") onFocus();
+      if (document.visibilityState === "visible") {
+        onFocus();
+        problems.ask(); // nothing is asked while the window is hidden
+      } else savePlaces();
     };
+    const onLeave = () => void savePlaces();
+    window.addEventListener("blur", onLeave);
+    window.addEventListener("pagehide", onLeave);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVis);
     const onActive = () => (windowActive = true);
@@ -1176,16 +1821,21 @@
       typo = await backend.typography();
       applyVars(root, profileVars(typo.profile, typo.font, false));
       font = await loadCodeFont(typo.font);
-      applyVars(root, profileVars(typo.profile, typo.font, font.faceLoaded));
+      screenSet = await backend.screen().catch(() => screenSet);
+      drawSize();
       recent = await backend.recentRepos();
       inlays = await backend.inlays().catch(() => inlays);
       viewSet = await backend.view().catch(() => viewSet);
-      code.setView(viewSet);
       chatSet = await backend.chatPanel().catch(() => chatSet);
       if (info.initialRepo) await openRepo(info.initialRepo);
       else {
         const cur = await backend.currentRepo();
         if (cur) await openRepo(cur.path);
+        else if (info.reopen) {
+          reopening = info.reopen;
+          await openRepo(info.reopen);
+          reopening = "";
+        }
       }
       document.body.dataset.ready = "1";
     })();
@@ -1198,6 +1848,12 @@
       offChat();
       offMoved();
       offGit();
+      offMenu();
+      offProblems();
+      clearTimeout(placesTimer);
+      clearTimeout(sizeTimer);
+      window.removeEventListener("blur", onLeave);
+      window.removeEventListener("pagehide", onLeave);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("focus", onActive);
@@ -1207,14 +1863,14 @@
   });
 </script>
 
-<svelte:window onkeydowncapture={onkey} />
+<svelte:window onkeydowncapture={onkey} {onfocusin} />
 
 <div class={["app", { "no-sidebar": !sidebar || !repo, "with-titlebar": backend.titleBar, "with-chat": chatOpen }]} bind:this={root}
   style:--chat-width={`${chatSet.width}px`}>
   <!-- the title band (real window only) -->
   {#if backend.titleBar}
     <div class="titlebar-row">
-      <TitleBar repo={repo?.name ?? ""} path={file?.path ?? ""} {fullscreen} active={windowActive}
+      <TitleBar repo={repo?.name ?? ""} path={nameOf(file)} {fullscreen} active={windowActive}
         onzoom={() => backend.toggleMaximise()} ondrag={() => backend.dragWindow()} />
     </div>
   {/if}
@@ -1246,7 +1902,8 @@
           {#if listing.files.length === 0}
             <p class="note">파일이 없습니다.</p>
           {:else}
-            <FileTree bind:this={tree} files={listing.files} current={file?.path ?? null} onopen={(p) => openFile(p)}
+            <FileTree bind:this={tree} files={listing.files} current={file && !file.outside ? file.path : null}
+              onopen={(p) => openFile(p, { via: "browse" })} onkeep={(p) => openFile(p, { via: "name" })}
               oncontext={(path, dir, x, y) => (treeMenu = { x, y, path, dir })} />
           {/if}
         {:else if listError}
@@ -1259,29 +1916,59 @@
   {/if}
 
   <!-- the code, what covers it, and what opens under it -->
-  <main class="main">
-    <div class={["code", { hidden: !file || file.kind !== "text", "with-panel": !!panel || searchOpen || !!relations.pic, covered: !!pane }]}
-      style={relations.ownHeight ? `bottom: ${relations.ownHeight}px` : ""}>
-      {#if showTrustBand && trustInfo}
-        <TrustBand info={trustInfo} ontrust={() => setTrust(true)} ondismiss={() => (trustDismissed = true)} />
+  <main class="main" bind:clientWidth={mainWidth} style:--side-w={`${sideWidth}px`}
+    style:--bottom={relations.ownHeight ? `${relations.ownHeight}px` : relations.pic || panel || searchOpen || problemsOpen ? "36%" : "0px"}>
+    <div class={["primary", { "with-tabs": tabs.list.length > 1 }]}>
+      {#if tabs.list.length > 1}
+        <!-- under the change pane the file of the tab in front is not in sight -->
+        <TabStrip tabs={tabs.list} active={pane ? "" : tabs.active} missing={gone} library={(p) => sources.get(p)?.label ?? ""}
+          onpick={showTab} onkeep={(p) => { tabs.keep(p); placesLater(); }} onclose={closeTab} />
       {/if}
-      {#if file?.invalidUtf8}
-        <div class="banner warn">UTF-8이 아닌 바이트 {file.invalidBytes}개를 대체 문자(�)로 바꿔 보여 줍니다.</div>
-      {/if}
-      <div class="editor">
-        <CodeView bind:this={code} onlanguage={(n) => (langName = n)}
-          onviewport={onViewport} onuses={(at) => showList("references", at)}
-          {linkAsk} onlink={(to) => jumpTo(to)}
-          onnavclick={(at) => goDefinition(at, true)}
-          onselect={(s) => (selected = s)}
-          oncontext={(at, x, y) => (menu = { x, y, at })} />
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class={["code", { hidden: !file || file.kind !== "text" }]} onkeyup={placesLater} onmouseup={placesLater}>
+        {#if showTrustBand && trustInfo}
+          <TrustBand info={trustInfo} ontrust={() => setTrust(true)} ondismiss={() => (trustDismissed = true)} />
+        {/if}
+        {#if file?.outside}
+          <div class="banner" data-testid="outside-band">저장소 밖 · <b>{file.outside.label}</b> · {file.outside.rel} <span class="dim">읽기만 합니다. 사용처 수, 작성자, 관계 그림, 대화에는 들지 않습니다.</span></div>
+        {/if}
+        {#if file?.invalidUtf8}
+          <div class="banner warn">UTF-8이 아닌 바이트 {file.invalidBytes}개를 대체 문자(�)로 바꿔 보여 줍니다.</div>
+        {/if}
+        <div class="editor">
+          <CodeView bind:this={code} onlanguage={(n) => (langName = n)}
+            onviewport={onViewport} onuses={(at) => showList("references", at, "main")}
+            {linkAsk} onlink={(to, side) => jumpTo(to, true, undefined, { side })}
+            hoverAsk={backend.hover} namesAsk={backend.highlights} onnames={(t) => (names = t)} onsay={say}
+            onnavclick={(at, side) => goDefinition(at, true, "main", side)}
+            onselect={(s) => { selected = s; placesLater(); }}
+            oncontext={(at, x, y) => (menu = { x, y, at, from: "main" })} />
+        </div>
       </div>
+      <div class="note-wrap">
+        {#if file?.image && !fileError}
+          <ImageView bind:this={picture} path={file.path} hash={file.hash || String(file.modTime)} read={backend.readImage} />
+        {:else}
+          <FileNote appName={info.name} repo={!!repo} {repoError} {recent} {file} {fileError} {loadingPath} opening={repo ? "" : reopening}
+            onpickrepo={pickRepo} onopenrepo={openRepo} />
+        {/if}
+      </div>
+      {#if pane}
+        <div class="change-pane">
+          <ChangePane bind:this={paneRef} entry={pane.entry} shown={pane.t === "row" ? pane.shown : null} lineHeight={drawn?.lineHeight ?? 23}
+            since={changes.since} fromBase={changes.fromBase} commits={!!changes.range} onturn={() => changes.turn()}
+            onmark={() => changes.markCurrent()} onopen={openChange} onclose={hidePane} />
+        </div>
+      {/if}
     </div>
-    {#if pane}
-      <div class={["change-pane", { "with-panel": !!panel || searchOpen || !!relations.pic }]} style={relations.ownHeight ? `bottom: ${relations.ownHeight}px` : ""}>
-        <ChangePane bind:this={paneRef} entry={pane.entry} shown={pane.t === "row" ? pane.shown : null} lineHeight={typo?.profile.lineHeight ?? 23}
-          since={changes.since} fromBase={changes.fromBase} commits={!!changes.range} onturn={() => changes.turn()}
-          onmark={() => changes.markCurrent()} onopen={openChange} onclose={hidePane} />
+    {#if sideOpen && repo}
+      <div class={["side-view", { away: !sideShown }]}>
+        <SidePane bind:this={sideRef} read={readAny} readImage={backend.readImage} watch={backend.watchSide} view={viewSet} shown={sideShown}
+          {linkAsk} hoverAsk={backend.hover} namesAsk={backend.highlights} onsay={say}
+          onnavclick={(at, side) => goDefinition(at, true, "side", side)} onlink={(to, side) => jumpTo(to, true, undefined, { side })}
+          oncontext={(at, x, y) => (menu = { x, y, at, from: "side" })}
+          onfile={onSideFile} onmoved={(m) => { sideAt = m; placesLater(); }}
+          onresize={(dx) => (sideShare = Math.min(1, Math.max(0, (sideWidth + dx) / mainWidth)))} onclose={closeSide} />
       </div>
     {/if}
     {#if relations.pic}
@@ -1306,29 +1993,33 @@
     {:else if panel}
       <div class="bottom">
         <LocationList bind:this={list} title={panel.title} what={panel.what} subject={panel.subject} answer={panel.answer} stale={panel.stale}
-          showLimit={panel.kind !== "definition"} onopen={async (l) => { await jumpTo(l, false); list?.focus(); }} onclose={closePanel} />
+          showLimit={panel.kind !== "definition"} lang={panel.lang}
+          onopen={async (l) => { await jumpTo(l, false, undefined, { side: panel?.side }); list?.focus(); }} onclose={closePanel} />
       </div>
     {:else if searchOpen && repo}
       <div class="bottom">
         <SearchPanel bind:this={searchRef} {backend} initial={searchInit} onopen={openFound} onclose={closeSearch} />
       </div>
+    {:else if problemsOpen && repo}
+      <div class="bottom">
+        <ProblemList bind:this={problemsRef} path={file?.kind === "text" && !file.outside ? file.path : ""} lang={file?.outside ? "" : fileLang} answer={problemAnswer} version={problemsVersion}
+          folder={backend.folderProblems} check={backend.checkNow} onopen={async (l) => { await jumpTo(l, false); problemsRef?.focus(); }} onclose={closeProblems} />
+      </div>
     {/if}
-
-    <FileNote appName={info.name} repo={!!repo} {repoError} {recent} {file} {fileError} {loadingPath} onpickrepo={pickRepo} onopenrepo={openRepo} />
   </main>
 
   <!-- the conversation -->
   {#if chatOpen}
     <aside class="talk">
-      <ChatPanel bind:this={chatRef} {backend} {chat} context={chatContext} noticed={chatSet.noticed}
+      <ChatPanel bind:this={chatRef} {backend} {chat} context={chatContext} kept={chatFile?.outside ? NOT_TOLD : ""} noticed={chatSet.noticed}
         onnoticed={() => keepChat({ noticed: true })} onclose={() => toggleChat(false)}
         onresize={(dx, done) => keepChat({ width: Math.round(Math.min(Math.max(280, chatSet.width + dx), Math.max(280, root.clientWidth * 0.6))) }, done)} />
     </aside>
   {/if}
 
-  <StatusBar {canBack} {canForward} onback={goBack} onforward={goForward}
-    {file} {crumbs} onjump={(to) => jumpTo(to)} {langName}
-    view={viewSet} onview={toggleView} {inlays} oninlay={toggleInlay} {authorNote}
+  <StatusBar {canBack} {canForward} onback={() => goTo(-1)} onforward={() => goTo(1)}
+    {file} {crumbs} onjump={(to) => jumpTo(to)} {langName} {names} problems={said} onproblems={showProblems}
+    view={viewSet} onview={(k) => setView({ ...viewSet, [k]: !viewSet[k] })} {inlays} oninlay={toggleInlay} {authorNote}
     repo={!!repo} lang={fileLang} server={curLang} trust={trustInfo} onlang={() => (langDetail = !langDetail)}
     {listing} listingLoading={listing_loading} {font} fontFile={typo?.font.file ?? ""} />
 
@@ -1353,17 +2044,25 @@
   <!-- over everything: pickers and menus -->
   {#if picker && repo}
     <SymbolPicker bind:this={pickerRef} mode={picker} outline={outlineAnswer} line={outlineLine} search={(q) => backend.symbols(q)}
-      onpick={pickSymbol} onclose={() => { picker = null; code.focus(); }} />
+      onpick={pickSymbol} onclose={closePicker} />
   {/if}
   {#if menu}
-    <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.at)} onclose={() => (menu = null)} />
+    <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.at, menu.from)} onclose={() => (menu = null)} />
   {/if}
   {#if treeMenu}
     <ContextMenu x={treeMenu.x} y={treeMenu.y} onclose={() => (treeMenu = null)} items={treeItems(treeMenu)} />
   {/if}
 
   {#if quick}
-    <QuickOpen items={prepared} onpick={pickFromQuick} onclose={() => { quick = false; code.focus(); }} />
+    {#key quick}
+      <QuickOpen items={quick.items} start={quick.start} initial={quick.kind === "goto" ? ":" : ""} lines={quick.lines}
+        placeholder={quick.kind === "recent" ? "최근에 본 파일" : "파일 이름으로 찾기"} onpick={pickFromQuick} online={lineFromQuick} onclose={closeQuick} />
+    {/key}
+  {/if}
+  {#if settingsOpen && drawn && typo}
+    <SettingsSheet size={drawn.fontSize} baseSize={typo.profile.fontSize} onsize={setSize} {inlays} oninlay={toggleInlay} view={viewSet} onview={setView}
+      reopen={screenSet.reopen} onreopen={setReopen} {typo} {font} lineHeight={drawn.lineHeight} {langs} info={backend.settingsInfo} oncopy={backend.copySettingsPath}
+      onclose={closeSettings} />
   {/if}
 </div>
 
@@ -1492,29 +2191,50 @@
     min-width: 0;
     min-height: 0;
   }
+  /* The main pane and the one beside it. Each is a layer of its own: the
+     minimap and the rows on top of the code have high ones within. */
+  .primary {
+    position: absolute;
+    inset: 0 var(--side-w) 0 0;
+    isolation: isolate;
+  }
+  .side-view {
+    position: absolute;
+    inset: 0 0 var(--bottom) auto;
+    width: var(--side-w);
+    isolation: isolate;
+  }
+  .side-view.away {
+    width: 320px;
+    visibility: hidden;
+  }
   .code {
     position: absolute;
-    inset: 0;
+    inset: 0 0 var(--bottom);
     display: flex;
     flex-direction: column;
+    isolation: isolate;
+  }
+  .with-tabs > .code,
+  .with-tabs > .note-wrap,
+  .with-tabs > .change-pane {
+    top: 28px;
   }
   .code.hidden {
     visibility: hidden;
   }
-  /* the minimap has a layer of its own, which would show over the change pane */
-  .code.covered {
-    isolation: isolate;
+  .note-wrap {
+    position: absolute;
+    inset: 0 0 var(--bottom);
+    pointer-events: none;
   }
-  .code.with-panel {
-    bottom: 36%;
+  .note-wrap > :global(*) {
+    pointer-events: auto;
   }
   .change-pane {
     position: absolute;
-    inset: 0;
+    inset: 0 0 var(--bottom);
     z-index: 1;
-  }
-  .change-pane.with-panel {
-    bottom: 36%;
   }
   .bottom {
     position: absolute;
@@ -1558,6 +2278,9 @@
   }
   .warn {
     color: var(--warn);
+  }
+  .banner {
+    background: #2c3040;
   }
   .banner.warn {
     background: #3b3226;

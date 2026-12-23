@@ -4,7 +4,7 @@
 // its own web view) and does not take focus (the process never activates).
 //
 //   drive <url> <steps.json> [-scale 1|2] [-size 1180x1980] [-out <dir>]
-//         [-scheme wails] [-host <name>] [-allow-violations]
+//         [-scheme wails] [-host <name>] [-allow-violations] [-menu <keys>]
 //
 // -scheme wails (or DRIVE_SCHEME=wails) loads the page the way the app does:
 // at wails://wails/ through a scheme handler, which passes every request on to
@@ -16,6 +16,10 @@
 // Breaches of the page's content security policy are listed in the result
 // ("violations"), and the run fails if there is one, unless
 // -allow-violations says the test makes them itself.
+//
+// -menu we,= gives the process a menu with an item for ⌘ and each of these
+// characters, as the app has one: a key that the page does not take
+// (preventDefault) goes on to it. "menu" in the result counts what was heard.
 //
 // steps.json is an array; each step is one of
 //   {"eval": "<async function body>", "save": "name"}   run JS (may await); "return x" saves x
@@ -46,6 +50,7 @@ var positional: [String] = []
 var scheme = ProcessInfo.processInfo.environment["DRIVE_SCHEME"] ?? "http"
 var pageHost: String?
 var allowViolations = false
+var menuKeys = ""
 while !argv.isEmpty {
     let a = argv.removeFirst()
     switch a {
@@ -57,6 +62,7 @@ while !argv.isEmpty {
     case "-scheme": scheme = argv.removeFirst()
     case "-host": pageHost = argv.removeFirst()
     case "-allow-violations": allowViolations = true
+    case "-menu": menuKeys = argv.removeFirst()
     default: positional.append(a)
     }
 }
@@ -90,6 +96,23 @@ let steps: [[String: Any]] = {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited) // never becomes the active app, never takes focus
+
+final class MenuCount: NSObject {
+    var heard: [String: Int] = [:]
+    @objc func hit(_ i: NSMenuItem) { heard[i.keyEquivalent, default: 0] += 1 }
+}
+let menuCount = MenuCount()
+if !menuKeys.isEmpty {
+    let bar = NSMenu(), top = NSMenuItem(), sub = NSMenu(title: "app")
+    bar.addItem(top)
+    top.submenu = sub
+    for c in menuKeys {
+        let i = NSMenuItem(title: "cmd+\(c)", action: #selector(MenuCount.hit(_:)), keyEquivalent: String(c))
+        i.target = menuCount
+        sub.addItem(i)
+    }
+    app.mainMenu = bar
+}
 
 // SPI calls, test use only (same approach as the step 0 a spike).
 func callBool(_ obj: AnyObject, _ name: String, _ v: Bool) {
@@ -223,7 +246,10 @@ final class Violations: NSObject, WKScriptMessageHandler {
 let keys: [String: (UInt16, String)] = [
     "Enter": (36, "\r"), "Escape": (53, "\u{1b}"), " ": (49, " "), "Tab": (48, "\t"), "0": (29, "0"), "1": (18, "1"),
     "b": (11, "b"), "f": (3, "f"), "F7": (98, "\u{F70A}"), "ArrowUp": (126, "\u{F700}"), "ArrowDown": (125, "\u{F701}"),
-    "Home": (115, "\u{F729}"), "End": (119, "\u{F72B}"),
+    "Home": (115, "\u{F729}"), "End": (119, "\u{F72B}"), "ArrowLeft": (123, "\u{F702}"), "ArrowRight": (124, "\u{F703}"),
+    "F1": (122, "\u{F704}"), "F2": (120, "\u{F705}"), "2": (19, "2"), "5": (23, "5"), "6": (22, "6"), "9": (25, "9"),
+    "a": (0, "a"), "c": (8, "c"), "e": (14, "e"), "g": (5, "g"), "h": (4, "h"), "j": (38, "j"), "l": (37, "l"), "m": (46, "m"), "o": (31, "o"),
+    "p": (35, "p"), "w": (13, "w"), ":": (41, ":"), ",": (43, ","), ".": (47, "."), "=": (24, "="), "-": (27, "-"), "[": (33, "["), "]": (30, "]"), "\\": (42, "\\"),
 ]
 
 final class Driver: NSObject, WKNavigationDelegate {
@@ -301,7 +327,7 @@ final class Driver: NSObject, WKNavigationDelegate {
             ok = false
             error = "\(violations.list.count) breach(es) of the content security policy, first: \(violations.list[0])"
         }
-        var out: [String: Any] = ["ok": ok, "steps": results, "saved": saved, "violations": violations.list, "url": url.absoluteString,
+        var out: [String: Any] = ["ok": ok, "steps": results, "saved": saved, "violations": violations.list, "menu": menuCount.heard, "url": url.absoluteString,
                                   "elapsedMs": Int(Date().timeIntervalSince(started) * 1000)]
         if let e = error { out["error"] = e }
         let data = try! JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])

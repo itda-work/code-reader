@@ -1,14 +1,16 @@
 // Code links in typeset Rust doc comments ([`Foo`], [Foo], [text](a::B)).
 // Where each goes is asked of the language server at the link's place in the
-// comment, when the link is drawn. Only an answer inside the folder (a path
-// repo.Locate confirmed; the core leaves `path` empty otherwise) makes the
-// link clickable; before trust, before the server is ready, or with an answer
-// outside, the link stays plain code-font text.
+// comment, when the link is drawn. Only a place the core lets open makes the
+// link clickable: inside the folder (a path repo.Locate confirmed) or a
+// library's source that readOutside gives. Before trust, before the server is
+// ready, or with an answer elsewhere, the link stays plain code-font text.
 import type { EditorView } from "@codemirror/view";
 import type { Location } from "./bridge/types";
+import { placeName } from "./cm/hoverRender";
+import { canOpen } from "./nav";
 import type { LinkResolver } from "./cm/docTypeset";
 
-/** null: no place inside the folder; "later": ask again when the server can answer. */
+/** null: no place that can be opened; "later": ask again when the server can answer. */
 export type LinkAnswer = Location | null | "later";
 export type LinkAsk = (path: string, line: number, col: number) => Promise<LinkAnswer>;
 
@@ -58,11 +60,11 @@ export class DocLinks implements LinkResolver {
   }
 
   private mark(el: HTMLElement, loc: Location | null) {
-    const live = !!loc?.path;
+    const live = !!loc && canOpen(loc);
     el.classList.toggle("cm-doc-live", live);
     if (live) {
       el.dataset.to = JSON.stringify(loc);
-      el.title = `${el.dataset.dest} → ${loc!.path}:${loc!.start.line} (누르면 정의로)`;
+      el.title = `${el.dataset.dest} → ${placeName(loc!)} (누르면 정의로)`;
     } else {
       delete el.dataset.to;
       el.title = el.dataset.dest ?? "";

@@ -64,7 +64,7 @@ def run(name: str, repo: Path, steps=STEPS) -> dict:
     d = out / f"data-{name}"
     d.mkdir()
     none = {"command": "/nonexistent/server"}
-    (d / "settings.json").write_text(json.dumps({"version": 1, "languageServers": {"rust": none, "python": none}}))
+    (d / "settings.json").write_text(json.dumps({"version": 1, "languageServers": {lang: none for lang in ("rust", "python", "go", "typescript", "svelte")}}))
     (out / "steps.json").write_text(json.dumps(steps))
     log = out / f"{name}.log"
     with open(log, "w") as w:

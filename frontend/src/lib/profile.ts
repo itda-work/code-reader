@@ -2,6 +2,7 @@
 // (docs/reports/0a-typography.md): line-height in px (not a multiplier),
 // no letter-spacing, -webkit-font-smoothing: auto, ligatures and kerning off.
 import type { FontChoice, TypographyProfile } from "./bridge/types";
+import type { Sized } from "./codesize";
 
 /** Family name the downloaded font file is registered under. */
 export const CODE_FACE = "CR Code";
@@ -22,11 +23,13 @@ export function fontStack(p: TypographyProfile, font: FontChoice, faceLoaded: bo
 }
 
 /** CSS custom properties consumed by the editor theme. */
-export function profileVars(p: TypographyProfile, font: FontChoice, faceLoaded: boolean): Record<string, string> {
+export function profileVars(p: Sized, font: FontChoice, faceLoaded: boolean): Record<string, string> {
   return {
     "--code-font-family": fontStack(p, font, faceLoaded),
     "--code-font-size": `${p.fontSize}px`,
     "--code-line-height": `${p.lineHeight}px`,
+    // for the small letters beside the code: their own size times this
+    "--code-scale": String(p.fontSize / (p.base ?? p.fontSize)),
     "--code-smoothing": p.smoothing || "auto",
     "--code-ligatures": p.ligatures ? "normal" : "none",
   };

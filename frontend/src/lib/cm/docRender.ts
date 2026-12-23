@@ -6,6 +6,7 @@
 // and address and cannot be followed.
 import { parser as mdParser, GFM } from "@lezer/markdown";
 import type { SyntaxNode, Tree } from "@lezer/common";
+import type { Language } from "@codemirror/language";
 import { highlightCode } from "@lezer/highlight";
 import { rustLanguage } from "@codemirror/lang-rust";
 import { codePath, fenceIsRust, linkKind, pyInline, pyParagraphs, sourceAt, visibleRustLines, type DocBlock } from "../doctext";
@@ -23,20 +24,43 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, 
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
-/** Code with Rust highlighting (the same classes as the code surface), as spans. */
+/** Put code into pre with the highlighting classes of the code surface, as spans. */
+export function colour(pre: HTMLElement, code: string, lang: Language) {
+  const nodes: Node[] = [];
+  highlightCode(code, lang.parser.parse(code), highlight, (text, cls) => {
+    nodes.push(cls ? el("span", cls, text) : document.createTextNode(text));
+  }, () => nodes.push(document.createTextNode("\n")));
+  pre.replaceChildren(...nodes);
+}
+
+/** Code with Rust highlighting. */
 export function rustCode(code: string): HTMLElement {
   const pre = el("pre", "cm-doc-pre");
-  const tree = rustLanguage.parser.parse(code);
-  highlightCode(code, tree, highlight, (text, cls) => {
-    if (cls) pre.append(el("span", cls, text));
-    else pre.append(document.createTextNode(text));
-  }, () => pre.append(document.createTextNode("\n")));
+  colour(pre, code, rustLanguage);
   return pre;
+}
+
+/**
+ * How deep quotes, lists and marks in one another are drawn; what is deeper
+ * shows as its letters. A line of 20,000 ">" is that many quotes, and one call
+ * for each runs out of stack.
+ */
+export const DEPTH = 24;
+
+/** null: too deep for the parser itself, which also calls itself for marks in marks (60,000 "*" before a word). */
+export function parseMd(src: string, parser = md): Tree | null {
+  try {
+    return parser.parse(src);
+  } catch (e) {
+    if (e instanceof RangeError) return null;
+    throw e;
+  }
 }
 
 /** Markdown as nodes. The conversation's answers are drawn by a subclass (lib/answer.ts). */
 export class Md {
   refs = new Map<string, string>();
+  private depth = 0;
   constructor(readonly src: string, readonly block: DocBlock) {}
 
   /** Running text, already without marks. */
@@ -49,11 +73,30 @@ export class Md {
   }
 
   render(): HTMLElement {
-    const tree = md.parse(this.src);
+    const tree = parseMd(this.src);
     const root = el("div", "cm-doc-prose");
+    if (!tree) {
+      root.append(el("p", "cm-doc-raw", this.src));
+      return root;
+    }
     this.define(tree);
     for (let c = tree.topNode.firstChild; c; c = c.nextSibling) this.blockNode(c, root);
     return root;
+  }
+
+  /** Runs `draw` one level deeper, or gives the letters of n when that is too deep. */
+  private deeper(into: HTMLElement, letters: () => string, draw: () => void): HTMLElement {
+    if (this.depth >= DEPTH) {
+      into.append(document.createTextNode(letters()));
+      return into;
+    }
+    this.depth++;
+    try {
+      draw();
+    } finally {
+      this.depth--;
+    }
+    return into;
   }
 
   /** Takes in the link definitions: [x]: dest */
@@ -115,11 +158,12 @@ export class Md {
   }
 
   blocks(n: SyntaxNode, into: HTMLElement): HTMLElement {
-    for (let c = n.firstChild; c; c = c.nextSibling) {
-      if (c.name === "ListMark" || c.name === "QuoteMark" || c.name === "Task") continue;
-      this.blockNode(c, into);
-    }
-    return into;
+    return this.deeper(into, () => this.text(n), () => {
+      for (let c = n.firstChild; c; c = c.nextSibling) {
+        if (c.name === "ListMark" || c.name === "QuoteMark" || c.name === "Task") continue;
+        this.blockNode(c, into);
+      }
+    });
   }
 
   table(n: SyntaxNode): HTMLElement {
@@ -137,6 +181,10 @@ export class Md {
 
   /** Inline content of n from..to (children and the text between them). */
   inline(n: SyntaxNode, into: HTMLElement, from = n.from, to = n.to): HTMLElement {
+    return this.deeper(into, () => this.src.slice(from, to), () => this.inlineAll(n, into, from, to));
+  }
+
+  private inlineAll(n: SyntaxNode, into: HTMLElement, from: number, to: number) {
     let at = from;
     const gap = (end: number) => {
       if (end > at) {
@@ -155,7 +203,6 @@ export class Md {
     gap(to);
     // heading marks are children too; drop a leading space they leave
     if (/^(ATX|Setext)Heading/.test(n.name) && into.firstChild?.nodeType === 3) into.firstChild.textContent = into.firstChild.textContent!.trimStart();
-    return into;
   }
 
   inlineNode(c: SyntaxNode, into: HTMLElement): void {

@@ -5,6 +5,7 @@
   import type { FileData, Inlays, LangStatus, Listing, Location, SymbolItem, TrustInfo, ViewSettings } from "../lib/bridge/types";
   import { LANGS, stateWord, type Lang } from "../lib/nav";
   import type { FontState } from "../lib/profile";
+  import type { Verdict } from "../lib/problems";
   import { hasLineOver, isProseFile, WRAP_MAX } from "../lib/prose";
 
   interface Props {
@@ -20,8 +21,14 @@
     /** the name of the highlighting, "" for none */
     langName: string;
 
+    /** the other places of the name at the cursor, in words; "" for none */
+    names: string;
+    /** what may be said of the errors of the file; text "" for a file whose errors nothing looks for */
+    problems: Verdict;
+    onproblems: () => void;
+
     view: ViewSettings;
-    onview: (k: keyof ViewSettings) => void;
+    onview: (k: "wrap" | "docTypeset" | "minimap") => void;
     inlays: Inlays;
     oninlay: (k: keyof Inlays) => void;
     /** why the last authors are not all there, or "" */
@@ -41,7 +48,7 @@
     fontFile: string;
   }
   let {
-    canBack, canForward, onback, onforward, file, crumbs, onjump, langName, view, onview, inlays, oninlay, authorNote,
+    canBack, canForward, onback, onforward, file, crumbs, onjump, langName, names, problems, onproblems, view, onview, inlays, oninlay, authorNote,
     repo, lang, server, trust, onlang, listing, listingLoading, font, fontFile,
   }: Props = $props();
 </script>
@@ -52,7 +59,7 @@
     <button class="icon" disabled={!canForward} title="앞으로 (⌘])" onclick={onforward}>→</button>
   </span>
   {#if file}
-    <span class="path" data-testid="status-path">{file.path}{#each crumbs as c}<span class="sep">{" › "}</span><button class="crumb" title="{c.name}의 선언으로"
+    <span class="path" data-testid="status-path">{file.outside ? `저장소 밖 · ${file.outside.label} · ${file.outside.rel}` : file.path}{#each crumbs as c}<span class="sep">{" › "}</span><button class="crumb" title="{c.name}의 선언으로"
           onclick={() => onjump({ ...c.location, end: c.location.start })}>{c.name}</button>{/each}</span>
     {#if file.kind === "text"}
       <span>{langName || "일반 글"}</span>
@@ -60,7 +67,12 @@
       <span class={{ warn: file.invalidUtf8 }}>{file.invalidUtf8 ? "UTF-8 아님" : "UTF-8"}</span>
     {/if}
   {/if}
+  {#if names}<span class="names" data-testid="same-names">{names}</span>{/if}
   <span class="grow"></span>
+  {#if problems.text}
+    <!-- no word of good news here: lib/problems.ts says what may be said -->
+    <button class={["icon", "problems", problems.tone, { faint: problems.dim }]} data-testid="verdict" title={[problems.title, "오류 목록 (⌘6)"].filter(Boolean).join("\n")} onclick={onproblems}>{problems.text}</button>
+  {/if}
   {#if file?.kind === "text"}
     <span class="switches">
       {#if isProseFile(file.path)}
@@ -80,7 +92,7 @@
         title="코드 오른쪽의 미니맵 보이기/감추기" onclick={() => onview("minimap")}>미니맵</button>
     </span>
   {/if}
-  {#if lang}
+  {#if lang && !file?.outside}
     <span class="switches">
       <button class={["icon", "switch", { off: !inlays.useCounts }]} aria-pressed={inlays.useCounts} data-testid="toggle-counts"
         title="선언 줄 끝의 사용처 수 보이기/감추기" onclick={() => oninlay("useCounts")}>사용처 수</button>
@@ -154,6 +166,24 @@
   .crumb:hover {
     color: var(--fg);
     text-decoration: underline;
+  }
+  .names {
+    color: var(--dim);
+  }
+  .problems {
+    color: var(--fg);
+  }
+  .problems.unknown {
+    color: var(--muted);
+  }
+  .problems.warn {
+    color: var(--warn);
+  }
+  .problems.bad {
+    color: var(--error);
+  }
+  .problems.faint {
+    opacity: 0.6;
   }
   .switches {
     display: flex;

@@ -1,9 +1,13 @@
 <script lang="ts">
-  // Holds the one CodeMirror view. The editor stays mounted; the parent shows
-  // panels over it for states without text.
+  // Holds one CodeMirror view. The editor stays mounted; the parent shows
+  // panels over it for states without text. There can be two of these, side by
+  // side: what one keeps belongs to it (the counters of the size tests, which
+  // every view adds to, are the only things shared).
   import { onDestroy, onMount } from "svelte";
   import { EditorView } from "@codemirror/view";
-  import type { FileData, Hint, LastAuthor, ViewSettings } from "../lib/bridge/types";
+  import type {
+    FileData, HighlightAnswer, Hint, HoverAnswer, LastAuthor, PlaceFile, ProblemAnswer, ViewSettings,
+  } from "../lib/bridge/types";
   import { hasLineOver, isProseFile } from "../lib/prose";
   import { DocLinks, type LinkAsk } from "../lib/doclinks";
   import { setPeek, type PeekHost } from "../lib/cm/peek";
@@ -11,31 +15,44 @@
   import type { Location } from "../lib/bridge/types";
   import { eagerLanguage, languageFor } from "../lib/cm/langs";
   import {
-    clearTarget, language, lineCol, makeState, makeView, offsetOf, openFind, replaceDoc, reveal, scrollToLine, setAids, topLine,
-    type Aids,
+    clearTarget, foldsOf, goBack, language, lettersChanged, lineCol, makeState, makeView, offsetOf, openFind, parseShown, replaceDoc, reveal, scrollToLine,
+    setAids, topLine, type Aids,
   } from "../lib/cm/editor";
-  import type { Spot } from "../lib/nav";
+  import { HoverBox } from "../lib/cm/hover";
+  import { setProblems as markProblems } from "../lib/cm/marks";
+  import { SameNames } from "../lib/cm/names";
+  import { langOf, type Spot } from "../lib/nav";
   import type { Shown } from "../lib/inlays";
   import { lineEnds, setLineEnds, setMarks } from "../lib/cm/overlays";
 
   interface Props {
     onlanguage?: (name: string) => void;
-    /** ⌘-click on the code, at a document position. */
-    onnavclick?: (at: Spot) => void;
+    /** ⌘-click on the code, at a document position; side: with ⌥ (open it in the side pane). */
+    onnavclick?: (at: Spot, side: boolean) => void;
     /** Right-click on the code. */
     oncontext?: (at: Spot, x: number, y: number) => void;
     /** Lines first..last are on screen (after scrolling settles, a new file, new text). */
     onviewport?: (first: number, last: number) => void;
     /** A use count at the end of a line was clicked: the declaration's name is at `at`. */
     onuses?: (at: Spot) => void;
-    /** A code link in a typeset doc comment was clicked (its place is inside the folder). */
-    onlink?: (to: Location) => void;
+    /** A link in a doc comment or in the hover box was clicked; its place can be opened (canOpen), also outside the folder. side: with ⌥⌘. */
+    onlink?: (to: Location, side: boolean) => void;
     /** Asks where a code link in a doc comment goes. */
     linkAsk?: LinkAsk;
     /** The selection changed (null: nothing is selected). */
     onselect?: (s: { from: number; fromCol: number; to: number; toCol: number } | null) => void;
+    /** Asks what the name at a place is (Backend.hover); null: nobody to ask. */
+    hoverAsk?: (path: string, line: number, col: number) => Promise<HoverAnswer | null>;
+    /** Asks where else the name at a place is (Backend.highlights). */
+    namesAsk?: (path: string, line: number, col: number) => Promise<HighlightAnswer | null>;
+    /** What the status bar says of the other places of the name, "" for none. */
+    onnames?: (text: string) => void;
+    /** Why the hover box asked for by key does not open. */
+    onsay?: (msg: string) => void;
   }
-  let { onlanguage, onnavclick, oncontext, onviewport, onuses, onlink, linkAsk, onselect }: Props = $props();
+  let {
+    onlanguage, onnavclick, oncontext, onviewport, onuses, onlink, linkAsk, onselect, hoverAsk, namesAsk, onnames, onsay,
+  }: Props = $props();
   const watchSelection = EditorView.updateListener.of((u) => {
     if (u.selectionSet || u.docChanged) tellSelection();
   });
@@ -50,6 +67,21 @@
     toldSelection = said;
     onselect?.(now);
   }
+  const names = new SameNames({
+    ask: async (at) => (namesAsk ? namesAsk(shownPath, at.line, at.col) : null),
+    on: () => aidsOn.sameName && !!shownPath,
+    lang: () => langOf(shownPath),
+    prose: () => isProseFile(shownPath),
+    hash: () => shownHash,
+    say: (text) => onnames?.(text),
+  });
+  const hover = new HoverBox({
+    ask: async (at) => (hoverAsk ? hoverAsk(shownPath, at.line, at.col) : null),
+    open: (to, side) => onlink?.(to, side),
+    on: () => aidsOn.hover && !!shownPath,
+    lang: () => langOf(shownPath),
+    tool: () => found?.tool ?? "",
+  });
   const links = new DocLinks();
   $effect(() => {
     links.ask = linkAsk ?? null;
@@ -66,15 +98,30 @@
   }
 
   let host: HTMLDivElement;
+  /**
+   * The line that was just put at the top. Until it is drawn there, the screen
+   * would still answer with the line before (a tab left at once kept line 1).
+   */
+  let aimed: number | null = null;
+  function aim(line: number) {
+    aimed = Math.max(1, Math.min(line, view!.state.doc.lines));
+    const mine = aimed;
+    // the first frame scrolls, the second one stands
+    requestAnimationFrame(() => requestAnimationFrame(() => aimed === mine && (aimed = null)));
+  }
+  const topNow = () => (view ? (aimed ?? topLine(view)) : 1);
   /** Which reading aids are on (app settings). */
-  let aidsOn: ViewSettings = { wrap: true, minimap: true, docTypeset: true };
+  let aidsOn: ViewSettings = { wrap: true, minimap: true, docTypeset: true, hover: true, sameName: true, problems: "auto" };
   const docLang = (path: string) => /\.(rs|py|pyi|pyw)$/i.test(path);
   const aidsFor = (path: string, text: string): Aids => ({
     wrap: aidsOn.wrap && isProseFile(path) && !hasLineOver(text), minimap: aidsOn.minimap, doc: aidsOn.docTypeset && docLang(path),
   });
   let view: EditorView | null = null;
   let shownPath = "";
+  /** hash of the shown text (FileData.hash) */
+  let shownHash = "";
   let seq = 0;
+  let found: ProblemAnswer | null = null;
 
   function spotAt(x: number, y: number): Spot | null {
     if (!view) return null;
@@ -84,17 +131,18 @@
 
   onMount(() => {
     view = makeView(host);
-    links.view = view;
+    links.view = names.view = view;
     const dom = view.contentDOM;
     view.scrollDOM.addEventListener("scroll", () => viewportLater(), { passive: true });
-    new ResizeObserver(() => viewportLater()).observe(view.scrollDOM);
+    const sized = new ResizeObserver(() => viewportLater());
+    sized.observe(view.scrollDOM);
     dom.addEventListener("mousedown", (e) => {
       if ((e.target as HTMLElement).closest(".cm-peek-wrap")) return; // the peek handles its own clicks
       if (e.button === 0) {
         const to = DocLinks.target(e.target as HTMLElement);
         if (to) {
           e.preventDefault();
-          onlink?.(to);
+          onlink?.(to, e.metaKey && e.altKey);
           return;
         }
       }
@@ -108,7 +156,7 @@
       const at = spotAt(e.clientX, e.clientY);
       if (!at) return;
       e.preventDefault();
-      onnavclick?.(at);
+      onnavclick?.(at, e.altKey);
     });
     dom.addEventListener("blur", () => setTimeout(dropStaleSelection, 0));
     dom.addEventListener("contextmenu", (e) => {
@@ -122,14 +170,24 @@
       if (sel.empty || off < sel.from || off > sel.to) view.dispatch({ selection: { anchor: off } });
       oncontext?.(at, e.clientX, e.clientY);
     });
-    const hover = (e: KeyboardEvent | MouseEvent) => view?.dom.classList.toggle("cm-nav-hover", e.metaKey);
-    window.addEventListener("keydown", hover);
-    window.addEventListener("keyup", hover);
-    dom.addEventListener("mousemove", hover);
+    const command = (e: KeyboardEvent | MouseEvent) => view?.dom.classList.toggle("cm-nav-hover", e.metaKey);
+    window.addEventListener("keydown", command);
+    window.addEventListener("keyup", command);
+    dom.addEventListener("mousemove", command);
+    return () => {
+      window.removeEventListener("keydown", command);
+      window.removeEventListener("keyup", command);
+      sized.disconnect();
+    };
   });
   onDestroy(() => {
+    seq++; // a language still loading finds no view any more
     clearTimeout(viewTimer);
-    view?.destroy();
+    names.stop();
+    links.view = names.view = null;
+    const v = view;
+    view = null;
+    v?.destroy();
   });
 
   /**
@@ -152,23 +210,38 @@
     if (sel && sel.rangeCount && view.contentDOM.contains(sel.anchorNode)) sel.removeAllRanges();
   }
 
-  /** Show a text file and put `line` at the top. */
-  export function show(file: FileData, line = 1) {
+  /**
+   * Show a text file and put `line` at the top. With `place` (where it was
+   * read before) its folds and its selection come back too, unless the text
+   * is another one by now.
+   */
+  export function show(file: FileData, line?: number, place?: PlaceFile) {
     if (!view) return;
     const my = ++seq;
+    hover.close(view);
     shownPath = file.path;
+    shownHash = file.hash;
     const eager = eagerLanguage(file.path);
     newText();
+    names.reset();
     links.reset(file.path, false); // the new state draws its blocks anew
-    view.setState(makeState(file.content, eager?.support ?? null, aidsFor(file.path, file.content), links, watchSelection));
+    view.setState(makeState(file.content, eager?.support ?? null, aidsFor(file.path, file.content), links, [watchSelection, names.extension, hover.extension]));
+    const top = line ?? place?.line ?? 1;
+    if (place && place.hash && place.hash === file.hash) {
+      goBack(view, top, place.folds, offsetOf(view, ...place.anchor), offsetOf(view, ...place.head));
+    } else scrollToLine(view, top);
+    aim(top);
+    parseShown(view);
+    markFound();
     tellSelection();
-    scrollToLine(view, line);
     onlanguage?.(eager?.name ?? "");
     if (!eager) {
       languageFor(file.path).then((pick) => {
         if (my !== seq || !view) return;
         onlanguage?.(pick.name);
-        if (pick.support) view.dispatch({ effects: language.reconfigure(pick.support) });
+        if (!pick.support) return;
+        view.dispatch({ effects: language.reconfigure(pick.support) });
+        parseShown(view);
       });
     }
     viewportLater(0);
@@ -178,6 +251,8 @@
   export function moveTo(line: number) {
     if (!view || !shownPath) return;
     scrollToLine(view, line);
+    aim(line);
+    parseShown(view);
     viewportLater(0);
   }
 
@@ -185,15 +260,20 @@
   export function reload(file: FileData) {
     if (!view || file.path !== shownPath) return show(file);
     if (view.state.doc.toString() !== file.content) newText();
+    shownHash = file.hash;
     replaceDoc(view, file.content);
+    markFound();
     links.reset();
     viewportLater(0);
   }
 
   /** Switch reading aids; the line at the top stays where it is. */
   export function setView(v: ViewSettings) {
+    const was = aidsOn;
     aidsOn = { ...v };
     if (!view || !shownPath) return;
+    if (was.sameName !== v.sameName) names.refresh();
+    if (!v.hover) hover.close(view);
     view.dispatch({ effects: setAids(aidsFor(shownPath, view.state.doc.toString())) });
     viewportLater(0);
   }
@@ -227,9 +307,10 @@
     view.dispatch({ effects: setPeek.of(null) });
   }
 
-  /** Ask again where the code links in doc comments go (trust or the server's state changed). */
+  /** Ask again where the code links in doc comments go, and for the same name (trust or the server's state changed). */
   export function refreshLinks() {
     links.reset();
+    names.refresh();
   }
 
   export function linkStats() {
@@ -283,9 +364,12 @@
   export function clear() {
     if (!view) return;
     seq++;
-    shownPath = "";
+    hover.close(view);
+    shownPath = shownHash = "";
+    aimed = null;
     peekHost = null;
     newText();
+    names.reset();
     links.reset("", false);
     view.setState(makeState("", null));
     tellSelection();
@@ -299,7 +383,7 @@
   }
 
   export function currentLine(): number {
-    return view ? topLine(view) : 1;
+    return topNow();
   }
 
   /** Where the selection's head is (the place ⌘B and friends ask about). */
@@ -313,7 +397,9 @@
     if (!view) return;
     const from = offsetOf(view, start.line, start.col);
     const to = Math.max(from, offsetOf(view, end.line, end.col));
+    aimed = null;
     reveal(view, from, to);
+    parseShown(view);
   }
 
   /** Put the caret at a place without scrolling (back/forward to a jump). */
@@ -321,6 +407,56 @@
     if (!view) return;
     const from = offsetOf(view, at.line, at.col);
     view.dispatch({ selection: { anchor: from } });
+  }
+
+  /** Where the file is being read, null when no text is shown. */
+  export function where(): PlaceFile | null {
+    if (!view || !shownPath) return null;
+    const s = view.state.selection.main;
+    const at = (pos: number): [number, number] => {
+      const l = lineCol(view!, pos);
+      return [l.line, l.col];
+    };
+    return { path: shownPath, line: topNow(), anchor: at(s.anchor), head: at(s.head), folds: foldsOf(view.state), hash: shownHash };
+  }
+
+  /** The size of the letters changed (CSS variables): measure again, keeping the line at the top. */
+  export function remeasure() {
+    if (!view) return;
+    hover.close(view);
+    lettersChanged(view);
+    viewportLater();
+  }
+
+  /** The answer of the ProblemController; null takes the marks off. */
+  export function setProblems(a: ProblemAnswer | null) {
+    found = a;
+    markFound();
+  }
+  let marked = false;
+  /** Draw them where they were found: not on a text that is another one by now. */
+  function markFound() {
+    if (!view) return;
+    const items = found && shownPath && found.hash === shownHash ? found.items : [];
+    if (items.length || marked) view.dispatch({ effects: markProblems.of(items) });
+    marked = items.length > 0;
+  }
+
+  /** F1: the box for the place where the selection begins; says why when there is nothing to show. */
+  export async function hoverHere() {
+    if (!view || !shownPath) return;
+    const why = await hover.here(view);
+    if (why) onsay?.(why);
+  }
+
+  /** Close the hover box; true when one was open. */
+  export function closeHover(): boolean {
+    return !!view && hover.close(view);
+  }
+
+  /** Where the selection begins. */
+  export function selectionStart(): Spot | null {
+    return view ? lineCol(view, view.state.selection.main.from) : null;
   }
 
   export function clearMark() {

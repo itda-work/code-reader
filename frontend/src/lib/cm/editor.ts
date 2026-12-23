@@ -2,7 +2,7 @@
 // folding and find (⌘F, no replace) work.
 import { Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
-import { codeFolding, foldGutter, foldKeymap, syntaxHighlighting, indentUnit } from "@codemirror/language";
+import { codeFolding, foldEffect, foldedRanges, foldGutter, foldKeymap, forceParsing, syntaxHighlighting, indentUnit } from "@codemirror/language";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { docComments } from "./docComments";
 import { indentGuides } from "./indentGuides";
@@ -13,6 +13,7 @@ import { proseWrap } from "./wrap";
 import { minimap } from "./minimap";
 import { peekField, peekTheme } from "./peek";
 import { keepTop } from "./keepTop";
+import { readingMarks } from "./marks";
 import { docTypeset, linkResolver, type LinkResolver } from "./docTypeset";
 
 export const language = new Compartment();
@@ -20,6 +21,9 @@ export const language = new Compartment();
 export const wrapSlot = new Compartment();
 export const minimapSlot = new Compartment();
 export const docSlot = new Compartment();
+/** Themes that say nothing: a change from one to the other has the view measure its lines. */
+const sizeSlot = new Compartment();
+const sizeMarks = [EditorView.theme({}), EditorView.theme({})];
 
 export interface Aids {
   /** wrap long lines (prose files only; the caller decides) */
@@ -69,7 +73,8 @@ function baseExtensions(): Extension[] {
     highlightSpecialChars(),
     search({ top: true }),
     keymap.of([
-      ...searchKeymap.filter((k) => !/replace/i.test(k.run?.name ?? "")),
+      // going to a line is the app's own (it goes into the history)
+      ...searchKeymap.filter((k) => k.key !== "Mod-Alt-g"),
       ...foldKeymap,
       {
         key: "Mod-a",
@@ -86,12 +91,26 @@ function baseExtensions(): Extension[] {
     peekField,
     lineEndField,
     markField,
+    readingMarks,
     stickyScopes,
     editorTheme,
     overlayTheme,
     peekTheme,
     keepTop,
+    sizeSlot.of(sizeMarks[0]),
   ];
+}
+
+/**
+ * The letters changed size through CSS, which the view does not see. Asking it
+ * to measure is not enough: it looks at its lines only when the height of the
+ * whole content differs, and a file shorter than the screen is as high as the
+ * screen at every size (the line numbers stayed where they were: 78 px off).
+ */
+export function lettersChanged(view: EditorView) {
+  const was = sizeSlot.get(view.state);
+  view.dispatch({ effects: sizeSlot.reconfigure(sizeMarks[was === sizeMarks[0] ? 1 : 0]) });
+  view.plugin(keepTop)?.hold();
 }
 
 export function makeState(doc: string, lang: Extension | null, aids: Aids = noAids, links: LinkResolver | null = null, more: Extension = []): EditorState {
@@ -113,6 +132,41 @@ export function topLine(view: EditorView): number {
 export function scrollToLine(view: EditorView, n: number) {
   const line = view.state.doc.line(Math.max(1, Math.min(n, view.state.doc.lines)));
   view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: "start", yMargin: 0 }) });
+}
+
+/**
+ * Parse as far as the screen shows, before it is drawn. The rest is left to
+ * the time the page is idle, and WebKit does not tell: a place far down a file
+ * just opened stood without colours for half a second.
+ */
+export function parseShown(view: EditorView) {
+  forceParsing(view, view.viewport.to, 50);
+}
+
+/** The most folds that are kept of a file. */
+const MAX_FOLDS = 200;
+
+/** What is folded, as pairs of offsets. */
+export function foldsOf(state: EditorState): [number, number][] {
+  const out: [number, number][] = [];
+  foldedRanges(state).between(0, state.doc.length, (from, to) => {
+    if (out.push([from, to]) >= MAX_FOLDS) return false;
+  });
+  return out;
+}
+
+/** Put a new state back to where it was read: folds and selection first (they change heights), then the line at the top. */
+export function goBack(view: EditorView, line: number, folds: [number, number][], anchor: number, head: number) {
+  const { doc } = view.state;
+  const at = doc.line(Math.max(1, Math.min(line, doc.lines)));
+  view.dispatch({
+    // the start of the file is where a selection is that nobody made
+    selection: anchor || head ? EditorSelection.single(Math.min(anchor, doc.length), Math.min(head, doc.length)) : undefined,
+    effects: [
+      ...folds.slice(0, MAX_FOLDS).filter(([a, b]) => a >= 0 && a < b && b <= doc.length).map(([from, to]) => foldEffect.of({ from, to })),
+      EditorView.scrollIntoView(at.from, { y: "start", yMargin: 0 }),
+    ],
+  });
 }
 
 /**

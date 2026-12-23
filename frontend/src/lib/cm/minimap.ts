@@ -8,6 +8,7 @@ import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { highlightTree, tagHighlighter } from "@lezer/highlight";
 import { bars, boxRect, dragTo, lineAtY, MAP_WIDTH, mapOffset, PAD, ROW, COL, rowsShown, type MapGeom } from "../minimap";
 import { docRanges } from "./docComments";
+import { problemColor, problemLines } from "./marks";
 import { colors, highlightSpec } from "./theme";
 
 // a highlighter whose "class" is the colour itself
@@ -44,7 +45,7 @@ class Minimap {
 
   update(u: ViewUpdate) {
     const tree = syntaxTree(u.startState) !== syntaxTree(u.state);
-    if (u.docChanged || tree) this.schedule(true);
+    if (u.docChanged || tree || problemLines(u.startState) !== problemLines(u.state)) this.schedule(true);
     else if (u.viewportChanged || u.geometryChanged || u.heightChanged) this.schedule(false);
   }
 
@@ -149,6 +150,12 @@ class Minimap {
       rows++;
     }
     ctx.globalAlpha = 1;
+    // errors at the right edge, where no code is drawn over them
+    for (const [n, look] of problemLines(state)) {
+      if (n < first || n > last) continue;
+      ctx.fillStyle = problemColor[look];
+      ctx.fillRect(MAP_WIDTH - 4, (n - 1) * ROW - offset - 0.5, 3, ROW + 1);
+    }
     const ms = performance.now() - t0;
     minimapStats.draws++;
     minimapStats.lastMs = ms;

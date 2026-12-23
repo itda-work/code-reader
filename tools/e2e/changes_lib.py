@@ -1,4 +1,4 @@
-"""What tools/e2e/changes.py and commits.py share: steps for tools/webdrive, and
+"""What tools/e2e/changes.py, commits.py and shell.py share: steps for tools/webdrive, and
 a run of them on the real core with a data folder of its own."""
 import json
 import os
@@ -64,19 +64,20 @@ def begin() -> Steps:
     return s
 
 
-def run(name: str, steps: Steps, repo: Path, data: str, wails=False, size="1280x800"):
-    """Start the app's core, drive the screen, and kill the core as a crash would."""
+def run(name: str, steps: Steps, repo: Path | None, data: str, wails=False, size="1280x800", settings: dict | None = None, drive=(), whole=False):
+    """Start the app's core, drive the screen, and kill the core as a crash would.
+    Without a repo no folder is named to the app. whole: give all of the result, not only what was saved."""
     d = out / data
     d.mkdir(exist_ok=True)
     f = d / "settings.json"
     if not f.exists():
         # no language server: this is about git and the parser in the screen
         none = {"command": "/nonexistent/server"}
-        f.write_text(json.dumps({"version": 1, "languageServers": {"rust": none, "python": none}}))
+        f.write_text(json.dumps({"version": 1, "languageServers": {lang: none for lang in ("rust", "python", "go", "typescript", "svelte")}, **(settings or {})}))
     (out / f"{name}.json").write_text(json.dumps(steps, ensure_ascii=False, indent=1))
     log = out / f"{name}.log"
     with open(log, "w") as w:  # there before the first look at it
-        p = subprocess.Popen([out / "harness", "-confirm", "yes", "-dist", root / "frontend/dist", "-data", d, *(["-wails", os.environ["CHANGES_WAILS"]] if wails else []), repo], stdout=w, stderr=w)
+        p = subprocess.Popen([out / "harness", "-confirm", "yes", "-dist", os.environ.get("SCREEN_DIST") or root / "frontend/dist", "-data", d, *(["-wails", os.environ["CHANGES_WAILS"]] if wails else []), *([repo] if repo else [])], stdout=w, stderr=w)
         try:
             url = ""
             for _ in range(200):
@@ -84,7 +85,7 @@ def run(name: str, steps: Steps, repo: Path, data: str, wails=False, size="1280x
                 if url:
                     break
                 time.sleep(0.05)
-            r = subprocess.run([out / "drive", url + ("" if wails else "?harness=1"), out / f"{name}.json", "-scheme", "wails" if wails else "http", "-scale", "2", "-size", size, "-out", out],
+            r = subprocess.run([out / "drive", url + ("" if wails else "?harness=1"), out / f"{name}.json", "-scheme", "wails" if wails else "http", "-scale", "2", "-size", size, "-out", out, *drive],
                                capture_output=True, text=True)
         finally:
             p.kill()
@@ -92,7 +93,7 @@ def run(name: str, steps: Steps, repo: Path, data: str, wails=False, size="1280x
     (out / f"{name}.result.json").write_text(r.stdout)
     res = json.loads(r.stdout) if r.stdout else {"ok": False, "error": r.stderr, "saved": {}}
     check(res["ok"], f"{name}: {res.get('error')}")
-    return res["saved"]
+    return res if whole else res["saved"]
 
 
 CHECK_TEXT = """

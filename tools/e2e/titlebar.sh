@@ -31,7 +31,7 @@ swiftc -O -module-cache-path $OUT/mc -o $OUT/drive $ROOT/tools/webdrive/drive.sw
 # where this macOS puts the window buttons (a window shaped like Wails', never shown)
 swiftc -O -module-cache-path $OUT/mc -o $OUT/winbuttons $ROOT/tools/e2e/winbuttons.swift
 $OUT/winbuttons > $OUT/winbuttons.json
-$OUT/harness -dist $ROOT/frontend/dist -data $OUT/data $REPO > $OUT/harness.log 2>&1 &
+$OUT/harness -dist ${SCREEN_DIST:-$ROOT/frontend/dist} -data $OUT/data $REPO > $OUT/harness.log 2>&1 &
 HPID=$!
 trap 'kill $HPID 2>/dev/null || true' EXIT
 for i in {1..100}; do
@@ -45,7 +45,7 @@ for mode in off on fullscreen; do
   mkdir -p $OUT/$mode
   $OUT/drive "${URL}?$q" $ROOT/tools/e2e/titlebar_steps.json -scale 2 -size 900x600 -out $OUT/$mode > $OUT/$mode/result.json || ok=0
 done
-$OUT/harness -v -wails $(cd $ROOT && go list -m -f '{{.Dir}}' github.com/wailsapp/wails/v2) -dist $ROOT/frontend/dist -data $OUT/data-press $REPO > $OUT/press/harness.log 2>&1 &
+$OUT/harness -v -wails $(cd $ROOT && go list -m -f '{{.Dir}}' github.com/wailsapp/wails/v2) -dist ${SCREEN_DIST:-$ROOT/frontend/dist} -data $OUT/data-press $REPO > $OUT/press/harness.log 2>&1 &
 PPID2=$!
 trap 'kill $HPID $PPID2 2>/dev/null || true' EXIT
 for i in {1..100}; do

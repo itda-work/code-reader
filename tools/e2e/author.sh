@@ -31,7 +31,8 @@ case " $* " in *' blame '*) while [ ! -e '{out}/go' ]; do sleep 0.05; done;; esa
 exec '{git}' "$@"
 """)
 PY
-PATH=$OUT/bin:$PATH $OUT/harness -v -confirm yes -dist $ROOT/frontend/dist -data $OUT/data $E2E_REPO > $OUT/harness.log 2>&1 &
+: > $OUT/harness.log # there before the first look at it
+PATH=$OUT/bin:$PATH $OUT/harness -v -confirm yes -dist ${SCREEN_DIST:-$ROOT/frontend/dist} -data $OUT/data $E2E_REPO > $OUT/harness.log 2>&1 &
 HPID=$!
 trap 'kill $HPID 2>/dev/null || true' EXIT
 export E2E_HPID=$HPID

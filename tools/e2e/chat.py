@@ -31,7 +31,7 @@ from pathlib import Path
 
 OUT = Path(sys.argv[1]).resolve()
 ROOT = Path(__file__).resolve().parents[2]
-DIST = os.environ.get("CHAT_DIST") or str(ROOT / "frontend/dist")
+DIST = os.environ.get("CHAT_DIST") or os.environ.get("SCREEN_DIST") or str(ROOT / "frontend/dist")
 BASE = os.environ.get("CHAT_BASE")
 WAILS = os.environ["CHAT_WAILS"]
 fails = []

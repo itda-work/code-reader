@@ -87,6 +87,13 @@ export class History {
     if (cur && line !== undefined) cur.line = line;
   }
 
+  /** Take out the entries that can not be gone to any more; the one before them is then the current one (see `current`). */
+  drop(gone: (path: string) => boolean) {
+    const before = this.entries.slice(0, this.index + 1).filter((e) => !gone(e.path)).length;
+    this.entries = this.entries.filter((e) => !gone(e.path));
+    this.index = Math.min(this.entries.length - 1, Math.max(0, before - 1));
+  }
+
   clear() {
     this.entries = [];
     this.index = -1;

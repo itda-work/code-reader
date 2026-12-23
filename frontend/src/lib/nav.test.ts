@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Answer, Location, SymbolItem } from "./bridge/types";
+import { folderLang } from "./modgraph";
 import {
-  answerNote, canOpen, currentSymbol, flatOrder, flattenOutline, groupByFile, isAt, isOutside, LANGS, langOf, noPicture, placeOf, wordAtText,
+  answerNote, canOpen, currentSymbol, flatOrder, flattenOutline, groupByFile, isAt, isOutside, LANGS, langOf, noPicture, PICTURED, picturedLang,
+  placeOf, wordAtText,
 } from "./nav";
 
 const loc = (path: string | undefined, line: number, col = 0, outside?: string): Location => ({
@@ -53,6 +55,13 @@ describe("misc", () => {
     expect(noPicture("go", "modules")).toBe("Go의 모듈 그림은 아직 없습니다.");
     expect(noPicture("svelte", "types")).toBe("Svelte의 타입 그림은 아직 없습니다.");
     expect(noPicture("", "types")).not.toBe("");
+  });
+  it("a folder of several languages shows the picture there is", () => {
+    const files = ["a.ts", "b.ts", "c.svelte", "core/x.go", "core/y.rs"];
+    expect(folderLang(files, ".", langOf)).toBe("typescript"); // control: the most files, and no picture
+    expect(folderLang(files, ".", picturedLang)).toBe("rust");
+    expect(folderLang(["a.ts"], ".", picturedLang)).toBe("");
+    expect(PICTURED).toBe("Rust, Python");
   });
   it("places outside: named only, or to be opened", () => {
     const named = loc(undefined, 4, 7, "~/x/lib.rs");

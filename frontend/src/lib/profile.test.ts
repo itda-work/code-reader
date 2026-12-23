@@ -14,7 +14,13 @@ describe("profile to CSS", () => {
       "--code-line-height": "23px", // px, never the multiplier 1.2
       "--code-smoothing": "auto",
       "--code-ligatures": "none",
+      "--code-scale": "1",
     });
+  });
+  it("letters whose size is not the code's own grow with it", () => {
+    expect(profileVars({ ...p, base: 16, fontSize: 24 }, served, true)["--code-scale"]).toBe("1.5");
+    // a size the user set in the file is the base: nothing is scaled then
+    expect(profileVars({ ...p, fontSize: 14 }, served, true)["--code-scale"]).toBe("1");
   });
   it("falls back to the system family when no file is served", () => {
     expect(fontStack(p, defaultTypography.font, false)).toBe('Menlo, "Apple SD Gothic Neo", monospace');

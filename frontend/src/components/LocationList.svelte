@@ -4,7 +4,7 @@
   // works too (↑↓, Enter, Esc).
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import type { Answer, Location } from "../lib/bridge/types";
-  import { answerNote, flatOrder, groupByFile, limitNote } from "../lib/nav";
+  import { answerNote, canOpen, flatOrder, groupByFile, LANGS, limitNote, type Lang } from "../lib/nav";
   import { previewParts } from "../lib/inlays";
 
   interface Props {
@@ -15,6 +15,8 @@
     /** the asked place changed: the list is kept but no longer followed */
     stale?: boolean;
     showLimit: boolean;
+    /** whose limits the note tells */
+    lang?: Lang;
     onopen: (loc: Location) => void;
     onclose: () => void;
     /** a row under the header (the text search puts its field there) */
@@ -28,7 +30,7 @@
     focusOnMount?: boolean;
   }
   let {
-    title, what, subject, answer, stale = false, showLimit, onopen, onclose, head, note, staleKeys, mark = false, focusOnMount = true,
+    title, what, subject, answer, stale = false, showLimit, onopen, onclose, head, note, staleKeys, mark = false, focusOnMount = true, lang = "",
   }: Props = $props();
 
   /** The preview cut at the found range, when the range is on one line. */
@@ -73,7 +75,7 @@
 
   function open(i: number) {
     const loc = order[i];
-    if (loc?.path) onopen(loc);
+    if (loc && canOpen(loc)) onopen(loc);
   }
 
   function onkey(e: KeyboardEvent) {
@@ -108,18 +110,18 @@
     <div class="stale" data-testid="location-stale">낡음: 물은 자리의 낱말이 바뀌어 다시 묻지 않았습니다. 그 자리에서 다시 물으세요.</div>
   {/if}
   {#if showLimit && answer && answer.state !== "unavailable"}
-    <div class="limit">{limitNote}</div>
+    <div class="limit" data-testid="location-limit">{lang ? LANGS[lang].uses : limitNote}</div>
   {/if}
   <div class="rows">
     {#each groups as g (g.path)}
-      <div class={["file", { outside: g.outside }]}>
-        {g.path}
+      <div class={["file", { outside: g.outside }]} title={g.source?.path}>
+        {g.source ? `${g.source.label} · ${g.source.rel}` : g.path}
         <span class="dim">{g.items.length}</span>
-        {#if g.outside}<span class="badge">저장소 밖 · 열지 않음</span>{/if}
+        {#if g.source}<span class="lib">저장소 밖</span>{:else if g.outside}<span class="badge">저장소 밖 · 열지 않음</span>{/if}
       </div>
       {#each g.items as loc}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div class={["row", { sel: indexOf(loc) === sel, outside: !loc.path }]} role="option" aria-selected={indexOf(loc) === sel} tabindex="-1"
+        <div class={["row", { sel: indexOf(loc) === sel, outside: !canOpen(loc) }]} role="option" aria-selected={indexOf(loc) === sel} tabindex="-1"
           data-path={loc.path ?? ""} data-line={loc.start.line}
           onmousedown={() => (sel = indexOf(loc))} onclick={() => open(indexOf(loc))}>
           <span class="ln">{loc.start.line}</span>
@@ -127,7 +129,7 @@
             {@const p = parts(loc)!}
             <span class="pv">{p[0]}<b class="hit">{p[1]}</b>{p[2]}</span>
           {:else}
-            <span class="pv">{loc.preview ?? (loc.path ? "" : loc.outside)}</span>
+            <span class="pv">{loc.preview ?? (canOpen(loc) ? "" : loc.outside)}</span>
           {/if}
           {#if staleKeys?.has(keyOf(loc))}<span class="old" data-testid="row-stale">낡음</span>{/if}
         </div>
@@ -198,6 +200,11 @@
   .badge {
     font-weight: normal;
     color: var(--warn);
+    margin-left: 6px;
+  }
+  .lib {
+    font-weight: normal;
+    color: var(--muted);
     margin-left: 6px;
   }
   .dim {

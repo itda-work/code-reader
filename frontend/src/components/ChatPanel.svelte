@@ -14,6 +14,8 @@
     backend: Backend;
     chat: Conversation;
     context: Context;
+    /** why the file on screen does not go along, "" for no reason */
+    kept: string;
     /** the first time: say where questions go */
     noticed: boolean;
     onnoticed: () => void;
@@ -21,7 +23,7 @@
     /** the left edge was dragged by dx px; done when let go */
     onresize: (dx: number, done: boolean) => void;
   }
-  let { backend, chat, context, noticed, onnoticed, onclose, onresize }: Props = $props();
+  let { backend, chat, context, kept, noticed, onnoticed, onclose, onresize }: Props = $props();
 
   let field: HTMLTextAreaElement;
   let log: HTMLDivElement;
@@ -204,6 +206,8 @@
     <div class="chips" data-testid="chat-chips">
       {#if attachError}
         <span class="chip warn">붙이지 못함: {attachError}</span>
+      {:else if kept}
+        <span class="chip warn" data-testid="chat-kept">{kept}</span>
       {:else if attached?.secret}
         <span class="chip warn" title="내용도, 이름도, 보이는 줄도 보내지 않습니다" data-testid="chat-secret">비밀 파일이라 붙이지 않음: {attached.path}</span>
       {:else if attached?.path}

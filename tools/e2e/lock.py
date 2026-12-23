@@ -105,7 +105,7 @@ def run(name, scheme, steps, csp="on", confirm="no", dist=None, more=()):
     counter = Counter()
     js = json.dumps(steps, ensure_ascii=False).replace("@PORT@", str(counter.port)).replace("@RAW@", str(counter.rawport))
     (out / "steps.json").write_text(js)
-    args = [OUT / "harness", "-v", "-dist", dist or ROOT / "frontend/dist", "-data", out / "data", "-csp", csp, "-confirm", confirm, *more]
+    args = [OUT / "harness", "-v", "-dist", dist or os.environ.get("SCREEN_DIST") or ROOT / "frontend/dist", "-data", out / "data", "-csp", csp, "-confirm", confirm, *more]
     if scheme == "wails":
         args += ["-wails", WAILS]
     with open(out / "harness.log", "w") as log:

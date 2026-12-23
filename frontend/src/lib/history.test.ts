@@ -63,4 +63,21 @@ describe("History", () => {
     expect(h.back()?.path).toBe("b");
     expect(h.back()).toBeNull();
   });
+
+  it("takes out places that cannot be gone to, wherever one is", () => {
+    const out = (p: string) => p.startsWith("/");
+    const at = (steps: string[], back: number) => {
+      const h = new History();
+      steps.forEach((path, i) => h.visit({ path, line: i + 1 }));
+      for (let i = 0; i < back; i++) h.back();
+      h.drop(out);
+      return [h.current?.path ?? null, h.canBack, h.canForward];
+    };
+    expect(at(["a", "b", "/x"], 0)).toEqual(["b", true, false]);
+    expect(at(["a", "/x", "b"], 1)).toEqual(["a", false, true]);
+    expect(at(["/x", "a", "/y", "b"], 0)).toEqual(["b", true, false]);
+    expect(at(["/x", "a"], 1)).toEqual(["a", false, false]); // nothing before it
+    expect(at(["/x"], 0)).toEqual([null, false, false]);
+    expect(at(["a", "b"], 1)).toEqual(["a", false, true]); // control
+  });
 });

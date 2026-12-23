@@ -9,7 +9,7 @@
   import {
     boxOf, build, layout, listOrder, NODE_H, NODE_W, reveal, ROOT, stateLine, type Box, type GraphView, type RelKind, type VNode,
   } from "../lib/graph";
-  import { MODULE_LIMIT } from "../lib/modgraph";
+  import { langOf, LANGS } from "../lib/nav";
 
   interface Props {
     view: GraphView;
@@ -69,11 +69,9 @@
     void version;
     return stateLine([...answers.values()], stale);
   });
-  const limit = $derived(view.kind === "modules" ? MODULE_LIMIT : view.kind === "calls"
-    ? "언어 서버가 찾은 호출만. 매크로, 동적 호출, trait 객체를 거친 호출은 빠질 수 있다. 함수를 값으로 넘긴 곳도 부르는 쪽에 든다. 그림에 없다고 아무도 부르지 않는 것은 아니다."
-    : (view.root.location.path ?? "").endsWith(".rs")
-      ? "언어 서버가 찾은 타입 관계만. Rust는 구현 찾기와 정의 찾기로 이었다(상위 trait은 알려 주지 않는다)."
-      : "언어 서버가 찾은 타입 관계만.");
+  // a folder has no language of its own: that of the first file in the picture
+  const lang = $derived([view.root, ...nodes.vs.map((v) => v.node)].map((n) => langOf(n?.location.path ?? "")).find((l) => l) ?? "");
+  const limit = $derived(lang ? LANGS[lang][view.kind] ?? "" : "언어 서버가 찾은 것만.");
   const dirs = $derived(view.kind === "calls" ? ["부르는 쪽", "불리는 쪽"] : view.kind === "modules" ? ["가져오는 쪽", "가져와지는 쪽"] : ["위", "아래"]);
   const titles: Record<RelKind, string> = { calls: "호출", types: "타입", modules: "모듈" };
 
@@ -230,7 +228,7 @@
     const p = nodes.byPath.get(v.parent ?? "")!;
     return { x: (p.x + v.x) / 2, y: (p.y + v.y) / 2 };
   };
-  const where = (v: VNode) => v.node?.location.path ? (v.node.container ?? "") : "밖: " + (v.node?.location.outside ?? "");
+  const where = (v: VNode) => v.node?.location.path ? (v.node.container ?? "") : "밖: " + (v.node?.location.source?.label ?? v.node?.location.outside ?? "");
   const kindWord: Record<string, string> = {
     function: "fn", method: "method", class: "class", struct: "struct", interface: "trait", enum: "enum", impl: "impl", constructor: "new",
     file: "", folder: "폴더", module: "모듈",

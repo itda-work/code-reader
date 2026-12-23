@@ -53,6 +53,7 @@ describe("no HTML from text", () => {
     const seen = files(src).filter((f) => /\.(svelte|ts|js|html)$/.test(f)).map((f) => relative(src, f));
     expect(seen).toContain("App.svelte");
     expect(seen).toContain("lib/cm/docRender.ts");
+    expect(seen).toContain("lib/cm/hoverRender.ts");
     const bad = seen.filter((f) => f !== self).flatMap((f) => found(readFileSync(join(src, f), "utf8")).map((w) => `${f}: ${w}`));
     expect(bad).toEqual([]);
   });

@@ -19,7 +19,10 @@ $G -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
 
 go build -o $OUT/harness $ROOT/tools/harness
 swiftc -O -module-cache-path $OUT/mc -o $OUT/drive $ROOT/tools/webdrive/drive.swift
-$OUT/harness -v -confirm yes -dist $ROOT/frontend/dist -data $OUT/data $E2E_REPO > $OUT/harness.log 2>&1 &
+# the one .js file is there to be searched; no server is to start for it
+print -r -- '{"version":1,"languageServers":{"typescript":{"command":"/nonexistent/server"}}}' > $OUT/data/settings.json
+: > $OUT/harness.log # there before the first look at it
+$OUT/harness -v -confirm yes -dist ${SCREEN_DIST:-$ROOT/frontend/dist} -data $OUT/data $E2E_REPO > $OUT/harness.log 2>&1 &
 HPID=$!
 trap 'kill $HPID 2>/dev/null || true' EXIT
 export E2E_HPID=$HPID E2E_OUT=$OUT

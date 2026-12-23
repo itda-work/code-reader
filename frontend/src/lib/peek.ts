@@ -1,13 +1,15 @@
 // The peek box: head (`path:line`), a list when there is more than one place,
 // and a small read-only code view of the chosen place. Content comes only from
-// `read` (the app passes backend.readFile, which is repo.Read in the core) and
-// only for places whose path the core confirmed inside the folder; a place
-// outside shows where it is and nothing is read.
+// `read` (the app passes backend.readFile, which is repo.Read in the core, and
+// readOutside for an absolute path) and only for places the core lets open; of
+// any other place outside only where it is is shown and nothing is read.
 import { EditorView } from "@codemirror/view";
 import { makePeekState } from "./cm/editor";
 import { eagerLanguage, languageFor } from "./cm/langs";
 import type { FileData, Location } from "./bridge/types";
 import type { PeekHost } from "./cm/peek";
+import { placeName } from "./cm/hoverRender";
+import { canOpen, placeOf } from "./nav";
 
 export const PEEK_LINES = 14; // the whole box, head included, is at most this many code lines tall
 
@@ -63,6 +65,10 @@ export function followLine(content: string, line: number, text: string): number 
   });
   return best;
 }
+
+/** A place in the narrow list. */
+const rowText = (l: Location) =>
+  l.path ? `${l.path}:${l.start.line}` : l.source ? `밖 · ${l.source.label} · ${l.source.rel}:${l.start.line}` : `밖 · ${l.outside}`;
 
 export class PeekBox implements PeekHost {
   id = ++ids;
@@ -151,7 +157,7 @@ export class PeekBox implements PeekHost {
       const row = document.createElement("div");
       row.className = "cm-peek-row";
       row.dataset.i = String(i);
-      row.textContent = l.path ? `${l.path}:${l.start.line}` : `밖 · ${l.outside}`;
+      row.textContent = rowText(l);
       row.title = row.textContent;
       return row;
     }));
@@ -163,7 +169,7 @@ export class PeekBox implements PeekHost {
   }
 
   private headText(it: Item) {
-    const where = it.loc.path ? `${it.loc.path}:${it.loc.start.line}` : `저장소 밖 · ${it.loc.outside}`;
+    const where = canOpen(it.loc) ? placeName(it.loc) : `저장소 밖 · ${it.loc.outside}`;
     const n = this.items.length > 1 ? ` (${this.index + 1}/${this.items.length})` : "";
     return `${where}${n}${it.stale ? " · 낡음: 그 줄이 사라졌습니다" : ""}`;
   }
@@ -189,9 +195,9 @@ export class PeekBox implements PeekHost {
     const my = ++this.seq;
     this.head.textContent = this.headText(it);
     this.head.classList.toggle("stale", it.stale);
-    const path = it.loc.path;
+    const path = placeOf(it.loc);
     if (!path) {
-      // outside the folder: where it is, nothing read
+      // outside the folder and no library's source: where it is, nothing read
       this.code.style.display = "none";
       this.note.style.display = "";
       this.note.textContent = `저장소 밖이라 내용을 읽지 않습니다: ${it.loc.outside}`;
@@ -202,7 +208,7 @@ export class PeekBox implements PeekHost {
     if (!f || f.kind !== "text") {
       this.code.style.display = "none";
       this.note.style.display = "";
-      this.note.textContent = `읽을 수 없습니다: ${it.loc.path}`;
+      this.note.textContent = `읽을 수 없습니다: ${placeName(it.loc)}`;
       return;
     }
     const lines = f.content.split("\n");
@@ -217,7 +223,7 @@ export class PeekBox implements PeekHost {
       this.head.textContent = this.headText(it);
       this.head.classList.toggle("stale", it.stale);
       const row = this.list.children[this.index] as HTMLElement | undefined;
-      if (row) row.textContent = `${it.loc.path}:${it.loc.start.line}`;
+      if (row) row.textContent = rowText(it.loc);
     }
     this.note.style.display = "none";
     this.code.style.display = "";
@@ -245,7 +251,7 @@ export class PeekBox implements PeekHost {
 
   open() {
     const it = this.current;
-    if (it?.loc.path) this.o.onopen(it.loc);
+    if (it && canOpen(it.loc)) this.o.onopen(it.loc);
   }
 
   /** What the tests read. */

@@ -11,7 +11,9 @@ const scrollEffect = (EditorView.scrollIntoView(0) as unknown as { type: unknown
 const HOLD_MS = 700;
 
 class KeepTop {
-  private anchor: { pos: number; off: number } | null = null;
+  private anchor: { pos: number; off: number; h: number } | null = null;
+  /** the letters change size: what is hidden of the top line grows with it */
+  private scaled = false;
   private holdUntil = 0;
   private stop = () => {
     this.holdUntil = 0;
@@ -19,6 +21,13 @@ class KeepTop {
   private onScroll = () => {
     if (performance.now() >= this.holdUntil) this.record();
   };
+
+  /** Every height is about to change with the size of the letters: hold the line at the top. */
+  hold() {
+    this.holdUntil = performance.now() + HOLD_MS;
+    this.scaled = true;
+    this.correct();
+  }
 
   constructor(readonly view: EditorView) {
     const s = view.scrollDOM;
@@ -62,13 +71,15 @@ class KeepTop {
       const v = this.view;
       if (this.want === "correct" && this.anchor && this.anchor.pos <= v.state.doc.length) {
         const a = this.anchor;
-        const d = v.lineBlockAt(a.pos).top - a.off - this.docY(v);
+        const b = v.lineBlockAt(a.pos);
+        const d = b.top - (this.scaled && a.h ? a.off * (b.height / a.h) : a.off) - this.docY(v);
         if (Math.abs(d) > 0.01) v.scrollDOM.scrollTop += d;
         return;
       }
       const y = this.docY(v);
       const b = v.lineBlockAtHeight(Math.max(0, y));
-      this.anchor = { pos: b.from, off: b.top - y };
+      this.scaled = false;
+      this.anchor = { pos: b.from, off: b.top - y, h: b.height };
     });
   }
 

@@ -80,6 +80,9 @@ export const linkResolver = Facet.define<LinkResolver | null, LinkResolver | nul
 /** Counters for the size test. */
 export const docStats = { renders: 0, renderMs: 0, finds: 0, findMs: 0, blocks: 0 };
 
+/** A block's height before it is measured: a row of prose is about a line of code. Every view has the same letters. */
+const guess = { row: 19 };
+
 class DocWidget extends WidgetType {
   constructor(readonly block: DocBlock) {
     super();
@@ -102,7 +105,7 @@ class DocWidget extends WidgetType {
     return box;
   }
   get estimatedHeight() {
-    return Math.max(1, this.block.text.split("\n").length) * 19 + 8;
+    return Math.max(1, this.block.text.split("\n").length) * guess.row + 8;
   }
   ignoreEvent() {
     return true; // clicks on the prose do not move the selection; CodeView handles code links
@@ -240,7 +243,10 @@ const toggleClicks = ViewPlugin.fromClass(
     width() {
       this.view.requestMeasure({
         read: (v) => v.scrollDOM.clientWidth - (v.dom.querySelector<HTMLElement>(".cm-gutters")?.offsetWidth ?? 0),
-        write: (w, v) => v.contentDOM.style.setProperty("--doc-visible", `${Math.max(200, w)}px`),
+        write: (w, v) => {
+          guess.row = v.defaultLineHeight;
+          v.contentDOM.style.setProperty("--doc-visible", `${Math.max(200, w)}px`);
+        },
       });
     }
     down = (e: MouseEvent) => {
@@ -344,7 +350,7 @@ export const docTheme = EditorView.theme({
     color: "#5d6188",
     cursor: "pointer",
     fontFamily: "-apple-system, sans-serif",
-    fontSize: "11px",
+    fontSize: "calc(11px * var(--code-scale, 1))",
   },
   ".cm-doc-toggle:hover": { color: colors.fg },
   ".cm-doc-toggle-raw": { color: "#8b8fb8" },

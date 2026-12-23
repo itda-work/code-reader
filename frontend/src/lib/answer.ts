@@ -7,13 +7,10 @@
 // it are drawn once and left alone.
 import type { SyntaxNode } from "@lezer/common";
 import type { InlineContext } from "@lezer/markdown";
-import { highlightCode } from "@lezer/highlight";
-import type { Language } from "@codemirror/language";
 import type { CheckedPlace, Place } from "./bridge/types";
 import { findCites, type Cite } from "./cites";
-import { el, Md, md } from "./cm/docRender";
+import { colour, el, Md, md, parseMd } from "./cm/docRender";
 import { languageNamed } from "./cm/langs";
-import { highlight } from "./cm/theme";
 import { linkKind, type DocBlock } from "./doctext";
 import { codeText } from "./trim";
 
@@ -119,14 +116,6 @@ class AnswerMd extends Md {
   }
 }
 
-function colour(pre: HTMLElement, code: string, lang: Language) {
-  const nodes: Node[] = [];
-  highlightCode(code, lang.parser.parse(code), highlight, (text, cls) => {
-    nodes.push(cls ? el("span", cls, text) : document.createTextNode(text));
-  }, () => nodes.push(document.createTextNode("\n")));
-  pre.replaceChildren(...nodes);
-}
-
 /** One text of an answer. */
 export class AnswerView {
   readonly dom = el("div", "cm-doc-prose answer");
@@ -170,13 +159,18 @@ export class AnswerView {
     const t0 = performance.now();
     const src = this.text.slice(this.fixed);
     const m = new AnswerMd(src, this);
-    const tree = answerMd.parse(src);
-    m.define(tree);
+    const tree = parseMd(src, answerMd);
+    if (tree) m.define(tree);
     const old = this.loose;
     this.loose = [];
     const box = document.createDocumentFragment() as unknown as HTMLElement;
     const blocks: SyntaxNode[] = [];
-    for (let c = tree.topNode.firstChild; c; c = c.nextSibling) blocks.push(c);
+    for (let c = tree?.topNode.firstChild; c; c = c.nextSibling) blocks.push(c);
+    if (!tree) {
+      const raw = el("p", "cm-doc-raw", src);
+      box.append(raw);
+      this.loose.push(raw);
+    }
     let cut = 0;
     blocks.forEach((b, i) => {
       const before = box.childNodes.length;

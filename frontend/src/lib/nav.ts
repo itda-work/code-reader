@@ -60,6 +60,15 @@ export function noPicture(lang: Lang, kind: "types" | "modules"): string {
   return w[kind] === null ? `${w.label}의 ${kind === "types" ? "타입" : "모듈"} 그림은 아직 없습니다.` : "";
 }
 
+/** The languages that have a picture of modules, for a sentence. */
+export const PICTURED = Object.values(LANGS).filter((w) => w.modules !== null).map((w) => w.label).join(", ");
+
+/** langOf for a picture of modules: "" also for a language without one. */
+export function picturedLang(path: string): Lang {
+  const lang = langOf(path);
+  return lang && LANGS[lang].modules !== null ? lang : "";
+}
+
 export interface MenuItem {
   label: string;
   keys: string;

@@ -190,7 +190,7 @@ export const overlayTheme = EditorView.theme({
     verticalAlign: "top",
     marginLeft: "2.5ch",
     fontFamily: "-apple-system, sans-serif",
-    fontSize: "11px",
+    fontSize: "calc(11px * var(--code-scale, 1))",
     color: "#7a7c93",
     whiteSpace: "pre",
     userSelect: "none",

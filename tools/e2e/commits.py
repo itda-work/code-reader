@@ -339,8 +339,19 @@ def elsewhere():
     check(texts() > 0, "deleted without being asked twice")
 
     s = begin()
+    # the screen hears of the trust while the menu is open and the first look is still out:
+    # it closed the menu then, now and again
+    s.ev("the answers are slow", """
+const real = window.fetch, gate = {};
+window.__held = {};
+for (const m of ['Trust', 'Changes']) gate[m] = new Promise((r) => (window['__free' + m] = r));
+window.fetch = async (url, o) => { const m = String(url).split('/').pop(), r = await real(url, o); if (gate[m]) { __held[m] = true; await gate[m]; } return r; };
+window.__unhold = () => { window.fetch = real; }; return true""")
     s.ev("trust", "const r = await __t.api('SetTrust', true); return r.error ?? null")
-    s.key("the menu, by its key alone", MENU, f"['none', 'failed'].includes(__t.c().state) && {menu_open} && {kept}", 1)
+    s.wait("the screen asks about it", "__held.Trust")
+    s.key("the menu, by its key alone", MENU, f"__held.Changes && __t.c().scanning && {menu_open}", 1)
+    s.ev("trusted: it stays", f"__freeTrust(); await __t.sleep(200); __t.ok({menu_open} && __cr.lsp().trusted, 'the menu went'); __freeChanges(); __unhold(); return true")
+    s.wait("and when the look is over", f"['none', 'failed'].includes(__t.c().state) && {menu_open} && {kept}")
     s.snap("20-no-repository.png")
     s.key("away", "Escape", LIST, 1)
     s.ev("the scan fails", """

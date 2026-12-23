@@ -12,11 +12,12 @@ ROOT=${0:A:h:h:h}
 RUN=${1:-run-$(date +%Y%m%d-%H%M%S)}
 REV=${2:-a6f6f40}
 OUT=$ROOT/.scratch/aids-off/$RUN
+DIST=${SCREEN_DIST:-$ROOT/frontend/dist} # the built screen
 PY=$ROOT/.scratch/venv/bin/python
 mkdir -p $OUT/tmp $OUT/mc $OUT/old
 export TMPDIR=$OUT/tmp/ CLANG_MODULE_CACHE_PATH=$OUT/mc
 [[ -x $PY ]] || { echo "python venv missing: see docs/reports/1a-shell-and-code-surface.md (준비)"; exit 2; }
-[[ -f $ROOT/frontend/dist/index.html ]] || { echo "frontend not built: run make frontend"; exit 2; }
+[[ -f $DIST/index.html ]] || { echo "frontend not built: run make frontend"; exit 2; }
 
 # the earlier screen, built from the commit with today's node_modules
 git -C $ROOT archive $REV frontend | tar -x -C $OUT/old
@@ -48,7 +49,7 @@ cat > $OUT/steps.json <<'JSON'
 JSON
 
 for side in old new; do
-  dist=$ROOT/frontend/dist
+  dist=$DIST
   [[ $side == old ]] && dist=$OUT/old/dist
   mkdir -p $OUT/$side/data
   $OUT/harness -dist $dist -data $OUT/$side/data $OUT/repo > $OUT/$side/harness.log 2>&1 &

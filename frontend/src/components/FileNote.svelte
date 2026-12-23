@@ -14,10 +14,12 @@
     fileError: string;
     /** the file on its way, "" for none */
     loadingPath: string;
+    /** the folder of the last time, being opened by itself at the start; "" for none */
+    opening: string;
     onpickrepo: () => void;
     onopenrepo: (path: string) => void;
   }
-  let { appName, repo, repoError, recent, file, fileError, loadingPath, onpickrepo, onopenrepo }: Props = $props();
+  let { appName, repo, repoError, recent, file, fileError, loadingPath, opening, onpickrepo, onopenrepo }: Props = $props();
 
   const fmtSize = (n: number) =>
     n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`;
@@ -26,6 +28,9 @@
 {#if !repo}
   <section class="panel">
     <h1>{appName}</h1>
+    {#if opening}
+      <p data-testid="reopening"><span class="spin"></span> 마지막에 보던 폴더를 여는 중: {opening.split("/").pop()}. 기다리지 않고 다른 폴더를 골라도 됩니다.</p>
+    {/if}
     <p>읽을 폴더를 여세요. 앱은 폴더 안의 어떤 파일도 바꾸지 않습니다.</p>
     <p><button onclick={onpickrepo}>폴더 열기…</button> <kbd>⌘O</kbd></p>
     {#if repoError}<p class="error">{repoError}</p>{/if}
@@ -47,13 +52,17 @@
     {:else}
       <h2>파일을 고르세요</h2>
       <p class="keys">
-        <span><kbd>⌘P</kbd> <kbd>⇧⌘O</kbd> 파일 빠른 열기</span>
+        <span><kbd>⌘P</kbd> <kbd>⇧⌘O</kbd> 파일 빠른 열기 · <kbd>⌘E</kbd> 최근 파일</span>
+        <span><kbd>⌘L</kbd> 줄로 가기 (<code>:120</code>, <code>:120:5</code>, <code>core.go:120</code>)</span>
         <span><kbd>⌥⌘O</kbd> 심볼 빠른 열기</span>
         <span><kbd>⌘1</kbd> 파일 트리 (트리에서 다시 누르면 접기)</span>
         <span><kbd>⌘0</kbd> 변경함: 바뀐 것을 선언 단위로 읽기 · <kbd>⇧⌘0</kbd> 기준이나 커밋 고르기</span>
-        <span><kbd>⌘[</kbd> <kbd>⌘]</kbd> 뒤로·앞으로</span>
+        <span><kbd>⌘[</kbd> <kbd>⌘]</kbd> 뒤로·앞으로 · <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd> 이전·다음 탭 · <kbd>⌘W</kbd> 탭 닫기</span>
+        <span><kbd>⌘\</kbd> 지금 파일을 옆 면에 놓기 · <kbd>⌥⌘</kbd>클릭 정의를 옆 면에서 열기</span>
         <span><kbd>⌘F</kbd> 파일 안 찾기 · <kbd>⇧⌘F</kbd> 폴더 본문 검색</span>
         <span><kbd>⌘B</kbd> 또는 <kbd>⌘</kbd>클릭 정의로 · <kbd>⌥⌘B</kbd> 구현 · <kbd>⌥F7</kbd> 사용처 · <kbd>⌘F12</kbd> 개요</span>
+        <span><kbd>F1</kbd> 타입과 설명 · <kbd>⌘6</kbd> 오류 목록 · <kbd>F2</kbd> <kbd>⇧F2</kbd> 다음·이전 오류</span>
+        <span><kbd>⌘+</kbd> <kbd>⌘-</kbd> <kbd>⌃0</kbd> 글자 크기 · <kbd>⌘,</kbd> 설정</span>
       </p>
     {/if}
   </section>
@@ -92,6 +101,9 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+  .keys code {
+    font: 12px ui-monospace, Menlo, monospace;
   }
   .recent {
     list-style: none;

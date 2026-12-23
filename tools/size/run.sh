@@ -18,11 +18,12 @@ python3 -c "import json,sys; s=json.load(open(sys.argv[1])); [x.update(eval=x['e
   $ROOT/tools/size/steps.json $REPO $OUT/steps.json
 # The steps start from the empty state and time the opening; the app opens only
 # folders the user chose, so the repository is in the recent list.
-printf '{"version":1,"recentRepos":["%s"]}\n' $REPO > $OUT/data/settings.json
+printf '{"version":1,"reopen":false,"recentRepos":["%s"]}\n' $REPO > $OUT/data/settings.json
 # Go side alone: time to list the files through the core
 go build -o $OUT/harness $ROOT/tools/harness
 swiftc -O -module-cache-path $OUT/mc -o $OUT/drive $ROOT/tools/webdrive/drive.swift
-$OUT/harness -dist $ROOT/frontend/dist -data $OUT/data > $OUT/harness.log 2>&1 &
+: > $OUT/harness.log # there before the first look at it
+$OUT/harness -dist ${SCREEN_DIST:-$ROOT/frontend/dist} -data $OUT/data > $OUT/harness.log 2>&1 &
 HPID=$!
 trap 'kill $HPID 2>/dev/null || true' EXIT
 for i in {1..100}; do
