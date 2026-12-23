@@ -1,6 +1,6 @@
 # code-reader
 
-에이전트가 쓴 코드를 사람이 읽는 읽기 전용 macOS 앱. Go + Wails v2, 화면은 Svelte와 CodeMirror 6, 언어 서버는 rust-analyzer와 ty. 1단계(읽는 면)를 만드는 중이다.
+에이전트가 쓴 코드를 사람이 읽는 읽기 전용 macOS 앱. Go + Wails v2, 화면은 Svelte와 CodeMirror 6, 언어 서버는 rust-analyzer, ty, gopls, tsc(TypeScript 7), svelteserver. 1단계(읽는 면)를 만드는 중이다.
 
 - 무엇을 왜 만드는지: `docs/PLAN.md`
 - 열린 일(할 일, 결함, 미룬 것, 결정이 필요한 것): GitHub 이슈 `itda-work/code-reader`. 로컬 파일로 관리하지 않는다.
@@ -18,17 +18,20 @@
 ## 코드에서 지킬 것
 
 - 연 저장소는 신뢰하지 않는다. git은 `internal/gitlist`에서만 부르고, 방어 옵션과 환경을 붙이는 `gitlist.Command`로만 만든다. git 객체(작성자, 이력)는 `internal/gitlist/history.go`의 `runHistory`로만 읽고, 그 함수가 신뢰를 확인한다. 쓸 수 있는 git 명령은 `checkArgs`에 적힌 것뿐이다.
-- 파일 내용이 화면에 닿는 문은 셋이다. 지금 내용은 `repo.Read`, 변경함과 커밋의 두 쪽은 `internal/changes`의 `Text`(바인딩 `ChangeText`), 읽음으로 표시할 때 남긴 글은 `ReadText`다. 뒤의 둘은 마지막 훑기의 목록에 있는 경로만 받는다. 화면은 git 객체나 사본을 해시로 부르지 못한다. git 객체의 내용을 읽는 `gitlist.Blob`은 `internal/changes`만 부른다. 작업 트리와의 비교는 Go에서 파일을 읽어 해시한다. 작업 트리를 보는 git 명령(`status`, `diff`, `diff-index`)은 저장소의 필터를 실행하므로 허용 목록에 넣지 않는다. 목록에는 연 폴더 안에 실제로 있다고 확인한 이름만 넣는다.
+- 파일 내용이 화면에 닿는 문은 다섯이다. 지금 내용은 `repo.Read`, 이미지는 `repo.ReadImage`(종류는 앞머리 바이트로 정하고, SVG는 글로만 보인다), 라이브러리의 원문은 `internal/outside`(바인딩 `ReadOutside`), 변경함과 커밋의 두 쪽은 `internal/changes`의 `Text`(바인딩 `ChangeText`), 읽음으로 표시할 때 남긴 글은 `ReadText`다. 변경함의 둘은 마지막 훑기의 목록에 있는 경로만 받는다. 화면은 git 객체나 사본을 해시로 부르지 못한다. git 객체의 내용을 읽는 `gitlist.Blob`은 `internal/changes`만 부른다. 작업 트리와의 비교는 Go에서 파일을 읽어 해시한다. 작업 트리를 보는 git 명령(`status`, `diff`, `diff-index`)은 저장소의 필터를 실행하므로 허용 목록에 넣지 않는다. 목록에는 연 폴더 안에 실제로 있다고 확인한 이름만 넣는다.
+- 저장소 밖의 파일은 `internal/outside`로만 읽는다. 앱이 스스로 찾은 라이브러리 폴더 안의 원문이고, 이 폴더를 연 뒤 언어 서버의 답이 가리킨 것만 연다. 저장소의 글은 그 폴더를 늘리지 못한다. 신뢰를 거두면 닫힌다. 대화, 감시, 사용처 수, 작성자, 보던 자리에 넣지 않는다. 설명 상자의 글은 이 문을 지나지 않고, 상자의 링크는 다른 답이 이미 연 파일만 연다.
 - 변경함의 기준은 사용자가 고를 때만 옮긴다. 읽음 표시 파일(`internal/readmarks`)을 쓸 수 없으면 HEAD로 대신하지 않고 `noBase`로 다시 묻는다.
 - 커밋의 읽음 표시는 옛 해시와 새 해시의 짝이고, 옮긴 행에는 그 파일의 토큰도 넣는다. 작업 트리의 표시, 기준과 섞지 않는다. 고른 커밋은 모두 코어로 보낸다. 이력에 함께 들지 않는 것이 있으면 코어가 거절한다.
 - 읽은 글의 사본은 `internal/readmarks/texts.go`에서만 쓰고 읽고 지운다. 코어가 스스로 읽은 글만 남기고 `chat.Secret`에 걸리는 이름은 남기지 않는다. 이 앱이 만든 꼴의 이름만 지우고 링크를 따라가지 않는다. 사본이 없거나 쓰지 못해도 표시는 그대로다. 화면은 그 글에서 찾은 선언의 해시가 표시에 있고 표시의 기준이 지금 기준일 때만 쓴다. 되돌리기는 화면이 `undo`로 알리고, 돌아온 표시는 코어에서 다시 읽는다.
-- 언어 서버는 `internal/lsp/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 신뢰(`internal/trust`)를 확인한다. 띄울 명령은 앱 설정에서만 정한다.
+- 언어 서버와 `cargo check`는 `internal/lsp/spawn.go`의 `spawnIn`에서만 띄우고, 그 함수가 신뢰(`internal/trust`)를 확인한다. 띄울 명령은 앱 설정에서만 정한다. 연 폴더의 프로그램을 실행하는 명령(`typescript-language-server`, `npx`, `bun` 따위)은 설정에 있어도 거절한다. 저장소가 고른 컴파일러는 `toolchain.go`에서 가려 쓰지 않는다.
+- 화면에 "오류 없음"이라고 쓰지 않는다. 초록과 체크 표시도 쓰지 않는다. 오류의 말은 `frontend/src/lib/problems.ts`의 `verdict`에서만 정하고, 도구가 끝까지 본 것에만 "cargo check 통과"나 "ty가 알린 오류 0"을 쓴다. 모자랄 수 있는 답은 `provisional`과 까닭으로 낮추고, 사용처 수는 "사용처 3+"로 적는다. 찾은 것이 0이면 수를 적지 않는다.
 - Claude Code는 `internal/chat/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 읽기만 하게 하는 옵션과 환경을 모두 붙인다. 질문은 초기화 이벤트가 기대와 맞을 때만 보낸다. 대화로 넘기지 않는 파일의 목록은 `internal/chat/secret.go` 하나다. 앱 데이터 폴더도 거기서 통째로 닫는다.
 - 앱 코드에서 다른 프로그램을 띄우는 곳은 `gitlist`, `lsp/spawn.go`, `chat/spawn.go` 셋뿐이다. cgo는 창을 옮기는 `drag_darwin.go`에만 쓴다(`guard_test.go`가 지킨다).
-- 웹뷰 안의 스크립트는 바인딩을 모두 부를 수 있다고 본다. 신뢰 켜기와 폴더 고르기는 코어가 웹뷰 밖의 시스템 창으로 묻고, `OpenRepo`는 사용자가 고른 폴더만 연다. 내용 보안 정책은 `internal/webpolicy`에만 적는다.
-- 저장소의 글과 AI의 답은 DOM 노드로만 그린다. `innerHTML`류를 쓰지 않는다(`nohtml.test.ts`가 지킨다).
+- 웹뷰 안의 스크립트는 바인딩을 모두 부를 수 있다고 본다. 신뢰 켜기와 폴더 고르기는 코어가 웹뷰 밖의 시스템 창으로 묻고, `OpenRepo`는 사용자가 고른 폴더만 연다. 웹뷰가 부를 수 있는 바인딩의 목록은 `guard_test.go`의 `screenMay`다. 실행할 명령, 글꼴 파일, 최근 폴더를 바꾸는 바인딩은 만들지 않는다. 내용 보안 정책은 `internal/webpolicy`에만 적는다.
+- 저장소의 글과 AI의 답은 DOM 노드로만 그린다. 산문은 `lib/cm/docRender.ts`의 `write`로 넣어 보이지 않는 문자를 드러낸다. `innerHTML`류를 쓰지 않는다(`nohtml.test.ts`가 지킨다).
 - 화면에서 저장소의 글 끝을 자를 때 `/[ \t]+$/` 같은 정규식을 쓰지 않는다. 긴 줄에서 화면이 멈춘다. `frontend/src/lib/trim.ts`를 쓴다.
-- 언어 서버의 답은 후보다. 답에 든 경로는 `repo.Locate`로 확인한 것만 열고, 밖이면 어디인지만 보인다.
+- 언어 서버의 답은 후보다. 답에 든 경로는 `repo.Locate`로 확인한 것과 `internal/outside`를 지나는 것만 열고, 나머지는 어디인지만 보인다.
+- `core.New`는 연 폴더의 디스크를 건드리지 않는다. 답하지 않는 디스크에서도 창은 떠야 한다. 스스로 여는 일은 사용자가 방금 고른 것을 밀어내지 않는다.
 - `internal/`은 Wails를 import하지 않는다. 화면에서 Wails를 아는 곳은 `frontend/src/lib/bridge/wails.ts`뿐이다.
 - 저장소가 지정한 명령을 실행하거나 저장소 밖을 읽을 수 있는 길을 막았다고 말하려면, 막지 않았을 때 실제로 일어나는 것을 먼저 보이는 시험(양성 대조)을 둔다.
 - 코드 면의 글꼴, 줄 높이, 여백을 건드리면 `make typo`를 돌린다.

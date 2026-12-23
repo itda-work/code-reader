@@ -16,7 +16,7 @@
 |---|---|
 | `internal/lsp/servers.go`, `goenv.go`, `anchors.go` | 언어 다섯의 서버, 설정, 환경. 프로젝트마다 파일 하나를 열어 두어 답을 채우고, 채우지 못한 것은 까닭을 말한다 |
 | `internal/lsp/hover.go` | 설명과 같은 이름. 서버마다 다른 꼴을 하나로 만들고 저장소와 홈의 경로를 가린다 |
-| `internal/lsp/check.go`, `cargo.go`, `problems.go` | `cargo check`를 돌려 읽고, 다른 서버에는 오류를 묻는다 |
+| `internal/lsp/check.go`, `cargo.go`, `far.go`, `problems.go` | `cargo check`를 돌려 읽고, 폴더 밖과 빌드 스크립트의 입력이 바뀌는 것을 살피고, 다른 서버에는 오류를 묻는다 |
 | `internal/lsp/toolchain.go` | 저장소가 고른 컴파일러를 알아본다. `cargo check`와 rust-analyzer가 같이 쓴다 |
 | `internal/outside` | 라이브러리 폴더를 프로그램 없이 찾고, 답이 가리킨 원문만 읽는 문 |
 | `internal/places`, `internal/repo/image.go` | 보던 자리, 이미지의 종류와 한도 |
@@ -24,6 +24,7 @@
 | `frontend/src/lib/cm/hover.ts`, `names.ts`, `marks.ts` | 설명 상자, 같은 이름, 괄호 짝과 오류 표시 |
 | `tabs.svelte.ts`, `place.ts`, `keys.ts`, `SidePane.svelte`, `SettingsSheet.svelte`, `ImageView.svelte`, `ProblemList.svelte` | 화면의 뼈대 |
 | `tools/e2e/shell.sh` | 탭, 옆 면, 자리, 키의 화면 시험. 지어낸 답을 쓴다 |
+| `tools/e2e/surface.sh` | 겹친 오류, 늦게 온 설명, 설정의 키, 무거운 이미지의 화면 시험 |
 | `tools/e2e/library.sh` | 실제 언어 서버와 cargo를 화면까지 이은 시험. `make e2e`에 넣었다 |
 
 ## 정한 것
@@ -35,10 +36,19 @@
 - **먼 이동은 정의를 화면 위에서 여섯 줄 아래에 둔다.** 전에는 멀리 있는 자리면 같은 파일이어도 가운데로 왔다.
 - **설명 상자의 링크는 라이브러리의 문을 열지 않는다.** 설명의 글은 주석을 쓴 사람이 만든다. 다른 답이 이미 연 파일이면 누를 수 있고, 아니면 어디인지만 보인다.
 - **더 낮춘 답 둘.** `module.exports`로 내보낸 이름의 사용처, `go.work` 없이 서로 쓰는 Go 모듈의 사용처는 서버가 다 준 것처럼 답하지만 빠진 것이 있다. 확정이 아니라고 말한다.
-- **`typescript-language-server`, `npx`, `npm` 따위는 설정에 적혀 있어도 거절한다.** 저장소가 심은 프로그램을 실행한다.
-- **저장소의 `rust-toolchain.toml`이 컴파일러의 자리를 직접 정하면**, cargo나 rustc가 rustup의 대역일 때 rust-analyzer도 `cargo check`도 돌리지 않고 까닭을 말한다. 도는 중에 그 파일이 생기면 끈다. Homebrew의 rust는 그 파일을 따르지 않으므로 그대로 돈다.
+- **`typescript-language-server`, `npx`, `npm`, `bun`, `deno task`, `uv run` 따위는 설정에 적혀 있어도 거절한다.** 연 폴더의 프로그램이나 적힌 명령을 실행한다. bun은 절대 경로를 주어도 폴더의 `bunfig.toml`에 적힌 것을 먼저 실행해서 모두 막는다. 설정에는 언어 서버의 절대 경로를 적는 것이 원칙이다.
+- **저장소의 `rust-toolchain.toml`이 컴파일러의 자리를 직접 정하면**, (이스케이프한 키, 경로 한 줄짜리 `rust-toolchain` 포함) cargo나 rustc가 rustup의 대역일 때 rust-analyzer도 `cargo check`도 돌리지 않고 까닭을 말한다. 도는 중에 그 파일이 생기면 끈다. Homebrew의 rust는 그 파일을 따르지 않으므로 그대로 돈다.
 - **신뢰를 거두면 서버가 끝나기를 기다리지 않고 라이브러리의 문을 먼저 닫는다.**
-- **대화에 붙는 것**은 마지막으로 글쇠가 있던 면의 파일이다.
+- **대화에 붙는 것**은 마지막으로 글쇠가 있던 면의 파일이다. 본문에 파일을 새로 열면 본문의 것이다.
+- **언어 서버가 프로젝트를 다 읽지 못했으면**(상태 표시줄의 ⚠) 사용처는 모자랄 수 있는 답이다. 깨진 `Cargo.toml`에서 rust-analyzer는 준비됐다고 하면서 0곳을 준다.
+- **git이 무시하는 소스도 언어 서버와 검사가 따라간다.** 생성된 코드가 바뀌면 답도 바뀐다. 폴더마다 항목 2,000개, 합쳐 5,000개까지다. 변경함은 전처럼 무시된 파일을 보지 않는다.
+- **`cargo check`는 폴더 밖의 경로 의존성, 빌드 스크립트의 입력, 잠금 파일의 도장도 2초마다 본다.** 내용은 읽지 않고, 20,000개까지다. 바뀌면 "바뀌기 전 결과"라고 하고, 화면이 물을 때 다시 돈다.
+- **폴더 전체의 답은 보지 못한 crate의 이름을 말한다.** `workspace.exclude`나 두 단계 아래의 crate가 그렇다.
+- **찾지 못한 모듈**: import를 찾지 못한 것은 "설치 안 된 모듈"이 아니라 "찾지 못한 모듈"이라고 한다. 이름이 틀린 것일 수도 있다.
+- **탭이 있는 파일의 자리는 본문 것이다.** 옆 면에서 굴린 자리가 본문의 자리를 덮지 않는다.
+- **옆 면에는 오류를 표시하지 않는다.** 상태 표시줄은 "본문: 오류 1"처럼 어느 파일의 것인지 말한다.
+- **보이지 않는 문자**(방향 바꿈, 폭 없는 문자)는 조판한 주석, 설명 상자, 대화의 답, 오류 글에서도 드러낸다. 복사하면 원래 글이다.
+- **저장하지 못한 설정은 이번 실행에만 쓴다.** 되돌리지 않고 그렇게 말한다.
 
 ## 막은 것과 양성 대조
 
@@ -48,11 +58,14 @@
 |---|---|---|
 | 저장소의 `build.build-dir` 때문에 rust-analyzer가 저장소 안에 산출물을 만듦 | 저장소 안에 폴더가 생김 | `TestRustAnalyzerOutputStaysOut` |
 | rustup만 있는 기기에서 `rust-toolchain.toml`의 `path`가 가리킨 rustc를 rust-analyzer가 실행 | 저장소의 rustc가 실행됨. 처음부터 있을 때와 도는 중에 생길 때 모두 | `TestRustAnalyzerToolchainFile` |
-| 같은 두 가지를 `cargo check`에서 | 같음 | `TestCheckOutputStaysOut`, `TestCheckToolchainFile` |
+| 같은 두 가지를 `cargo check`에서. 이스케이프한 키와 경로 한 줄짜리 `rust-toolchain`도 | 같음 | `TestCheckOutputStaysOut`, `TestCheckToolchainFile`, `TestOwnToolchainForms` |
 | 저장소의 cargo 설정이 고른 rustc, 래퍼 둘, runner, 별칭이 부르는 프로그램 | 저마다 실행됨. 저장소의 `cargo-check`와 자격 증명 도구는 막지 않아도 실행되지 않았다 | `TestCheckConfigOfRepository` |
 | Go의 도구 모음과 모듈 내려받기, 사용자의 `-toolexec`, `GOCACHEPROG`, `gopackagesdriver`, `go.mod`와 `go.sum` 쓰기, 묶음 밖의 텔레메트리 프로세스 | 저마다 일어남 | `TestGoStaysInBounds` |
 | 저장소의 tsserver와 플러그인(vtsls), content mapper(tsc), 타입 내려받기(둘 다) | 저마다 실행됨 | `TestTSRunsNothingOfTheRepository` |
 | `typescript-language-server` | 저장소의 tsserver가 실행됨 | `TestTSLanguageServerRefused` |
+| 설정에 적은 `bun x`, `bun run`, `deno task`, `uv run` | 저장소의 프로그램, 스크립트, 빌드 백엔드가 실행됨. `uv run`은 저장소에 `.venv`도 만듦 | `TestRunnersRunTheFolder` |
+| 작은 이미지로 화면을 멈춤 | 131 KB짜리 JPEG에 22초, 64x64 PNG에 12초와 6.6 GB | `TestImageWork`, `TestImageTexts`, `surface.sh` |
+| 라이브러리를 읽는 중에 신뢰를 거둠 | 늦게 온 원문이 화면에 남음 | `TestReadOutsideWhileTrustGoes`, `shell.sh` |
 | 저장소의 `svelte.config.js`와 svelte 컴파일러 | `isTrusted: true`면 실행됨 | `TestTSRunsNothingOfTheRepository` |
 | `extra-paths`, `replace`, 경로 의존성, tsconfig의 `paths`가 가리킨 폴더 밖의 파일 | 서버의 답이 그 파일을 가리키고, 그 파일은 읽힘 | `TestFolderLeadsOut`, `library.sh`의 `python` |
 | 답이 가리킨 뒤 링크로 바꿔 놓은 파일 | 바꾸기 전에는 읽힘 | `TestReplacedAfterAdmit` |
@@ -117,6 +130,11 @@
 - **실제 앱 창.** 메뉴 막대의 ⌘W, 맥이 F1과 F2를 밝기로 쓰는 설정, 한글 입력 중의 ⌃J, 앱을 껐다 켜기.
 - **큰 저장소.** 새 언어의 서버와 `cargo check`는 작은 표본으로만 보았다. 파일이 만 개를 넘는 TypeScript 저장소, 읽는 데 20초가 넘는 Go 저장소는 재지 않았다.
 - **rustup만 있는 기기.** 가짜 `rustup` 폴더로 시험했다. 거절했을 때 상태 표시줄은 "없음"이라고 하고, 누르면 까닭과 설치할 것이 나온다.
+- **답하지 않는 디스크.** 마지막 폴더가 끊긴 네트워크 드라이브에 있을 때는 코드에 지연을 끼워 흉내 냈다. 지금 연 폴더의 디스크가 죽으면 다른 폴더를 열 때 막힐 수 있다(코드로만 보았다).
+- 8 MB 안에서 크게 풀리는 PNG는 화면을 1.7초까지 멈춘다. 막으려면 푸는 일을 화면 밖으로 옮겨야 한다.
+- git이 무시하는 큰 폴더(항목 2,000개 초과)에서 바뀐 것은 모른다. `cargo check`가 읽은 `.rs`는 폴더의 크기와 상관없이 살핀다.
+- 빌드 스크립트가 git이 무시하는 파일을 읽으면서 `rerun-if-changed`를 적지 않으면 cargo도 앱도 모른다.
+- `uvx`, `node <상대 경로>`, `sh -c`로 감싼 명령은 설정에 적으면 막지 못한다.
 - basedpyright, pyright, pyrefly로 라이브러리의 원문을 여는 것. git 의존성 크레이트와 내려받은 Python 꾸러미를 실제 서버로 여는 것.
 - `.svelte`는 구문 강조가 없고 상태 표시줄에 "일반 글"로 나온다. 문법 꾸러미를 더하는 일은 하지 않았다.
 - `.ts`에서 물은 사용처에는 `.svelte` 안의 것이 없다. 그렇다고 말한다. `.svelte`에서 물으면 둘 다 나온다.
