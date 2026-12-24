@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffLines, matchLines } from "./linediff";
+import { diffLines, lineChanges, matchLines } from "./linediff";
 
 const L = (s: string) => (s ? s.replace(/\n$/, "").split("\n") : []);
 
@@ -99,5 +99,44 @@ describe("diffLines", () => {
     const old = Array.from({ length: 50_000 }, (_, i) => "l" + (i % 100)), now = [...old];
     now[30_000] = "x";
     expect(diffLines(old, now, 1, 1).filter((x) => x.kind !== "same").map((x) => x.oldNo + x.newNo)).toEqual([30_001, 30_001]);
+  });
+});
+
+describe("lineChanges", () => {
+  const apply = (old: string, changes: { from: number; to: number; insert: string }[]) => {
+    let out = "", at = 0;
+    for (const c of changes) {
+      if (c.from < at || c.to < c.from) throw new Error("they cross: " + JSON.stringify(changes));
+      out += old.slice(at, c.from) + c.insert;
+      at = c.to;
+    }
+    return out + old.slice(at);
+  };
+  const of = (old: string, now: string) => lineChanges(old.split("\n"), now.split("\n")).map((c) => [old.slice(c.from, c.to), c.insert]);
+
+  it("is one change for each run, without the letters both sides share", () => {
+    expect(of("a\nb\nc\nd", "a\nx\nb\nc\ny\nd")).toEqual([["", "x\n"], ["", "y\n"]]);
+    expect(of("one()\nb\nfour()", "one(1)\nb\nfour(4)")).toEqual([["", "1"], ["", "4"]]);
+    expect(of("a\nb\nc\nd\ne", "b\nc\ne")).toEqual([["a\n", ""], ["d\n", ""]]);
+    expect([of("a", "a"), of("", ""), of("a\n", "a"), of("a", "a\n"), of("", "a\nb")]).toEqual([[], [], [["\n", ""]], [["", "\n"]], [["", "a\nb"]]]);
+  });
+
+  it("makes the new text of the old one, in made-up texts and past the limits", () => {
+    const r = random(7), pick = (n: number) => Math.floor(r() * n);
+    for (let i = 0; i < 6000; i++) {
+      const line = () => ["", "", "}", "a", "ab", "aba", "가나"][pick(7)], text = () => Array.from({ length: 1 + pick(20) }, line);
+      const old = text();
+      let now = i % 2 ? text() : old.flatMap((l) => [[], [l, line()], [l + "x"]][pick(9)] ?? [l]);
+      if (!now.length) now = [""];
+      const [edits, steps] = i % 3 ? [2000, 1e6] : [pick(4), pick(30)];
+      expect(apply(old.join("\n"), lineChanges(old, now, edits, steps))).toBe(now.join("\n"));
+    }
+  });
+
+  it("past the limits is a single change", () => {
+    const old = Array.from({ length: 5000 }, (_, i) => "l" + i), now = [...old].reverse();
+    const c = lineChanges(["top", ...old, "end"], ["top", ...now, "end"]);
+    expect(c.length).toBe(1);
+    expect(apply(["top", ...old, "end"].join("\n"), c)).toBe(["top", ...now, "end"].join("\n"));
   });
 });

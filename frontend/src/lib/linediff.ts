@@ -81,6 +81,42 @@ export function matchLines(old: string[], now: string[], edits = MAX_EDITS, step
   return toOld;
 }
 
+/** A piece of a text (lines joined by one break) to be replaced: offsets in the old one. */
+export interface Change {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/**
+ * What makes the lines of old those of now: one change for each run of lines
+ * without a pair, without the letters both sides of the run begin and end with.
+ * Past the limits of matchLines it is a single change.
+ */
+export function lineChanges(old: string[], now: string[], edits = MAX_EDITS, steps = MAX_STEPS): Change[] {
+  const out: Change[] = [];
+  let i = 0, j = 0, at = 0; // the first lines not looked at yet, and where i begins
+  const put = (oi: number, nj: number) => {
+    if (oi === i && nj === j) return;
+    // the breaks to the paired lines around belong to it: "" stands for those lines
+    const piece = (lines: string[]) => [...(i ? [""] : []), ...lines, ...(oi < old.length ? [""] : [])].join("\n");
+    const x = piece(old.slice(i, oi)), y = piece(now.slice(j, nj)), max = Math.min(x.length, y.length);
+    let a = 0, b = 0;
+    while (a < max && x.charCodeAt(a) === y.charCodeAt(a)) a++;
+    while (b < max - a && x.charCodeAt(x.length - 1 - b) === y.charCodeAt(y.length - 1 - b)) b++;
+    const from = i ? at - 1 : 0;
+    out.push({ from: from + a, to: from + x.length - b, insert: y.slice(a, y.length - b) });
+  };
+  matchLines(old, now, edits, steps).forEach((o, n) => {
+    if (o < 0) return;
+    put(o, n);
+    for (; i <= o; i++) at += old[i].length + 1;
+    j = n + 1;
+  });
+  put(old.length, now.length);
+  return out;
+}
+
 /**
  * A longest common subsequence of a[pa...] and b[pb...] (E. Myers, "An O(ND)
  * difference algorithm"); null past the limits.

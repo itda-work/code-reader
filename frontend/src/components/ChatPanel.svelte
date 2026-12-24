@@ -2,10 +2,10 @@
   // The conversation at the right (⌃⌥C): questions about the code on screen to
   // the user's own Claude Code, and its answers. What goes along with a
   // question is shown above the field, and each part can be taken out.
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import type { Attached, Backend, Question } from "../lib/bridge/types";
-  import { parts, toolsLine, type Conversation } from "../lib/chat.svelte";
-  import type { AnswerView } from "../lib/answer";
+  import { isLookup, parts, toolName, toolsLine, unansweredWords, type Conversation } from "../lib/chat.svelte";
+  import { FATE_TITLE, type AnswerView } from "../lib/answer";
   import { written } from "../lib/cm/docRender";
   import { dotted } from "../lib/paint";
 
@@ -98,15 +98,73 @@
 
   // stay at the end while an answer grows, unless the reader has gone up
   let stick = true;
+  /**
+   * Where the log was put, not by the reader: its scroll event says nothing of what the reader wants. (It comes later,
+   * and more text can be there by then: the log would seem to have been scrolled up.)
+   */
+  let put = -1;
   onMount(() => {
     const ro = new ResizeObserver(() => {
-      if (stick) log.scrollTop = log.scrollHeight;
+      if (stick) {
+        log.scrollTop = log.scrollHeight;
+        put = log.scrollTop;
+      }
+      look();
     });
     ro.observe(inner);
     ro.observe(log);
     return () => ro.disconnect();
   });
-  const onscroll = () => (stick = log.scrollHeight - log.scrollTop - log.clientHeight < 24);
+  function onscroll() {
+    look();
+    if (Math.abs(log.scrollTop - put) < 1) return;
+    put = -1;
+    stick = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+  }
+
+  // ---- the places of an answer (lib/tour.svelte.ts) ----
+
+  const tour = $derived(chat.tour);
+
+  // a step goes along here, too: the place it went to is in sight, and stays there while the answer grows
+  let gone = untrack(() => chat.tour.steps); // those before the panel was opened are over
+  $effect(() => {
+    if (tour.steps <= gone) return;
+    gone = tour.steps;
+    untrack(() => tick().then(follow));
+  });
+  function follow() {
+    const at = log?.querySelector("[aria-current]");
+    if (!at) return;
+    stick = false;
+    const a = at.getBoundingClientRect(), box = log.getBoundingClientRect();
+    if (a.top < box.top + 8 || a.bottom > box.bottom - 8) log.scrollTop += a.top - box.top - log.clientHeight / 3;
+    put = log.scrollTop;
+  }
+
+  /** The button leaves the focus where it is. */
+  const stay = (e: MouseEvent) => e.preventDefault();
+
+  function placeKey(e: KeyboardEvent, go: () => void) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    e.stopPropagation();
+    go();
+  }
+
+  // ---- a problem whose card is not in sight ----
+
+  const problem = $derived(chat.turns[chat.turns.length - 1]?.problem ?? null);
+  let cardSeen = $state(true);
+  function look() {
+    const card = [...(inner?.querySelectorAll(".card.problem") ?? [])].pop();
+    if (!card) return void (cardSeen = true);
+    const a = card.getBoundingClientRect(), box = log.getBoundingClientRect();
+    cardSeen = a.top < box.bottom - 16 && a.bottom > box.top + 16;
+  }
+  $effect(() => {
+    if (problem) tick().then(() => inner && look());
+  });
 
   /** The answer's own node, which outlives the panel. */
   function hold(node: HTMLElement, view: AnswerView) {
@@ -150,7 +208,7 @@
     <div bind:this={inner}>
       {#if !noticed}
         <div class="card" data-testid="chat-notice">
-          <p>이 기기의 Claude Code를 실행합니다. 질문과, Claude Code가 읽은 파일의 내용이 Anthropic으로 갑니다.</p>
+          <p>이 기기의 Claude Code를 실행합니다. 질문과, Claude Code가 읽은 파일의 내용, 언어 서버의 답이 Anthropic으로 갑니다.</p>
           <button onclick={() => { onnoticed(); focus(); }}>확인</button>
         </div>
       {/if}
@@ -175,15 +233,28 @@
           {#each parts(t.items) as p (p.at)}
             {#if p.kind === "text"}
               <div class="text" use:hold={p.view}></div>
+            {:else if p.kind === "place"}
+              {@const words = `${dotted(p.place.path)}:${p.place.from}${p.place.to > p.place.from ? `-${p.place.to}` : ""}`}
+              {@const go = () => tour.press(t, p.at, -1)}
+              <p class="text shown" data-testid="chat-place">보인 자리
+                {#if p.fate === "gone"}
+                  <span class="cite unknown" title={FATE_TITLE.gone} aria-current={tour.isNow(t, p.at) || undefined}>{words}</span>
+                {:else}
+                  <span class={["cite ok", { changed: p.fate === "changed" }]} role="button" tabindex="0" title={p.fate ? FATE_TITLE.changed : "코드에서 보기"}
+                    aria-current={tour.isNow(t, p.at) || undefined} onclick={go} onkeydown={(e) => placeKey(e, go)}>{words}</span>
+                {/if}
+              </p>
             {:else}
               <details class="tools" data-testid="chat-tools">
                 <summary class={{ denied: p.calls.some((c) => c.state === "denied") }}>{toolsLine(p.calls)}</summary>
                 {#each p.calls as c}
                   <div class={["tool", c.state]} title={dotted(c.note)}>
-                    <span class="name">{c.name === "Read" ? "읽음" : c.name === "Grep" ? "글 찾기" : c.name === "Glob" ? "파일 찾기" : dotted(c.name)}</span>
+                    <span class="name">{dotted(toolName(c))}</span>
                     <span class="target">{dotted(c.target)}</span>
                     {#if c.state === "denied"}<span class="state">거부됨</span>{:else if c.state === "failed"}<span class="state">실패</span>{/if}
                   </div>
+                  {#if c.unanswered}<div class="told" data-testid="chat-unanswered">{unansweredWords(c)}</div>{/if}
+                  {#if isLookup(c) && c.state === "done" && c.note}<div class="told" data-testid="chat-told">{dotted(c.note)}</div>{/if}
                 {/each}
               </details>
             {/if}
@@ -205,6 +276,15 @@
   </div>
 
   <footer>
+    {#if problem && !cardSeen}<p class="warn line" role="status" data-testid="chat-problem-line">{dotted(problem.message)}</p>{/if}
+    <p class="unseen" role="status" data-testid="chat-tour-told">{tour.told}</p>
+    {#if tour.count > 1}
+      <div class="tour" data-testid="chat-tour">
+        <span>{tour.index ? `자리 ${tour.index}/${tour.count}` : `자리 ${tour.count}곳`}</span>
+        <button class="icon" title="이전 자리 (⌥⌘K)" aria-label="이전 자리" onmousedown={stay} onclick={() => tour.step(-1)}>‹</button>
+        <button class="icon" title="다음 자리 (⌥⌘J)" aria-label="다음 자리" onmousedown={stay} onclick={() => tour.step(1)}>›</button>
+      </div>
+    {/if}
     <div class="chips" data-testid="chat-chips">
       {#if attachError}
         <span class="chip warn">붙이지 못함: {dotted(attachError)}</span>
@@ -367,6 +447,19 @@
   .tool.failed .state {
     color: var(--warn);
   }
+  .told {
+    padding-left: 14px;
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--dim);
+    overflow-wrap: anywhere;
+  }
+  .shown {
+    margin: 4px 0 8px;
+    font-size: 12px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
   .wait {
     color: var(--muted);
   }
@@ -389,6 +482,30 @@
   footer {
     padding: 6px 8px 8px;
     border-top: 1px solid var(--panel-border);
+  }
+  .line {
+    margin-bottom: 4px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .unseen {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .tour {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-bottom: 4px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .tour span {
+    margin-right: 4px;
   }
   .chips {
     display: flex;
@@ -543,6 +660,18 @@
     .cite.ok:hover,
     .cite.ok:focus-visible {
       text-decoration-color: var(--accent);
+    }
+    .cite[aria-current] {
+      background: #44475a;
+      border-radius: 3px;
+      box-shadow: 0 0 0 2px #44475a;
+    }
+    .cite.changed::after {
+      content: " 이 자리를 적은 뒤 파일이 바뀌었습니다";
+      display: inline-block;
+      padding-left: 4px;
+      font: 11px -apple-system, sans-serif;
+      color: var(--warn);
     }
     .cite.unknown::after {
       content: " 확인 안 됨";

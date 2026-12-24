@@ -9,9 +9,9 @@ beforeAll(async () => {
   ({ AnswerView } = await import("./answer"));
 });
 
-const hooks = { check: async () => [] as CheckedPlace[], open: () => {} };
-function atOnce(text: string, h: { check: (p: Place[]) => Promise<CheckedPlace[]>; open: (p: CheckedPlace) => void } = hooks) {
-  const v = new AnswerView(h);
+const hooks = { check: async () => [] as CheckedPlace[], open: () => {}, changed: () => {} };
+function atOnce(text: string, h: { check: (p: Place[]) => Promise<CheckedPlace[]>; open: (n: number) => void } = hooks) {
+  const v = new AnswerView({ ...hooks, ...h });
   v.finish(text);
   return v;
 }
@@ -164,13 +164,13 @@ describe("places in an answer", () => {
   const check = async (ps: Place[]): Promise<CheckedPlace[]> =>
     ps.map((p) => {
       const reason = p.path !== "src/a.rs" ? "file" as const : p.to > 20 ? "lines" as const : "" as const;
-      return { ...p, ok: !reason, rel: reason ? "" : p.path, reason };
+      return { ...p, ok: !reason, rel: reason ? "" : p.path, reason, hash: reason ? "" : "h" };
     });
   const settle = () => new Promise((r) => setTimeout(r, 0));
 
   it("can be followed only once the core has found them", async () => {
-    const opened: CheckedPlace[] = [];
-    const v = atOnce("src/a.rs:3-5, src/a.rs:21, src/none.rs:1, ../a.rs:1, /etc/hosts:1, `src/a.rs:9`\n\n```\nsrc/a.rs:4\n```", { check, open: (p) => opened.push(p) });
+    const opened: number[] = [];
+    const v = atOnce("src/a.rs:3-5, src/a.rs:21, src/none.rs:1, ../a.rs:1, /etc/hosts:1, `src/a.rs:9`\n\n```\nsrc/a.rs:4\n```", { check, open: (n) => opened.push(n) });
     const cites = dom(v).all().filter((e) => e.className.startsWith("cite"));
     expect(cites.every((e) => e.className === "cite" && !e.onclick)).toBe(true); // not yet known
     await settle();
@@ -180,13 +180,14 @@ describe("places in an answer", () => {
     ]);
     expect(cites.filter((e) => e.onclick).map((e) => e.textContent)).toEqual(["src/a.rs:3-5", "src/a.rs:9"]);
     cites[0].onclick!();
-    await settle();
-    expect(opened).toEqual([{ path: "src/a.rs", from: 3, to: 5, ok: true, rel: "src/a.rs", reason: "" }]);
+    cites[5].onclick!();
+    expect(opened).toEqual([0, 5]);
+    expect(v.places().map((x) => [x.n, x.place.from, x.place.hash])).toEqual([[0, 3, "h"], [5, 9, "h"]]);
   });
   it("keep the underscores of their path", async () => {
     const asked: string[] = [];
     const v = atOnce("See pkg/__init__.py:12, __init__.py:3-5 and (app/__main__.py:7). **src/__init__.py:1** _src/a.py:2_ __src/b.py:3__ my_mod/a_b.py:4 __init__ a__b__c:1", {
-      check: async (ps) => { asked.push(...ps.map((p) => p.path)); return ps.map((p) => ({ ...p, ok: true, rel: p.path, reason: "" as const })); }, open: () => {},
+      check: async (ps) => { asked.push(...ps.map((p) => p.path)); return ps.map((p) => ({ ...p, ok: true, rel: p.path, reason: "" as const, hash: "h" })); }, open: () => {},
     });
     await settle();
     const all = dom(v).all();
@@ -199,28 +200,46 @@ describe("places in an answer", () => {
   });
   it("are not claimed of a bare word that is no file", async () => {
     const v = atOnce("`localhost:8080` `z-index:3` `Makefile:3` `none.rs:1`", {
-      check: async (ps) => ps.map((p) => ({ ...p, ok: p.path === "Makefile", rel: "", reason: p.path === "Makefile" ? "" as const : "file" as const })), open: () => {},
+      check: async (ps) => ps.map((p) => ({ ...p, ok: p.path === "Makefile", rel: "", hash: "", reason: p.path === "Makefile" ? "" as const : "file" as const })), open: () => {},
     });
     await settle();
     expect(dom(v).all().filter((e) => e.tag === "span").map((e) => [e.textContent, e.className, !!e.title])).toEqual([
       ["localhost:8080", "", false], ["z-index:3", "", false], ["Makefile:3", "cite ok", true], ["none.rs:1", "cite unknown", true]]);
   });
-  it("are checked again when chosen", async () => {
-    let there = true;
-    const opened: CheckedPlace[] = [];
-    const v = atOnce("a.rs:1", { check: async (ps) => ps.map((p) => ({ ...p, ok: there, rel: "a.rs", reason: there ? "" : "lines" })), open: (p) => opened.push(p) });
+  it("say what was found when they were gone to, wherever the text names them", async () => {
+    const v = atOnce("a.rs:1 b.rs:2 a.rs:1", { check: async (ps) => ps.map((p) => ({ ...p, ok: true, rel: p.path, reason: "" as const, hash: "h" })), open: () => {} });
     await settle();
-    const c = dom(v).all().find((e) => e.className === "cite ok")!;
-    there = false;
-    c.onclick!();
+    const all = dom(v).all().filter((e) => e.className.startsWith("cite"));
+    v.tell({ path: "a.rs", from: 1, to: 1 }, "changed");
+    expect(all.map((e) => e.className)).toEqual(["cite ok changed", "cite ok", "cite ok changed"]);
+    expect(v.places().length).toBe(3); // it can still be gone to
+    v.tell({ path: "a.rs", from: 1, to: 1 }, "gone");
+    expect(all.map((e) => [e.className, !!e.onclick, "role" in e.attrs])).toEqual([["cite unknown", false, false], ["cite ok", true, true], ["cite unknown", false, false]]);
+    expect(v.places().map((x) => x.n)).toEqual([1]);
+  });
+  it("keep their numbers and the mark of the reader's place while the text grows", async () => {
+    const v = new AnswerView({ ...hooks, check: async (ps) => ps.map((p) => ({ ...p, ok: true, rel: p.path, reason: "" as const, hash: "h" })) });
+    const now = () => dom(v).all().filter((e) => "aria-current" in e.attrs).map((e) => e.textContent);
+    v.add("a.rs:1 처음\n\nb.rs:2 둘째 ");
+    v.draw();
     await settle();
-    expect(opened).toEqual([]);
-    expect(c.className).toBe("cite unknown");
-    expect(c.onclick).toBe(null);
+    v.setNow(v.places()[1]);
+    expect(now()).toEqual(["b.rs:2"]);
+    for (const c of "이어짐 c.rs:3 \n\n셋째 d.rs:4 끝\n") {
+      v.add(c);
+      v.draw();
+      expect(now()).toEqual(["b.rs:2"]);
+    }
+    v.finish();
+    await settle();
+    expect(now()).toEqual(["b.rs:2"]);
+    expect(v.places().map((x) => [x.n, x.place.path])).toEqual([[0, "a.rs"], [1, "b.rs"], [2, "c.rs"], [3, "d.rs"]]);
+    v.setNow(null);
+    expect(now()).toEqual([]);
   });
   it("are not asked about before their number is whole", async () => {
     const asked: Place[] = [];
-    const v = new AnswerView({ check: async (ps) => { asked.push(...ps); return check(ps); }, open: () => {} });
+    const v = new AnswerView({ check: async (ps) => { asked.push(...ps); return check(ps); }, open: () => {}, changed: () => {} });
     for (const c of "src/a.rs:12 끝") {
       v.add(c);
       v.draw();

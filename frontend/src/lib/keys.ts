@@ -1,7 +1,7 @@
 // The keys of the shell: tabs, the side pane, recent files, going to a line, the
-// size of the letters, the settings, errors, the box with type and docs. The menu
-// 보기 (main.go) names the same keys; a key the page takes (preventDefault) does
-// not reach the menu.
+// size of the letters, the settings, errors, the box with type and docs, the
+// places of an answer. The menu 보기 (main.go) names the same keys; a key the page
+// takes (preventDefault) does not reach the menu.
 //
 // Keys are known by their place on the keyboard (e.code): with a Korean layout
 // e.key is a Hangul letter. Only + = - are looked for by e.key too, because
@@ -34,6 +34,8 @@ export function shellCommand(e: KeyboardEvent): ShellCommand | null {
       if (e.code === "KeyG") return "goto";
       if (e.code === "ArrowLeft") return "focusMain";
       if (e.code === "ArrowRight") return "focusSide";
+      if (e.code === "KeyJ") return "nextPlace";
+      if (e.code === "KeyK") return "prevPlace";
       return null;
     case "C":
       if (e.code === "Tab") return "nextTab";

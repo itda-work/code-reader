@@ -1,9 +1,9 @@
 // The read-only code surface. No caret and no input; selection, copy (⌘C),
 // folding and find (⌘F, no replace) work.
-import { Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, lineNumbers } from "@codemirror/view";
-import { codeFolding, foldEffect, foldedRanges, foldGutter, foldKeymap, forceParsing, syntaxHighlighting, indentUnit } from "@codemirror/language";
-import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
+import { codeFolding, foldEffect, foldedRanges, foldGutter, foldKeymap, forceParsing, syntaxHighlighting, indentUnit, unfoldEffect } from "@codemirror/language";
+import { openSearchPanel, search, searchKeymap, searchPanelOpen } from "@codemirror/search";
 import { docComments } from "./docComments";
 import { indentGuides } from "./indentGuides";
 import { editorTheme, highlight } from "./theme";
@@ -14,8 +14,10 @@ import { minimap } from "./minimap";
 import { peekField, peekTheme } from "./peek";
 import { keepTop } from "./keepTop";
 import { readingMarks } from "./marks";
-import { docTypeset, linkResolver, type LinkResolver } from "./docTypeset";
+import { blocksOf, docTypeset, linkResolver, type LinkResolver } from "./docTypeset";
+import { byHand, picked, setTarget, targetField } from "./target";
 import { unseenSigns } from "./unseen";
+import { lineChanges } from "../linediff";
 
 export const language = new Compartment();
 /** Reading aids that can be switched without a new state. */
@@ -54,6 +56,13 @@ export function setAids(a: Aids): StateEffect<unknown>[] {
   ];
 }
 
+/** ⌘D: the word at the caret. The reader selects it (byHand), which CodeMirror's own does not say. */
+export function selectWord(view: EditorView): boolean {
+  const { main } = view.state.selection, word = main.empty ? view.state.wordAt(main.head) : null;
+  if (word) view.dispatch({ selection: EditorSelection.single(word.from, word.to), userEvent: "select" });
+  return true;
+}
+
 function baseExtensions(): Extension[] {
   return [
     EditorState.readOnly.of(true), // blocks input; also hides "replace" in the find panel
@@ -74,13 +83,14 @@ function baseExtensions(): Extension[] {
     unseenSigns,
     search({ top: true }),
     keymap.of([
-      // going to a line is the app's own (it goes into the history)
-      ...searchKeymap.filter((k) => k.key !== "Mod-Alt-g"),
+      // going to a line is the app's own (it goes into the history); there is one selection, so none is added to it
+      ...searchKeymap.filter((k) => !["Mod-Alt-g", "Mod-d", "Mod-Shift-l"].includes(k.key ?? "")),
+      { key: "Mod-d", run: selectWord },
       ...foldKeymap,
       {
         key: "Mod-a",
         run: (v) => {
-          v.dispatch({ selection: EditorSelection.single(0, v.state.doc.length) });
+          v.dispatch({ selection: EditorSelection.single(0, v.state.doc.length), userEvent: "select" });
           return true;
         },
       },
@@ -89,6 +99,7 @@ function baseExtensions(): Extension[] {
     docComments,
     indentGuides,
     targetField,
+    picked,
     peekField,
     lineEndField,
     markField,
@@ -163,6 +174,7 @@ export function goBack(view: EditorView, line: number, folds: [number, number][]
   view.dispatch({
     // the start of the file is where a selection is that nobody made
     selection: anchor || head ? EditorSelection.single(Math.min(anchor, doc.length), Math.min(head, doc.length)) : undefined,
+    userEvent: "select", // only what the reader selected is kept (CodeView.where)
     effects: [
       ...folds.slice(0, MAX_FOLDS).filter(([a, b]) => a >= 0 && a < b && b <= doc.length).map(([from, to]) => foldEffect.of({ from, to })),
       EditorView.scrollIntoView(at.from, { y: "start", yMargin: 0 }),
@@ -171,22 +183,14 @@ export function goBack(view: EditorView, line: number, folds: [number, number][]
 }
 
 /**
- * Replace the document, keeping the reading line. Only the part that differs
- * is replaced, so CodeMirror's scroll anchor keeps the line at the top where
- * it is to the pixel, also when a block above it changes height. When the
- * line at the top itself changed, it is put back at the top by number.
+ * Replace the document. Only the lines that differ are replaced, each run of
+ * them on its own, so what is selected, painted, folded or open between two of
+ * them stays. The line at the top stays where it is to the pixel, or what took
+ * its place does (keepTop.ts).
  */
 export function replaceDoc(view: EditorView, doc: string) {
-  const old = view.state.doc.toString();
-  const max = Math.min(old.length, doc.length);
-  let a = 0;
-  while (a < max && old.charCodeAt(a) === doc.charCodeAt(a)) a++;
-  let b = 0;
-  while (b < max - a && old.charCodeAt(old.length - 1 - b) === doc.charCodeAt(doc.length - 1 - b)) b++;
-  const keep = topLine(view);
-  const top = view.state.doc.line(keep);
-  view.dispatch({ changes: { from: a, to: old.length - b, insert: doc.slice(a, doc.length - b) } });
-  if (top.to >= a && top.from <= old.length - b) scrollToLine(view, keep);
+  const changes = lineChanges(view.state.doc.toJSON(), doc.split(/\r\n?|\n/)); // as CodeMirror takes a text apart
+  if (changes.length) view.dispatch({ changes });
 }
 
 /** 1-based line and UTF-16 column of a document offset. */
@@ -202,25 +206,6 @@ export function offsetOf(view: EditorView, line: number, col: number): number {
   return Math.min(l.from + Math.max(0, col), l.to);
 }
 
-const setTarget = StateEffect.define<{ from: number; to: number } | null>();
-
-/** The place a jump landed on, marked with a background (no change to metrics). */
-export const targetField = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
-  update(deco, tr) {
-    deco = deco.map(tr.changes);
-    for (const e of tr.effects) {
-      if (e.is(setTarget)) {
-        deco = e.value && e.value.to > e.value.from
-          ? Decoration.set([Decoration.mark({ class: "cm-target" }).range(e.value.from, e.value.to)])
-          : Decoration.none;
-      }
-    }
-    return deco;
-  },
-  provide: (f) => EditorView.decorations.from(f),
-});
-
 /** Mark from..to, select it, and scroll it a few lines below the top. */
 export function reveal(view: EditorView, from: number, to: number) {
   const line = view.state.doc.lineAt(from).number;
@@ -229,6 +214,58 @@ export function reveal(view: EditorView, from: number, to: number) {
     selection: EditorSelection.single(from, to),
     effects: [setTarget.of({ from, to }), EditorView.scrollIntoView(top.from, { y: "start", yMargin: 0 })],
   });
+  keepInSight(view, from);
+}
+
+/** Folds that hide something of the whole lines from..to: a letter, or the line break before them. */
+function foldsOver(state: EditorState, from: number, to: number): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  foldedRanges(state).between(from, to, (a, b) => {
+    if ((a < from && b >= from) || Math.max(a, from) < Math.min(b, to)) out.push({ from: a, to: b });
+  });
+  return out;
+}
+
+/** Whether 1-based lines first..last are on screen from end to end: not folded, not drawn as prose, not under the sticky rows. */
+export function inSight(view: EditorView, first: number, last: number): boolean {
+  const { doc } = view.state;
+  if (first < 1 || last > doc.lines || first > last) return false;
+  const from = doc.line(first).from, to = doc.line(last).to;
+  if (foldsOver(view.state, from, to).length) return false;
+  // of a comment drawn as prose the lines are not seen; painted, it opens and pushes what is below it away
+  const docs = blocksOf(view.state);
+  if (docs?.blocks.some((b) => b.from <= to && b.to >= from && !docs.raw(b))) return false;
+  const s = view.scrollDOM;
+  const top = s.scrollTop - view.documentPadding.top;
+  const cover = view.dom.querySelectorAll(".cm-sticky-row").length * view.defaultLineHeight;
+  return view.lineBlockAt(from).top >= top + cover - 1 && view.lineBlockAt(to).bottom <= top + s.clientHeight + 1;
+}
+
+/**
+ * Go to 1-based lines first..last without selecting them. What the reader has
+ * selected stays (byHand); else the caret goes to the first line.
+ * paint: give them their mark, else no line has it. scroll: bring them into
+ * view, as reveal does. still: not even the caret moves, so a comment that is
+ * open for it and the hover box stay.
+ */
+export function showLines(view: EditorView, first: number, last: number, o: { paint: boolean; scroll: boolean; still?: boolean }) {
+  const { doc } = view.state;
+  const line = Math.max(1, Math.min(first, doc.lines));
+  const from = doc.line(line).from, to = doc.line(Math.max(line, Math.min(last, doc.lines))).to;
+  const top = doc.line(Math.max(1, line - 6));
+  view.dispatch({
+    selection: view.state.field(byHand) || o.still ? undefined : EditorSelection.single(from),
+    effects: [
+      setTarget.of(o.paint ? { from, to, only: true } : null),
+      ...foldsOver(view.state, from, to).map((f) => unfoldEffect.of(f)),
+      ...(o.scroll ? [EditorView.scrollIntoView(top.from, { y: "start", yMargin: 0 })] : []),
+    ],
+  });
+  if (o.scroll) keepInSight(view, from);
+}
+
+/** Once it is laid out: the line at from is on screen. */
+function keepInSight(view: EditorView, from: number) {
   // Six lines of context above suit code; wrapped prose lines (or tall doc
   // blocks) can be many rows each and push the target below the screen.
   // Once laid out, if the target is not on screen, centre it instead. A view
@@ -251,9 +288,7 @@ export function reveal(view: EditorView, from: number, to: number) {
   look(false);
 }
 
-export function clearTarget(view: EditorView) {
-  view.dispatch({ effects: setTarget.of(null) });
-}
+export const finding = (view: EditorView) => searchPanelOpen(view.state);
 
 export function openFind(view: EditorView) {
   view.focus();

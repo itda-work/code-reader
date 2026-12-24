@@ -2,6 +2,7 @@
 // the syntax tree and replaces each one's whole lines with a block widget.
 // A block is shown as it is written (raw) when
 //   - the reader opened it by the mark next to its line number, or
+//   - lines in it are painted (target.ts), until that mark closes it, or
 //   - the selection (a click, a jump, a search result, back/forward) is in it.
 //     While the mouse button is held for a drag, no block changes; the blocks
 //     the selection reached open once the button is let go.
@@ -15,6 +16,7 @@ import { docRanges } from "./docComments";
 import { columns, docstringBody, groupRustLines, stripRustBlock, stripRustLines, trimDocstring, type DocBlock, type SourceLine } from "../doctext";
 import { unseen } from "../paint";
 import { renderPython, renderRust, UNSEEN_MAX } from "./docRender";
+import { setTarget } from "./target";
 import { colors } from "./theme";
 
 /** Is from..to (offsets) alone on its lines (only spaces before and after)? */
@@ -133,8 +135,12 @@ interface DocState {
   manual: number[];
   /** a selection was ever set (the empty one at offset 0 of a new state does not count) */
   placed: boolean;
-  /** while a drag holds the button: the blocks raw when it went down */
-  held: number[] | null;
+  /** while a drag holds the button: the blocks raw when it went down, and whether something was selected since */
+  held: { raw: number[]; moved: boolean } | null;
+  /** start offsets of blocks closed by hand while painted lines hold them open */
+  shut: number[];
+  /** lines that are painted without being selected (target.ts) */
+  aimed: { from: number; to: number } | null;
   deco: DecorationSet;
   marks: RangeSet<GutterMarker>;
   widgets: Map<string, DocWidget>;
@@ -164,13 +170,22 @@ function touches(state: EditorState, b: DocBlock): boolean {
   return state.selection.ranges.some((r) => r.from <= b.to && r.to >= b.from);
 }
 
+function aims(s: Pick<DocState, "aimed">, b: DocBlock): boolean {
+  return !!s.aimed && s.aimed.from <= b.to && s.aimed.to >= b.from;
+}
+
+function isRaw(state: EditorState, s: Omit<DocState, "deco" | "marks">, b: DocBlock): boolean {
+  if (s.manual.includes(b.from)) return true;
+  if (s.held) return s.held.raw.includes(b.from);
+  return !s.shut.includes(b.from) && (aims(s, b) || (s.placed && touches(state, b)));
+}
+
 function build(state: EditorState, s: Omit<DocState, "deco" | "marks">): Pick<DocState, "deco" | "marks"> {
   const decos: Range<Decoration>[] = [];
   const marks: Range<GutterMarker>[] = [];
   const widgets = new Map<string, DocWidget>();
   for (const b of s.blocks) {
-    const byHand = s.manual.includes(b.from);
-    const raw = byHand || (s.held ? s.held.includes(b.from) : s.placed && touches(state, b));
+    const raw = isRaw(state, s, b);
     marks.push(new NumberMark(b.firstLine, b.from, raw).range(b.from));
     if (raw) continue;
     const key = `${b.from}:${b.text}`;
@@ -194,37 +209,61 @@ function find(state: EditorState): DocBlock[] {
 
 export const docField = StateField.define<DocState>({
   create(state) {
-    const base = { blocks: find(state), manual: [], placed: false, held: null, widgets: new Map<string, DocWidget>() };
+    const base = { blocks: find(state), manual: [], placed: false, held: null, shut: [], aimed: null, widgets: new Map<string, DocWidget>() };
     return { ...base, ...build(state, base) };
   },
   update(v, tr) {
-    let { blocks, manual, placed, held } = v;
+    let { blocks, manual, placed, held, shut, aimed } = v;
     let changed = false;
     if (tr.docChanged) {
       manual = manual.map((p) => tr.changes.mapPos(p));
-      if (held) held = held.map((p) => tr.changes.mapPos(p));
+      if (held) held = { ...held, raw: held.raw.map((p) => tr.changes.mapPos(p)) };
+      shut = shut.map((p) => tr.changes.mapPos(p));
+      if (aimed) aimed = { from: tr.changes.mapPos(aimed.from), to: tr.changes.mapPos(aimed.to) };
     }
+    // what is selected in a block by now is to be seen
+    const reached = () => {
+      shut = shut.filter((p) => !blocks.some((b) => b.from === p && touches(tr.state, b)));
+    };
     for (const e of tr.effects) {
       if (e.is(holdBlocks)) {
         // what is drawn when the button goes down stays until it is let go
-        held = e.value ? blocks.filter((b) => !manual.includes(b.from) && v.placed && touches(tr.startState, b)).map((b) => b.from) : null;
+        if (held?.moved) reached();
+        held = e.value ? { raw: blocks.filter((b) => isRaw(tr.startState, v, b)).map((b) => b.from), moved: false } : null;
         changed = true;
       }
+      if (e.is(setTarget)) {
+        const to = e.value?.only ? e.value : null;
+        if (to || aimed) changed = true;
+        aimed = to;
+        shut = [];
+      }
       if (!e.is(toggleRaw)) continue;
-      manual = manual.includes(e.value) ? manual.filter((p) => p !== e.value) : [...manual, e.value];
       changed = true;
+      const b = blocks.find((x) => x.from === e.value);
+      if (b && aims({ aimed }, b)) {
+        // open for the painted lines (and maybe by hand, too): the mark closes it, and opens it again
+        const open = manual.includes(b.from) || !shut.includes(b.from);
+        manual = manual.filter((p) => p !== b.from);
+        shut = open ? [...shut.filter((p) => p !== b.from), b.from] : shut.filter((p) => p !== b.from);
+        continue;
+      }
+      manual = manual.includes(e.value) ? manual.filter((p) => p !== e.value) : [...manual, e.value];
     }
     if (tr.selection) {
       placed = true;
       changed = true;
+      if (held) held = { ...held, moved: true };
+      else reached();
     }
     if (tr.docChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state)) {
       blocks = find(tr.state);
       manual = manual.filter((p) => blocks.some((b) => b.from === p));
+      shut = shut.filter((p) => blocks.some((b) => b.from === p));
       changed = true;
     }
     if (!changed) return v;
-    const next = { blocks, manual, placed, held, widgets: v.widgets };
+    const next = { blocks, manual, placed, held, shut, aimed, widgets: v.widgets };
     const built = build(tr.state, next);
     // keep the old sets when nothing drawn differs (no needless redraw)
     return { ...next, ...built };

@@ -29,6 +29,10 @@
 //   {"key": "cmd+shift+Enter", "until": "<JS expression>", "max": 60}
 //                                                    press a key as the keyboard does (the page gets trusted
 //                                                    events); with "until", again and again until it holds
+//   {"mouse": [["down", x, y], ["drag", x, y], ["up", x, y]]}
+//                                                    press, drag and let go as the mouse does (trusted events);
+//                                                    x and y in page px, numbers or JS expressions. The events tell
+//                                                    of no button held (MouseEvent.buttons is 0): the page's test sets it
 //   {"sleep": 200}
 //   {"snapshot": "name.png"}                             write the web view as PNG into -out
 //   {"log": "text"}
@@ -428,6 +432,27 @@ final class Driver: NSObject, WKNavigationDelegate {
                 }
             }
             again(1)
+        } else if let moves = step["mouse"] as? [[Any]] {
+            let kinds: [String: NSEvent.EventType] = ["down": .leftMouseDown, "drag": .leftMouseDragged, "up": .leftMouseUp]
+            func one(_ i: Int) {
+                guard i < moves.count else { return self.record(step, [:]) }
+                let m = moves[i]
+                guard m.count == 3, let kind = m[0] as? String, let type = kinds[kind] else { return self.finish(ok: false, error: "\(label): unknown mouse step \(m)") }
+                self.web.callAsyncJavaScript("return [\(m[1]), \(m[2])]", arguments: [:], in: nil, in: .page) { res in
+                    guard case .success(let v) = res, let p = v as? [Double] else { return self.finish(ok: false, error: "\(label): mouse \(res)") }
+                    let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: p[0], y: Double(size.height) - p[1]), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: self.window.windowNumber, context: nil, eventNumber: i, clickCount: 1, pressure: kind == "up" ? 0 : 1)!
+                    switch type {
+                    case .leftMouseDown:
+                        self.window.makeFirstResponder(self.web)
+                        self.web.mouseDown(with: e)
+                    case .leftMouseDragged: self.web.mouseDragged(with: e)
+                    default: self.web.mouseUp(with: e)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { one(i + 1) }
+                }
+            }
+            one(0)
         } else if let ms = step["sleep"] as? Double {
             DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000) { self.record(step, [:]) }
         } else if let name = step["snapshot"] as? String {

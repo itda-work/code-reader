@@ -183,8 +183,9 @@ export const readingMarks = [
   dots,
   bracketMatching({ renderMatch }),
   EditorView.theme({
-    ".cm-name-read": { backgroundColor: "#3b4a63" },
-    ".cm-name-write": { backgroundColor: "#5f4249" },
+    // #3b4a63 and #5f4249 over the background; what is selected is seen through them
+    ".cm-name-read": { backgroundColor: "rgba(77, 106, 145, 0.5)" },
+    ".cm-name-write": { backgroundColor: "rgba(149, 90, 93, 0.5)" },
     // letters only: a line under the word, not a background
     ".cm-name-letters": { boxShadow: "inset 0 -1px 0 #7d86a8" },
     ".cm-bracket-pair": { backgroundColor: "#4c4a68", boxShadow: "inset 0 0 0 1px #9a93c9" },

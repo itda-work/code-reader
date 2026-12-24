@@ -18,6 +18,8 @@ export const colors = {
   attr: "#95f38b",
   self: "#c994b1",
   selection: "#44475a",
+  /** lines an answer led to: #1f4468 over the background, and lighter over what the reader has selected */
+  shown: "rgba(12, 116, 199, 0.35)",
   searchMatch: "#5b5f2c",
   searchMatchSelected: "#8a8f3a",
   indentGuide: "#373847",
@@ -78,6 +80,8 @@ export const editorTheme = EditorView.theme(
     ".cm-specialChar": { color: "#ff79c6" },
     // the place a jump landed on: background only, so metrics stay
     ".cm-target": { backgroundColor: "#44475a", borderRadius: "2px" },
+    ".cm-target.cm-target-only": { backgroundColor: colors.shown, borderRadius: "0" },
+    ".cm-picked": { backgroundColor: colors.selection },
     "&.cm-nav-hover .cm-content": { cursor: "pointer" },
   },
   { dark: true },

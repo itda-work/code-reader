@@ -31,6 +31,8 @@
   import RelationPanel from "./components/RelationPanel.svelte";
   import ChatPanel, { type Context as ChatContext } from "./components/ChatPanel.svelte";
   import { Conversation } from "./lib/chat.svelte";
+  import type { Asked, Landed, Landing } from "./lib/tour.svelte";
+  import type { Picked } from "./lib/cm/target";
   import ChangeInbox from "./components/ChangeInbox.svelte";
   import ChangePane from "./components/ChangePane.svelte";
   import FileNote from "./components/FileNote.svelte";
@@ -234,9 +236,9 @@
   const crumbs = $derived(fileOutline?.state === "final" ? symbolPath(fileOutline.symbols, readLine) : []);
 
   /** Lines first..last are on screen: ask what is missing for them. */
-  function onViewport(first: number, last: number) {
+  function onViewport(first: number, last: number, stuck: number[]) {
     readLine = code.readingLine();
-    shownLines = { first, last };
+    shownLines = { first, last, stuck };
     placesLater();
     if (!fileLang || !file || file.outside || trustInfo?.trusted === false || !settledState(curLang)) return;
     const syms = fileOutline?.state === "final" ? fileOutline.symbols : null;
@@ -247,7 +249,7 @@
 
   function refreshOverlays() {
     const r = code?.visibleLines();
-    if (r) onViewport(r.first, r.last);
+    if (r) onViewport(r.first, r.last, code.stuckLines());
   }
 
   let outlineSeq = 0;
@@ -415,7 +417,7 @@
   let sideOpen = $state(false);
   let sideRef = $state<SidePane>();
   let sideFile = $state<FileData | null>(null);
-  let sideAt = $state.raw<{ visible: LineRange | null; selection: Question["selection"] }>({ visible: null, selection: null });
+  let sideAt = $state.raw<{ visible: LineRange | null; stuck: number[]; selection: Picked | null }>({ visible: null, stuck: [], selection: null });
   let sideShare = $state(0.45);
   let mainWidth = $state(0);
   const sideShown = $derived(sideOpen && mainWidth >= NARROW);
@@ -434,6 +436,7 @@
     return sideShown && document.activeElement?.closest(".side-view") ? "side" : "main";
   }
 
+  /** One reads where the keys are, or were last. While they are in the side pane, nothing else makes the main one it (toMain). */
   function onfocusin(e: FocusEvent) {
     const at = e.target as HTMLElement | null;
     if (at?.closest?.(".side-view")) lastPane = "side";
@@ -473,10 +476,17 @@
     untrack(() => code?.setView(paneView));
   });
 
+  /** The main pane is asked for something: it is what one reads from now on, unless the keys are at the side. Said when it is asked, not when it comes. */
+  function toMain() {
+    if (surface() === "main") lastPane = "main";
+  }
+
   function focusMain() {
     if (pane) paneRef?.focus();
     else if (file?.image) picture?.focus();
     else code.focus();
+    if (surface() === "side") (document.activeElement as HTMLElement | null)?.blur(); // a file without text takes no keys
+    toMain();
   }
 
   function focusSide() {
@@ -512,7 +522,7 @@
     if (peekIn === "side") closePeek(false);
     sideOpen = false;
     sideFile = null;
-    sideAt = { visible: null, selection: null };
+    sideAt = { visible: null, stuck: [], selection: null };
     lastPane = "main";
     if (inside) focusMain();
     placesLater();
@@ -582,6 +592,7 @@
       return;
     }
     if (o.side) return beside((p) => p.jump(loc, focusCode));
+    toMain();
     const path = placeOf(loc);
     const top = Math.max(1, loc.start.line - 6);
     const fromLine = file ? code.currentLine() : undefined;
@@ -591,7 +602,6 @@
     } else if (o.via === "name") tabs.keep(path);
     if (file?.path === path) {
       changes.pane = false;
-      lastPane = "main";
       history.jump(place, fromLine, leaving);
       syncNav();
       code.revealRange(loc.start, loc.end);
@@ -977,14 +987,11 @@
 
   // ---- conversation (⌃⌥C) ----
 
-  const chat = new Conversation(backend, (p) => {
-    // a place an answer names, checked just now: its lines get the jump's mark
-    jumpTo({ path: p.rel, start: { line: p.from, col: 0 }, end: { line: p.to, col: Number.MAX_SAFE_INTEGER } });
-  });
+  const chat = new Conversation(backend, { asked, land, say, watch: () => { const at = openSeq; return () => at === openSeq; } });
   let chatSet = $state<ChatPanelState>({ open: false, width: 400, noticed: false });
   let chatRef = $state<ChatPanel>();
-  let shownLines = $state<{ first: number; last: number } | null>(null);
-  let selected = $state<ChatContext["selection"]>(null);
+  let shownLines = $state<{ first: number; last: number; stuck: number[] } | null>(null);
+  let selected = $state.raw<Picked | null>(null);
 
   const chatOpen = $derived(chatSet.open && !!repo);
   // What goes along is of the pane the keys were in last. Under the change pane
@@ -993,13 +1000,87 @@
   const chatFrom = $derived<Pane>(sideShown && lastPane === "side" ? "side" : "main");
   const chatFile = $derived(chatFrom === "side" ? sideFile : pane ? null : file);
   const NOT_TOLD = "저장소 밖 원문은 대화에 붙이지 않습니다";
+  /**
+   * What goes along with a question, decided here only. What the reader selected does wherever it is; what only points
+   * (what a jump came to, a found word), while some of it is in sight or in the rows of the scopes one is in.
+   */
+  function goesAlong({ hand, ...s }: Picked, seen: LineRange | null, stuck: number[]): ChatContext["selection"] {
+    return hand || (seen && s.from <= seen.to && s.to >= seen.from) || stuck.includes(s.from) ? s : null;
+  }
   const chatContext = $derived.by<ChatContext>(() => {
     const f = chatFile;
     if (!f || f.outside) return { path: "", hash: "", visible: null, selection: null };
-    const at = chatFrom === "side" ? sideAt : { visible: shownLines && { from: shownLines.first, to: shownLines.last }, selection: selected };
-    const text = f.kind === "text";
-    return { path: f.path, hash: f.hash, visible: text ? at.visible : null, selection: text ? at.selection : null };
+    if (f.kind !== "text") return { path: f.path, hash: f.hash, visible: null, selection: null };
+    const at = chatFrom === "side" ? sideAt : { visible: shownLines && { from: shownLines.first, to: shownLines.last }, stuck: shownLines?.stuck ?? [], selection: selected };
+    return { path: f.path, hash: f.hash, visible: at.visible, selection: at.selection && goesAlong(at.selection, at.visible, at.stuck) };
   });
+
+  // ---- the places of an answer (lib/tour.svelte.ts) ----
+
+  const selectionKey = () => JSON.stringify(selected);
+
+  function asked(q: Question): Asked {
+    return {
+      main: chatFrom === "main" && !pane, path: file?.path ?? "", top: code.currentLine(),
+      selection: selectionKey(), told: !!q.selection && !!selected?.hand,
+    };
+  }
+
+  /** Something is over the code, beside it or under it, and is what one looks at, wherever the keys are. */
+  const covered = () =>
+    !!(pane || quick || picker || menu || treeMenu || changes.menu || settingsOpen || langDetail || peek || relations.pic || panel || searchOpen || problemsOpen || code.busyOver());
+
+  /** The keys are nowhere, in the conversation or in the code of the main pane: not in the tree, a field, the side pane or whatever else there will be. */
+  function idle(): boolean {
+    const at = document.activeElement;
+    return !at || at === document.body || !!at.closest(".chat") || at.matches(".primary .cm-content");
+  }
+
+  /** Whether a place may come on screen by itself: the reader is where the question was asked, and does nothing else. */
+  const undisturbed = (a: Asked) =>
+    chatOpen && !chat.draft && a.main && !a.told && chatFrom === "main" && idle() && !covered()
+    && (file?.path ?? "") === a.path && code.currentLine() === a.top && selectionKey() === a.selection;
+
+  /**
+   * Bring lines on screen and paint them. This is the one way for a place of an
+   * answer, whoever asks. Nothing is selected, and what is selected stays: it
+   * would go along with the next question. The focus stays, too, and so does the
+   * pane that a question is about, but for a press.
+   */
+  async function land(l: Landing): Promise<Landed> {
+    const { path, from, to, how } = l;
+    const shown = () => file?.kind === "text" && file.path === path && file.hash === l.now;
+    const done = (scroll: boolean): Landed => {
+      const same = file!.hash === l.hash;
+      code.goToLines(from, to, { paint: same, scroll, still: how === "auto" && !scroll });
+      if (how === "press") code.focus();
+      return same ? "here" : "changed";
+    };
+    if (shown() && !pane && !relations.max && !loadingPath && code.linesInSight(from, to)) return done(false);
+    if (how === "auto" && (loadingPath || !undisturbed(l.asked))) return "no";
+    if (shown() && loadingPath) {
+      // a file still on its way was asked for before this
+      openSeq++;
+      loadingPath = "";
+    }
+    const top = Math.max(1, from - 6);
+    const fromLine = file ? code.currentLine() : undefined;
+    const had = document.activeElement !== document.body;
+    if (!shown()) {
+      // looked at again when the file is read, just before it takes the place of the one on screen
+      const ready = (f: FileData) => f.kind === "text" && l.still() && (how !== "auto" || undisturbed(l.asked));
+      if (!(await openFile(path, { line: top, record: false, ready })) || file?.path !== path) return "no";
+    }
+    changes.pane = false;
+    if (relations.max) relations.toggleMax();
+    if (how === "press") lastPane = "main";
+    history.jump({ path, line: top, target: from, col: 0, graph: relations.pic?.view ?? undefined }, fromLine);
+    syncNav();
+    const got = done(true);
+    // the change pane or the picture that had the focus is gone
+    if (had) tick().then(() => document.activeElement === document.body && code.focus());
+    return got;
+  }
 
   function keepChat(to: Partial<ChatPanelState>, save = true) {
     chatSet = { ...chatSet, ...to };
@@ -1215,14 +1296,20 @@
     record?: boolean;
     /** the change pane stays over it */
     under?: boolean;
+    /**
+     * For a place of an answer. Asked when the file is read: false, and what is on screen stays, as it does when it
+     * cannot be read. What was once selected in the file is not again: out of sight, it would go along with a question.
+     */
+    ready?: (f: FileData) => boolean;
   }
 
   let openSeq = 0;
   /** Open a file in the main pane. True when it is on screen. */
-  async function openFile(path: string, { via = "jump", line, again = false, step = false, record = true, under = false }: Opening = {}): Promise<boolean> {
+  async function openFile(path: string, { via = "jump", line, again = false, step = false, record = true, under = false, ready }: Opening = {}): Promise<boolean> {
     if (!repo) return false;
     const my = ++openSeq;
     const fromLine = file ? code.currentLine() : undefined;
+    if (!ready) toMain(); // a place of an answer leaves what one reads as it is (land)
     loadingPath = path;
     let f: FileData;
     try {
@@ -1231,6 +1318,10 @@
       if (my !== openSeq) return false;
       loadingPath = "";
       const why = String((e as Error).message ?? e);
+      if (ready) {
+        say(`열지 못했습니다: ${why}`);
+        return false;
+      }
       if (isOutside(path)) {
         // what is on screen stays
         say(`저장소 밖 원문을 열지 못했습니다: ${why}`);
@@ -1245,13 +1336,18 @@
       return false;
     }
     if (my !== openSeq) return false;
+    if (ready && !ready(f)) {
+      loadingPath = "";
+      return false;
+    }
     keepPlace(); // of the file that is left
     if (!under) changes.pane = false; // what was asked for is the code
     loadingPath = "";
     fileError = "";
     const prev = file;
     const newFile = prev?.path !== f.path;
-    const place = again || step || tabs.has(path) ? seen.get(path) : undefined;
+    let place = again || step || tabs.has(path) ? seen.get(path) : undefined;
+    if (place && ready) place = { ...place, anchor: [1, 0], head: [1, 0] };
     // the file on screen, asked for by its name: one is there already
     const stay = !newFile && line === undefined && prev?.kind === "text";
     const top = stay ? fromLine ?? 1 : line ?? place?.line ?? 1;
@@ -1262,7 +1358,6 @@
     seen.visit(path);
     setGone(path, f.kind === "missing");
     file = f;
-    lastPane = "main"; // it is what one reads now, wherever the focus stayed (the tree)
     syncNav();
     authorsFor(f);
     if (newFile) {
@@ -1563,6 +1658,7 @@
     if (held && !REPEATS.has(c)) return;
     if (settingsOpen && !OVER_SETTINGS.has(c)) return;
     if ((quick || picker || menu || treeMenu) && !OVER_PICKER.has(c)) return;
+    if (c === "nextPlace" || c === "prevPlace") return repo && !changes.menu ? chat.tour.step(c === "nextPlace" ? 1 : -1) : undefined;
     if (c === "settings") {
       if (settingsOpen) return closeSettings();
       quick = picker = menu = treeMenu = null;
@@ -1795,9 +1891,10 @@
       },
       chat: () => ({
         open: chatOpen, set: { ...chatSet }, state: { ...chat.state }, draft: chat.draft, error: chat.error, busy: chat.busy,
+        tour: { count: chat.tour.count, index: chat.tour.index, turn: chat.tour.turn ? chat.turns.findIndex((t) => t === chat.tour.turn) : -1 },
         turns: chat.turns.map((t) => ({
           id: t.id, text: t.text, phase: t.phase, stopped: t.stopped, problem: t.problem?.code ?? null, attached: $state.snapshot(t.attached),
-          items: t.items.map((i) => (i.kind === "text" ? { text: i.view.text, drawn: i.view.dom.textContent } : { ...i.call })),
+          items: t.items.map((i) => (i.kind === "text" ? { text: i.view.text, drawn: i.view.dom.textContent } : { ...$state.snapshot(i.call), fate: i.fate })),
         })),
       }),
       changes: () => ({

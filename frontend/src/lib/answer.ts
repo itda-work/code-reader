@@ -17,8 +17,29 @@ import { codeText } from "./trim";
 export interface AnswerHooks {
   /** Asks the core about places. */
   check(places: Place[]): Promise<CheckedPlace[]>;
-  /** A checked place was chosen. */
-  open(place: CheckedPlace): void;
+  /** The n-th place of the text was chosen, one that was found. */
+  open(n: number): void;
+  /** Places came, or something else is known of them. */
+  changed(): void;
+}
+
+/** What is said at a place after it was gone to. */
+export type Fate = "" | "gone" | "changed";
+/** The words for it, which come with the class (ChatPanel.svelte). */
+export const FATE_TITLE = { gone: "연 폴더에 그 자리가 없습니다", changed: "이 자리를 적은 뒤 파일이 바뀌었습니다. 줄이 밀렸을 수 있어 칠하지 않습니다" };
+
+/**
+ * A place named in a text: what it says, and the how manieth of those that say
+ * the same (the first is 0). Its number among all is no name for it: a text
+ * drawn anew (a link defined at its end) can have more of them before it.
+ */
+export interface Mention {
+  key: string;
+  nth: number;
+}
+interface Named extends Mention {
+  place: Place;
+  span: HTMLElement;
 }
 
 /** Code longer than this stays without colours. */
@@ -130,7 +151,14 @@ export class AnswerView {
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** how long the last drawing took: a long one is not repeated as often */
   private took = 0;
+  /** every place in the text, in its order; the first `kept` are drawn for good */
+  private named: Named[] = [];
+  private kept = 0;
+  /** how often each place was named so far */
+  private times = new Map<string, number>();
+  private now: Mention | null = null;
   private known = new Map<string, CheckedPlace>();
+  private fates = new Map<string, Fate>();
   private waiting = new Map<string, { place: Place; spans: HTMLElement[] }>();
   private asking = false;
 
@@ -152,7 +180,7 @@ export class AnswerView {
     this.text = whole;
     // a link can be defined below its use: then everything is drawn again
     if (!same || /^ {0,3}\[[^\]\n]+\]:/m.test(whole)) this.fixed = 0;
-    if (this.fixed === 0) this.dom.replaceChildren(), (this.loose = []), (this.room = new Room());
+    if (this.fixed === 0) this.dom.replaceChildren(), (this.loose = []), (this.room = new Room()), (this.kept = 0);
     this.draw();
   }
 
@@ -165,6 +193,9 @@ export class AnswerView {
     if (tree) m.define(tree);
     const old = this.loose;
     this.loose = [];
+    this.named.length = this.kept;
+    this.times.clear();
+    for (const x of this.named) this.times.set(x.key, x.nth + 1);
     const box = document.createDocumentFragment() as unknown as HTMLElement;
     const blocks: SyntaxNode[] = [];
     for (let c = tree?.topNode.firstChild; c; c = c.nextSibling) blocks.push(c);
@@ -185,6 +216,7 @@ export class AnswerView {
         const over = !this.done && next && src.indexOf("\n", next.from) >= 0;
         if (over) {
           cut = src.lastIndexOf("\n", next.from) + 1;
+          this.kept = this.named.length;
           Object.assign(this.room, room);
         } else this.loose.push(...([...box.childNodes].slice(before) as ChildNode[]));
       });
@@ -194,45 +226,79 @@ export class AnswerView {
     this.dom.append(box);
     this.fixed += cut;
     this.took = performance.now() - t0;
+    this.hooks.changed();
     this.ask();
+  }
+
+  /** The places that can be gone to, with their numbers. Each has the hash of its file as it was when first looked up. */
+  places(): (Mention & { n: number; place: CheckedPlace })[] {
+    const out: (Mention & { n: number; place: CheckedPlace })[] = [];
+    this.named.forEach(({ key, nth }, n) => {
+      const c = this.known.get(key);
+      if (c?.ok && this.fates.get(key) !== "gone") out.push({ n, key, nth, place: c });
+    });
+    return out;
+  }
+
+  private find = (m: Mention | null) => (m ? this.named.findIndex((x) => x.key === m.key && x.nth === m.nth) : -1);
+
+  /** Its number now, also of one that is gone; -1: the text does not name it. */
+  numberOf(m: Mention): number {
+    return this.find(m);
+  }
+
+  /** The place where the reader is. */
+  setNow(m: Mention | null) {
+    this.named[this.find(this.now)]?.span.removeAttribute("aria-current");
+    this.now = m;
+    this.named[this.find(m)]?.span.setAttribute("aria-current", "true");
+  }
+
+  /** What was found when a place (its path as the core gives it) was gone to: said wherever the text names it. */
+  tell(p: Place, fate: Fate) {
+    for (const [k, c] of this.known) {
+      if (!c.ok || c.rel !== p.path || c.from !== p.from || c.to !== p.to || (this.fates.get(k) ?? "") === fate) continue;
+      this.fates.set(k, fate);
+      for (const x of this.named) if (x.key === k) this.mark(x.span, c);
+    }
   }
 
   /** The node for a place named in the text. */
   cite(text: string, place: Place): HTMLElement {
     const span = el("span", "cite", text);
-    const known = this.known.get(key(place));
+    const k = key(place), nth = this.times.get(k) ?? 0;
+    this.times.set(k, nth + 1);
+    this.named.push({ key: k, nth, place, span });
+    if (this.now?.key === k && this.now.nth === nth) span.setAttribute("aria-current", "true");
+    const known = this.known.get(k);
     if (known) this.mark(span, known);
     // "a.rs:1" at the very end may be on its way to "a.rs:12"
     else if (this.done || !this.text.endsWith(text)) {
-      const w = this.waiting.get(key(place)) ?? { place, spans: [] };
+      const w = this.waiting.get(k) ?? { place, spans: [] };
       w.spans.push(span);
-      this.waiting.set(key(place), w);
+      this.waiting.set(k, w);
     }
     return span;
   }
 
   private mark(span: HTMLElement, c: CheckedPlace) {
-    if (!c.ok) {
+    const fate = this.fates.get(key(c)) ?? "";
+    if (!c.ok || fate === "gone") {
       // `localhost:8080`, `z-index:3`: a bare word is a place only if it is there
       const word = c.reason === "file" && !/[./]/.test(c.path);
       span.className = word ? "" : "cite unknown"; // the words "확인 안 됨" come with the class
-      span.title = word ? "" : c.reason === "lines" ? "이 파일에 그 줄이 없습니다" : "연 폴더에 그 파일이 없습니다";
+      span.title = word ? "" : c.ok ? FATE_TITLE.gone : c.reason === "lines" ? "이 파일에 그 줄이 없습니다" : "연 폴더에 그 파일이 없습니다";
       span.onclick = null;
       span.onkeydown = null;
       span.removeAttribute("role");
       span.removeAttribute("tabindex");
       return;
     }
-    span.className = "cite ok";
-    span.title = "코드에서 보기";
+    span.className = fate ? "cite ok changed" : "cite ok";
+    span.title = fate ? FATE_TITLE.changed : "코드에서 보기";
     span.setAttribute("role", "button");
     span.setAttribute("tabindex", "0");
-    // looked up again: the file may have changed since
-    const go = async () => {
-      const [now] = await this.hooks.check([{ path: c.path, from: c.from, to: c.to }]);
-      if (now?.ok) this.hooks.open(now);
-      else if (now) this.mark(span, now);
-    };
+    const go = () => this.hooks.open(this.named.findIndex((x) => x.span === span));
     span.onclick = go;
     span.onkeydown = (e) => {
       if (e.key !== "Enter" && e.key !== " ") return;
@@ -259,6 +325,9 @@ export class AnswerView {
       }
     });
     this.asking = false;
-    if (got.length) this.ask();
+    if (got.length) {
+      this.hooks.changed();
+      this.ask();
+    }
   }
 }

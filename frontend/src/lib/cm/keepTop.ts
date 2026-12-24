@@ -5,10 +5,21 @@
 // pixel pass, and a block's height is first a guess that is corrected once
 // it is measured; this plugin holds the anchor through those corrections.
 // It does nothing when the reader or a jump scrolled.
+import { type ChangeDesc, MapMode, type Text } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 
 const scrollEffect = (EditorView.scrollIntoView(0) as unknown as { type: unknown }).type;
 const HOLD_MS = 700;
+
+/**
+ * Where the line that begins at pos begins once the text is now. It goes by
+ * its first letter, so what comes in right before it pushes it down, and when
+ * it becomes several lines it is the first of them. When that letter is gone,
+ * it is the first line of what took its place.
+ */
+export function lineAfter(pos: number, changes: ChangeDesc, now: Text): number {
+  return now.lineAt(changes.mapPos(pos, 1, MapMode.TrackAfter) ?? changes.mapPos(pos, -1)).from;
+}
 
 class KeepTop {
   private anchor: { pos: number; off: number; h: number } | null = null;
@@ -37,7 +48,7 @@ class KeepTop {
   }
 
   update(u: ViewUpdate) {
-    if (this.anchor && u.docChanged) this.anchor = { ...this.anchor, pos: u.changes.mapPos(this.anchor.pos, -1) };
+    if (this.anchor && u.docChanged) this.anchor = { ...this.anchor, pos: lineAfter(this.anchor.pos, u.changes, u.state.doc) };
     const scrolled = u.transactions.some((tr) => tr.scrollIntoView || tr.effects.some((e) => (e as unknown as { type: unknown }).type === scrollEffect));
     if (scrolled) {
       this.holdUntil = 0;

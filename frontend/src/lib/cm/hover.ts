@@ -238,6 +238,10 @@ export class HoverBox {
     return "";
   }
 
+  isOpen(view: EditorView): boolean {
+    return hasHoverTooltips(view.state);
+  }
+
   close(view: EditorView): boolean {
     return view.plugin(this.guard)?.drop() ?? false;
   }

@@ -13,7 +13,9 @@ const none = { path: "", secret: false, visible: null, selected: null, bytes: 0,
 
 async function made(over: Partial<Backend>) {
   const { Conversation } = await import("./chat.svelte");
-  return new Conversation({ ...fakeBackend({}), ...over }, () => {});
+  return new Conversation({ ...fakeBackend({}), ...over }, {
+    asked: () => ({ main: true, path: "", top: 1, selection: "null", told: false }), land: async () => "no", say: () => {}, watch: () => () => true,
+  });
 }
 const ev = (turn: number, kind: ChatEvent["kind"], more: Partial<ChatEvent> = {}): ChatEvent => ({ turn, kind, item: 0, ...more });
 
@@ -73,11 +75,35 @@ describe("the conversation on the screen", () => {
   });
   it("puts tool calls that follow each other together", async () => {
     const { parts, toolsLine } = await import("./chat.svelte");
-    const call = (name: string, state = "done") => ({ name, target: "", state, note: "" }) as any;
+    const it = (at: number, name: string, state = "done") => ({ kind: "tool" as const, at, call: { name, target: "", state, note: "" } as any, fate: "" as const });
     const got = parts([
-      { kind: "text", at: 0, view: {} as any }, { kind: "tool", at: 1, call: call("Read") }, { kind: "tool", at: 2, call: call("Grep") },
-      { kind: "tool", at: 3, call: call("Read", "denied") }, { kind: "text", at: 4, view: {} as any }, { kind: "tool", at: 5, call: call("Glob") },
+      { kind: "text", at: 0, view: {} as any }, it(1, "Read"), it(2, "Grep"), it(3, "Read", "denied"), { kind: "text", at: 4, view: {} as any }, it(5, "Glob"),
     ]);
     expect(got.map((p) => (p.kind === "tools" ? toolsLine(p.calls) : p.kind))).toEqual(["text", "읽음 1 · 찾음 1 · 거부 1", "text", "찾음 1"]);
+  });
+  it("names each tool of the reader, and keeps a place that was asked for apart", async () => {
+    const { parts, toolName, toolsLine } = await import("./chat.svelte");
+    const call = (name: string, state = "done", more = {}) => ({ name, target: "", state, note: "", ...more }) as any;
+    const it = (at: number, c: any) => ({ kind: "tool" as const, at, call: c, fate: "" as const });
+    const place = { path: "a.rs", from: 1, to: 2, hash: "h" };
+    const got = parts([
+      it(0, call("callers")), it(1, call("Read")), it(2, call("references")), it(3, call("Read")), it(4, call("show", "done", { place })),
+      it(5, call("show", "failed")), it(6, call("show", "denied")), it(7, call("constructor")),
+    ]);
+    expect(got.map((p) => (p.kind === "tools" ? toolsLine(p.calls) : p.kind))).toEqual(["읽음 2 · 사용처 1 · 부르는 쪽 1", "place", "찾음 1 · 보이기 1 · 거부 1"]);
+    expect([call("callees"), call("definition"), call("constructor")].map(toolName)).toEqual(["부르는 것", "정의", "constructor"]);
+  });
+  it("tells a question that got no answer from one whose answer is empty", async () => {
+    const { parts, toolsLine, unansweredWords } = await import("./chat.svelte");
+    const c = await made({ chatAsk: async () => ({ turn: 1, attached: none }) });
+    await c.ask(q("누가 부르나?"));
+    const calls = [
+      { name: "Read" }, { name: "Read" }, { name: "references" }, { name: "callers", unanswered: "notTrusted" }, { name: "Bash", state: "denied" },
+    ] as const;
+    calls.forEach((x, item) => c.take(ev(1, "tool", { item, tool: { target: "", state: "done", note: "", ...x } })));
+    const [p] = parts(c.turns[0].items);
+    expect(p.kind === "tools" && [toolsLine(p.calls), ...p.calls.map(unansweredWords)]).toEqual(["읽음 2 · 사용처 1 · 답 못 함 1 · 거부 1", "", "", "", "답하지 못함: 신뢰하지 않은 폴더", ""]);
+    expect((["notRunning", "noServer", "failed"] as const).map((unanswered) => unansweredWords({ name: "callers", target: "", state: "done", note: "", unanswered })))
+      .toEqual(["답하지 못함: 언어 서버가 꺼져 있음", "답하지 못함: 언어 서버가 없음", "답하지 못함: 언어 서버가 답하지 않음"]);
   });
 });

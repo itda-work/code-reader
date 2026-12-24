@@ -14,6 +14,7 @@ const keys: Record<string, ShellCommand> = {
   "cmd+Equal": "bigger", "cmd+shift+Equal": "bigger", "cmd+NumpadAdd": "bigger", "cmd+Minus": "smaller", "cmd+NumpadSubtract": "smaller", "ctrl+Digit0": "resetSize",
   "ctrl+alt+KeyB": "definitionSide", "cmd+alt+ArrowLeft": "focusMain", "cmd+alt+ArrowRight": "focusSide",
   F1: "hover", "ctrl+KeyJ": "hover", F2: "nextProblem", "shift+F2": "prevProblem", "cmd+Digit6": "problems",
+  "cmd+alt+KeyJ": "nextPlace", "cmd+alt+KeyK": "prevPlace",
 };
 
 test("every key by its place, whatever letter the layout gives", () => {

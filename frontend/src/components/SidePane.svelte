@@ -6,6 +6,7 @@
   import { onDestroy, tick } from "svelte";
   import type { FileData, HighlightAnswer, HoverAnswer, Location, PlaceFile, RepoImage, ViewSettings } from "../lib/bridge/types";
   import type { LinkAsk } from "../lib/doclinks";
+  import type { Picked } from "../lib/cm/target";
   import { History } from "../lib/history";
   import { isOutside, placeOf, type Spot } from "../lib/nav";
   import { dotted } from "../lib/paint";
@@ -31,7 +32,7 @@
     /** another file, or other text of it */
     onfile: (f: FileData) => void;
     /** scrolled, or something else is selected: what the conversation is about, and where one is reading */
-    onmoved: (s: { visible: { from: number; to: number } | null; selection: { from: number; fromCol: number; to: number; toCol: number } | null }) => void;
+    onmoved: (s: { visible: { from: number; to: number } | null; stuck: number[]; selection: Picked | null }) => void;
     /** the left edge was dragged by dx px */
     onresize: (dx: number) => void;
     onclose: () => void;
@@ -48,7 +49,8 @@
   let canForward = $state(false);
   let seq = 0;
   let visible: { from: number; to: number } | null = null;
-  let selection: { from: number; fromCol: number; to: number; toCol: number } | null = null;
+  let stuck: number[] = [];
+  let selection: Picked | null = null;
   /** where the file was being read when it went from the disk */
   let left: PlaceFile | null = null;
 
@@ -59,7 +61,7 @@
   });
 
   const line = () => (file?.kind === "text" ? code.currentLine() : undefined);
-  const moved = () => onmoved({ visible, selection });
+  const moved = () => onmoved({ visible, stuck, selection });
   function sync() {
     canBack = history.canBack;
     canForward = history.canForward;
@@ -77,7 +79,10 @@
     }
     if (my !== seq) return false;
     const same = file?.path === f.path && file.kind === "text" && f.kind === "text";
-    if (!same) visible = selection = null;
+    if (!same) {
+      visible = selection = null;
+      stuck = [];
+    }
     const changed = file?.hash !== f.hash;
     left = null;
     file = f;
@@ -192,7 +197,7 @@
   <div class="body">
     <div class={["editor", { hidden: file?.kind !== "text" }]}>
       <CodeView bind:this={code} {linkAsk} {hoverAsk} {namesAsk} {onsay} {onnavclick} {onlink} {oncontext}
-        onviewport={(first, last) => { visible = { from: first, to: last }; moved(); }}
+        onviewport={(first, last, rows) => { visible = { from: first, to: last }; stuck = rows; moved(); }}
         onselect={(s) => { selection = s; moved(); }} />
     </div>
     {#if file?.image}

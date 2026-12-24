@@ -112,7 +112,7 @@ export function codeProbe(surface: () => Surface) {
       const doc = v.state.doc.toString();
       const from = doc.indexOf(a), to = doc.indexOf(b, from) + b.length;
       if (from < 0 || to < from) return null;
-      v.dispatch({ selection: { anchor: from, head: to } });
+      v.dispatch({ selection: { anchor: from, head: to }, userEvent: "select" });
       return v.state.sliceDoc(from, to).length;
     },
     /** Coordinates of a drawn element, for real clicks. */

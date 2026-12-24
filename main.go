@@ -83,6 +83,10 @@ func viewMenu(send func(command string)) *menu.Menu {
 	add("이전 오류", "prevProblem", keys.Shift("f2"))
 	add("오류 목록", "problems", keys.CmdOrCtrl("6"))
 	m.AddSeparator()
+	place := func(key string) *keys.Accelerator { return keys.Combo(key, keys.CmdOrCtrlKey, keys.OptionOrAltKey) }
+	add("답의 다음 자리", "nextPlace", place("j"))
+	add("답의 이전 자리", "prevPlace", place("k"))
+	m.AddSeparator()
 	add("크게", "bigger", keys.CmdOrCtrl("+"))
 	add("작게", "smaller", keys.CmdOrCtrl("-"))
 	add("기본 크기", "resetSize", keys.Control("0"))

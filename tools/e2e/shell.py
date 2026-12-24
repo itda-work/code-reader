@@ -767,7 +767,7 @@ def together():
         s.key(f"to {b}", "Enter", f"__cr.state().path === '{b}'", 1)
     # the conversation is about the file that was opened last
     s.key("to the side", "alt+cmd+ArrowRight", "__s.focus() === 'side' && __cr.shell().chat.path === 'src/lid.py'", 1)
-    s.ev("a press in the tree", "if (!__s.row('src/cup.rs')) { __s.press(__s.row('src')); await __s.sleep(50); } __s.press(__s.row('src/cup.rs')); await __s.until(() => __cr.state().path === 'src/cup.rs', 'cup'); await __s.sleep(200); const c = __cr.shell().chat; __s.is([c.path, c.visible.from], ['src/cup.rs', __cr.state().line], 'chat'); return true")
+    s.ev("a press in the tree", "if (!__s.row('src/cup.rs')) { __s.press(__s.row('src')); await __s.sleep(50); } __s.row('src/cup.rs').focus(); __s.press(__s.row('src/cup.rs')); await __s.until(() => __cr.state().path === 'src/cup.rs', 'cup'); await __s.sleep(200); const c = __cr.shell().chat; __s.is([c.path, c.visible.from], ['src/cup.rs', __cr.state().line], 'chat'); return true")
     s.key("control: to the side again", "alt+cmd+ArrowLeft", "__s.focus() === 'code'", 1)
     s.key("to the side", "alt+cmd+ArrowRight", "__s.focus() === 'side' && __cr.shell().chat.path === 'src/lid.py'", 1)
     # files that go and come back (another branch, and back)

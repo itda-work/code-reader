@@ -15,11 +15,12 @@
   import type { Location } from "../lib/bridge/types";
   import { eagerLanguage, languageFor } from "../lib/cm/langs";
   import {
-    clearTarget, foldsOf, goBack, language, lettersChanged, lineCol, makeState, makeView, offsetOf, openFind, parseShown, replaceDoc, reveal, scrollToLine,
-    setAids, topLine, type Aids,
+    finding, foldsOf, goBack, inSight, language, lettersChanged, lineCol, makeState, makeView, offsetOf, openFind, parseShown, replaceDoc, reveal, scrollToLine,
+    setAids, showLines, topLine, type Aids,
   } from "../lib/cm/editor";
   import { HoverBox } from "../lib/cm/hover";
   import { setProblems as markProblems } from "../lib/cm/marks";
+  import { byHand, type Picked } from "../lib/cm/target";
   import { SameNames } from "../lib/cm/names";
   import { langOf, type Spot } from "../lib/nav";
   import type { Shown } from "../lib/inlays";
@@ -31,8 +32,8 @@
     onnavclick?: (at: Spot, side: boolean) => void;
     /** Right-click on the code. */
     oncontext?: (at: Spot, x: number, y: number) => void;
-    /** Lines first..last are on screen (after scrolling settles, a new file, new text). */
-    onviewport?: (first: number, last: number) => void;
+    /** Lines first..last are on screen (after scrolling settles, a new file, new text), and over them the first lines of the scopes one is in. */
+    onviewport?: (first: number, last: number, stuck: number[]) => void;
     /** A use count at the end of a line was clicked: the declaration's name is at `at`. */
     onuses?: (at: Spot) => void;
     /** A link in a doc comment or in the hover box was clicked; its place can be opened (canOpen), also outside the folder. side: with ⌥⌘. */
@@ -40,7 +41,7 @@
     /** Asks where a code link in a doc comment goes. */
     linkAsk?: LinkAsk;
     /** The selection changed (null: nothing is selected). */
-    onselect?: (s: { from: number; fromCol: number; to: number; toCol: number } | null) => void;
+    onselect?: (s: Picked | null) => void;
     /** Asks what the name at a place is (Backend.hover); null: nobody to ask. */
     hoverAsk?: (path: string, line: number, col: number) => Promise<HoverAnswer | null>;
     /** Asks where else the name at a place is (Backend.highlights). */
@@ -55,13 +56,14 @@
   }: Props = $props();
   const watchSelection = EditorView.updateListener.of((u) => {
     if (u.selectionSet || u.docChanged) tellSelection();
+    if (u.heightChanged || u.viewportChanged) viewportMoved();
   });
   let toldSelection = "";
   function tellSelection() {
     if (!view) return;
     const s = view.state.selection.main;
     const a = lineCol(view, s.from), b = lineCol(view, s.to);
-    const now = s.empty ? null : { from: a.line, fromCol: a.col, to: b.line, toCol: b.col };
+    const now = s.empty ? null : { from: a.line, fromCol: a.col, to: b.line, toCol: b.col, hand: view.state.field(byHand) };
     const said = JSON.stringify(now);
     if (said === toldSelection) return;
     toldSelection = said;
@@ -88,13 +90,27 @@
   });
 
   let viewTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Tell the parent what is on screen, once scrolling pauses. */
-  function viewportLater(ms = 80) {
+  let toldView = "";
+  /** Tell the parent what is on screen, once scrolling pauses. unlessTold: only when it is not what was told last. */
+  function viewportLater(ms = 80, unlessTold = false) {
     clearTimeout(viewTimer);
     viewTimer = setTimeout(() => {
+      viewTimer = undefined;
       const r = visibleLines();
-      if (r) onviewport?.(r.first, r.last);
+      if (!r) return;
+      const stuck = stuckLines(), now = JSON.stringify([r, stuck]);
+      if (unlessTold && now === toldView) return;
+      toldView = now;
+      onviewport?.(r.first, r.last, stuck);
     }, ms);
+  }
+  /**
+   * Something opened, closed or was laid out, maybe without scrolling. Who is
+   * told may ask and draw, which can come back here: so the same is not told
+   * twice, and what is to be told already is not put off.
+   */
+  function viewportMoved() {
+    if (viewTimer === undefined) viewportLater(80, true);
   }
 
   let host: HTMLDivElement;
@@ -323,9 +339,15 @@
     const s = view.scrollDOM.getBoundingClientRect();
     const top = s.top - view.documentTop;
     const doc = view.state.doc;
-    const first = doc.lineAt(view.lineBlockAtHeight(Math.max(0, top)).from).number;
+    // a pixel in, at both ends: a line that ends where the screen begins is not seen
+    const first = doc.lineAt(view.lineBlockAtHeight(Math.max(0, top + 1)).from).number;
     const last = doc.lineAt(view.lineBlockAtHeight(Math.max(0, top + s.height - 1)).from).number;
     return { first, last };
+  }
+
+  /** The lines that the sticky scope rows show. */
+  export function stuckLines(): number[] {
+    return view ? [...view.dom.querySelectorAll<HTMLElement>(".cm-sticky-row")].map((e) => Number(e.dataset.line)) : [];
   }
 
   /** The line one is reading: the first one below the sticky scope rows. */
@@ -380,7 +402,7 @@
   export function selectLineAt(at: Spot) {
     if (!view || !view.state.selection.main.empty) return;
     const l = view.state.doc.lineAt(offsetOf(view, at.line, at.col));
-    view.dispatch({ selection: { anchor: l.from, head: l.to } });
+    view.dispatch({ selection: { anchor: l.from, head: l.to }, userEvent: "select" });
   }
 
   export function currentLine(): number {
@@ -403,6 +425,19 @@
     parseShown(view);
   }
 
+  /** Whether 1-based lines first..last are on screen from end to end. */
+  export function linesInSight(first: number, last: number): boolean {
+    return !!view && !!shownPath && inSight(view, first, last);
+  }
+
+  /** Go to lines without selecting them (showLines in lib/cm/editor.ts). */
+  export function goToLines(first: number, last: number, o: { paint: boolean; scroll: boolean; still?: boolean }) {
+    if (!view) return;
+    if (o.scroll) aimed = null;
+    showLines(view, first, last, o);
+    parseShown(view);
+  }
+
   /** Put the caret at a place without scrolling (back/forward to a jump). */
   export function placeCaret(at: Spot) {
     if (!view) return;
@@ -413,7 +448,8 @@
   /** Where the file is being read, null when no text is shown. */
   export function where(): PlaceFile | null {
     if (!view || !shownPath) return null;
-    const s = view.state.selection.main;
+    // of what only points the place is kept, not that it was selected
+    const main = view.state.selection.main, s = view.state.field(byHand) ? main : { anchor: main.from, head: main.from };
     const at = (pos: number): [number, number] => {
       const l = lineCol(view!, pos);
       return [l.line, l.col];
@@ -455,13 +491,14 @@
     return !!view && hover.close(view);
   }
 
+  /** The field to find in this file, or the hover box, is open. */
+  export function busyOver(): boolean {
+    return !!view && (finding(view) || hover.isOpen(view));
+  }
+
   /** Where the selection begins. */
   export function selectionStart(): Spot | null {
     return view ? lineCol(view, view.state.selection.main.from) : null;
-  }
-
-  export function clearMark() {
-    if (view) clearTarget(view);
   }
 
   export function find() {
