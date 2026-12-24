@@ -78,6 +78,11 @@ func TestAllowList(t *testing.T) {
 		{"blame", "--no-textconv", "--porcelain", "--contents", "-", someHash, "--", "a.rs"},       // work tree text
 		{"blame", "--textconv", "--no-textconv", "--porcelain", someHash, "--", "a.rs"},            //
 		{"blame", noIgnoreRevs, noIgnoreRevs, "--no-textconv", "--porcelain", someHash, "--", "a"}, //
+		{"-c", "core.precomposeUnicode=false", "log"},
+		{"-c", "core.precomposeUnicode=false"},
+		{"-c", "core.precomposeUnicode=false", "blame", "--no-textconv", "--porcelain", "HEAD", "--", "a.rs"},
+		{"-c", "core.precomposeUnicode=true", "blame", "--no-textconv", "--porcelain", someHash, "--", "a.rs"},
+		{"-c", "core.fsmonitor=x", "blame", "--no-textconv", "--porcelain", someHash, "--", "a.rs"},
 		// these put work tree files through the repository's filters
 		{"status", "--porcelain"}, {"diff", "--no-ext-diff"}, {"diff-files", "--raw", "-z"}, {"ls-files", "-m", "-z"},
 		{"diff-index", "--raw", "-z", "--no-renames", "--ignore-submodules=all", someHash, "--"},
@@ -91,6 +96,14 @@ func TestAllowList(t *testing.T) {
 		append(slices.Clone(moreLogArgs), "HEAD", "--"), append(slices.Clone(moreLogArgs), someHash, "--", "a.rs"),
 		append(logOf(101), someHash, "--"), append(logOf(10_000), someHash, "--"), append(logOf(-1), someHash, "--"),
 		{"log", "-z", "--format=%G?", someHash, "--"},
+		append(slices.Clone(messageArgs), someHash), append(slices.Clone(messageArgs), "HEAD", "--"), append(slices.Clone(messageArgs), someHash[:12], "--"),
+		append(slices.Clone(messageArgs), someHash, "--", "a.rs"), append(slices.Clone(messageArgs), "-p", someHash, "--"),
+		append(slices.Clone(messageArgs), "--show-signature", someHash, "--"), append(slices.Clone(messageArgs), someHash, someHash, "--"),
+		{"log", "-n", "2", "--no-show-signature", "--encoding=UTF-8", "--format=%B", someHash, "--"},
+		{"log", "-n", "1", "--encoding=UTF-8", "--format=%B", someHash, "--"},
+		{"log", "-n", "1", "--no-show-signature", "--format=%B", someHash, "--"},
+		{"log", "-n", "1", "--no-show-signature", "--encoding=UTF-8", "--format=%G?", someHash, "--"},
+		{"log", "-n", "1", "--no-show-signature", "--encoding=UTF-8", "--format=%B%(trailers)", someHash, "--"},
 		{"check-attr", "-z", "--stdin", "-a"}, {"check-attr", "filter", "a.rs"}, append(slices.Clone(checkAttrArgs), "a.rs"),
 	}
 	for _, args := range refused {
@@ -104,9 +117,10 @@ func TestAllowList(t *testing.T) {
 	history := [][]string{
 		revParseHead, revParseShallow,
 		{"blame", "--no-textconv", "--porcelain", someHash, "--", "a.rs"},
+		{"-c", "core.precomposeUnicode=false", "blame", noIgnoreRevs, "--no-textconv", "--porcelain", someHash, "--", "a.rs"},
 		{"blame", noIgnoreRevs, "--no-textconv", "--porcelain", someHash, "--", ":(top)a.rs"},
 		{"ls-tree", "-r", "-z", someHash}, {"cat-file", "blob", someHash}, sparseArgs, checkAttrArgs, oddFilterArgs,
-		append(logOf(100), someHash, "--"), append(logOf(1000), someHash, "--"),
+		append(logOf(100), someHash, "--"), append(logOf(1000), someHash, "--"), append(slices.Clone(messageArgs), someHash, "--"),
 		{"cat-file", "blob", strings.Repeat("ab", 32)}, // a SHA-256 repository
 	}
 	untrusted := trust.NewStore(filepath.Join(base, "other-data"))

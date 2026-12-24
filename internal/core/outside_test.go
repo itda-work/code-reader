@@ -217,6 +217,13 @@ func TestOutsideStaysOutside(t *testing.T) {
 			}
 			return "a text"
 		},
+		"ChangeReasons": func(p string) string {
+			v, err := c.ChangeReasons(set.ID, p, f.Hash, "", []changes.Hunk{{NewFrom: 1, NewTo: 1}})
+			if err != nil || v.State != changes.OK {
+				return ""
+			}
+			return "reasons"
+		},
 		"ReadText": func(p string) string {
 			v, err := c.ReadText(set.ID, p, "")
 			if err != nil || v == nil {

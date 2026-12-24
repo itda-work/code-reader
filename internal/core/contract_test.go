@@ -61,6 +61,7 @@ func TestAnswersMatchTypes(t *testing.T) {
 	for name, v := range map[string]any{
 		"CommitRow": changes.CommitRow{}, "ChangedFile": changes.File{}, "ChangeSet": changes.Set{},
 		"ChangeSides": changes.Sides{}, "ReadMark": readmarks.Mark{},
+		"Hunk": changes.Hunk{}, "ChangeReasons": changes.Reasons{}, "HunkReasons": changes.HunkReasons{}, "CommitReason": changes.CommitText{}, "TestReason": changes.NewTest{},
 		"keptTexts": changes.Kept{}, // written where it is given
 		"AppInfo":   AppInfo{}, "FileData": OutsideFile{}, "OutsideSource": outside.Source{}, "RepoImage": repo.Image{},
 		"LangStatus": lsp.Status{}, "Answer": lsp.Answer{}, "HoverAnswer": lsp.HoverAnswer{}, "Highlight": lsp.Highlight{}, "HighlightAnswer": lsp.HighlightAnswer{},

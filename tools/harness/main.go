@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/itda-work/code-reader/internal/author"
+	"github.com/itda-work/code-reader/internal/changes"
 	"github.com/itda-work/code-reader/internal/chat"
 	"github.com/itda-work/code-reader/internal/core"
 	"github.com/itda-work/code-reader/internal/fonts"
@@ -381,6 +382,14 @@ func main() {
 			return c.CommitChanges(commits)
 		case "ChangeText":
 			return c.ChangeText(num(0), str(1))
+		case "ChangeReasons":
+			var hunks []changes.Hunk
+			if len(args) > 4 {
+				if err := json.Unmarshal(args[4], &hunks); err != nil {
+					return nil, err
+				}
+			}
+			return c.ChangeReasons(num(0), str(1), str(2), str(3), hunks)
 		case "ReadMarks":
 			var paths []string
 			if len(args) > 1 {

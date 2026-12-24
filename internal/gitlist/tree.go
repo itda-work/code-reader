@@ -18,11 +18,13 @@ import (
 // ls-files then keep to it.
 
 var (
-	lsTreeArgs    = []string{"ls-tree", "-r", "-z"} // + commit
-	catBlobArgs   = []string{"cat-file", "blob"}    // + object
-	sparseArgs    = []string{"ls-files", "-v", "-z"}
-	logArgs       = logOf(MaxCommits)  // + commit, --
-	moreLogArgs   = logOf(MoreCommits) // + commit, --
+	lsTreeArgs  = []string{"ls-tree", "-r", "-z"} // + commit
+	catBlobArgs = []string{"cat-file", "blob"}    // + object
+	sparseArgs  = []string{"ls-files", "-v", "-z"}
+	logArgs     = logOf(MaxCommits)  // + commit, --
+	moreLogArgs = logOf(MoreCommits) // + commit, --
+	// the message alone: -p would run textconv, %G? and --show-signature gpg
+	messageArgs   = []string{"log", "-n", "1", "--no-show-signature", "--encoding=UTF-8", "--format=%B"} // + commit, --
 	checkAttrArgs = []string{"check-attr", "-z", "--stdin", "filter", "text", "eol", "working-tree-encoding", "ident"}
 	// filters whose name is a word check-attr also uses for "none"
 	oddFilterArgs = []string{"config", "-z", "--name-only", "--get-regexp", `^filter\.(unset|unspecified)\.`}
@@ -174,6 +176,18 @@ func Commits(ctx context.Context, store *trust.Store, folder, head string, more 
 		list = append(list, LogEntry{Hash: f[0], Parents: strings.Fields(f[1]), Time: at, Author: f[3], Subject: f[4]})
 	}
 	return list, nil
+}
+
+// maxMessage is how long a message may be to be read.
+const maxMessage = 64 << 10
+
+// Message is the whole message of one commit, ErrTooBig when it is longer than
+// maxMessage. It is as the repository has it, with the mail addresses in it, and
+// must be cleaned before it is shown. Only internal/changes may call it (a test
+// in internal/core holds this), for commits it found itself.
+func Message(ctx context.Context, store *trust.Store, folder, commit string) (string, error) {
+	out, err := ask(ctx, store, folder, append(append([]string{}, messageArgs...), commit, "--"), nil, maxMessage)
+	return string(out), err
 }
 
 // Blob is the content of the object id, ErrTooBig when it is longer than max.

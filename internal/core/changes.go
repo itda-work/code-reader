@@ -72,6 +72,17 @@ func (c *Core) ChangeText(set int, path string) (changes.Sides, error) {
 	return b.Text(context.Background(), set, path)
 }
 
+// ChangeReasons gives what was written with the changes hunks of path: the
+// messages of the commits that wrote their lines and the names of new tests.
+// This is the only way the message of a commit reaches the screen.
+func (c *Core) ChangeReasons(set int, path, token, name string, hunks []changes.Hunk) (changes.Reasons, error) {
+	b, err := c.changeInbox()
+	if err != nil {
+		return changes.Reasons{}, err
+	}
+	return b.Reasons(context.Background(), set, path, token, name, hunks)
+}
+
 // ReadText gives the text of a file of the last Changes as it was when its
 // declaration key was last marked read; nil when it is not kept.
 func (c *Core) ReadText(set int, path, key string) (*string, error) {

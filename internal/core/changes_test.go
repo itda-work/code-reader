@@ -70,6 +70,47 @@ func TestChangeInbox(t *testing.T) {
 	}
 }
 
+// What was written with a change: only with a folder, with trust and for a file
+// of the list, and never by way of a conversation.
+func TestChangeReasons(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"notes.rs": "fn a() {}\n"}, 0o644)
+	gitInit(t, dir)
+	write(t, dir, map[string]string{"notes.rs": "fn b() {}\n\n#[test]\nfn c() {\n    b();\n}\n"}, 0o644)
+	c, _ := newTrustCore(t)
+	hunks := []changes.Hunk{{OldFrom: 1, OldTo: 1, NewFrom: 1, NewTo: 1}}
+	if _, err := c.ChangeReasons(1, "notes.rs", "", "", hunks); err != ErrNoRepo {
+		t.Errorf("without a folder: %v", err)
+	}
+	if _, err := pickAndOpen(t, c, dir); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := c.ChangeReasons(1, "notes.rs", "", "", hunks); err != nil || r.State != changes.Failed || r.Reason == "" {
+		t.Errorf("before trust: %+v %v", r, err)
+	}
+	if err := c.trust.Set(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.Changes("")
+	if err != nil || len(s.Files) != 1 {
+		t.Fatalf("%+v %v", s, err)
+	}
+	v, err := c.ChangeText(s.ID, "notes.rs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.ChangeReasons(s.ID, "notes.rs", v.Token, "b", hunks)
+	if err != nil || r.State != changes.OK || len(r.Hunks) != 1 || r.Hunks[0].Uncommitted != 1 || len(r.Tests) != 1 || r.Tests[0] != (changes.NewTest{Name: "c", Path: "notes.rs", Line: 4}) {
+		t.Errorf("%+v %v", r, err)
+	}
+	if _, err := c.SetTrust(false); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := c.ChangeReasons(s.ID, "notes.rs", v.Token, "b", hunks); err != nil || r.State != changes.Failed || len(r.Tests)+len(r.Hunks) != 0 {
+		t.Errorf("trust taken back: %+v %v", r, err)
+	}
+}
+
 // What is kept of what was read: the names that never go into a conversation are
 // not kept either, and the screen can count and clear the rest.
 func TestReadTexts(t *testing.T) {

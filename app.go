@@ -287,6 +287,12 @@ func (a *App) ChangeText(set int, path string) (changes.Sides, error) {
 	return a.core.ChangeText(set, path)
 }
 
+// ChangeReasons gives what was written with the changes hunks of path, a file of
+// the last Changes or CommitChanges.
+func (a *App) ChangeReasons(set int, path, token, name string, hunks []changes.Hunk) (changes.Reasons, error) {
+	return a.core.ChangeReasons(set, path, token, name, hunks)
+}
+
 // ReadMarks gives what was read of each of these files, for what set compares.
 func (a *App) ReadMarks(set int, paths []string) (map[string]readmarks.FileMarks, error) {
 	return a.core.ReadMarks(set, paths)

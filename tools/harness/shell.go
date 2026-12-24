@@ -85,7 +85,7 @@ var bound = []string{
 	"Calls", "Types", "Modules", "InlayTypes", "Semantic", "LastAuthors", "Inlays", "SetInlays", "View", "SetView",
 	"Search", "CancelSearch", "SetTitle", "DragWindow",
 	"ChatState", "ChatAsk", "ChatAttach", "ChatStop", "ChatNew", "ChatResume", "CheckPlaces", "ChatPanel", "SetChatPanel",
-	"Changes", "CommitChanges", "RecentCommits", "ChangeText", "ReadMarks", "ReadText", "SetRead", "SetBase", "WatchChanges",
+	"Changes", "CommitChanges", "RecentCommits", "ChangeText", "ChangeReasons", "ReadMarks", "ReadText", "SetRead", "SetBase", "WatchChanges",
 	"KeptTexts", "ClearTexts",
 	"Hover", "Highlights", "Problems", "FolderProblems", "CheckNow", "ReadOutside", "ReadImage", "WatchSide",
 	"Screen", "SetCodeSize", "SetReopen", "SettingsInfo", "CopySettingsPath", "Places", "SetPlaces",

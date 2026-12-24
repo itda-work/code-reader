@@ -10,8 +10,9 @@
 // folder.
 //
 // Text is the second door by which file contents reach the screen (the first is
-// repo.Read), and ReadText (texts.go) the third. They open only for a path of
-// the last scan: the screen never names a git object or a kept text.
+// repo.Read), ReadText (texts.go) the third, and Reasons (reasons.go) the one for
+// the messages of commits. They open only for a path of the last scan: the
+// screen never names a git object, a commit to read or a kept text.
 package changes
 
 import (
@@ -109,6 +110,9 @@ type Set struct {
 	Skipped      int      `json:"skipped"`
 	Notes        []string `json:"notes"`
 	MarksProblem string   `json:"marksProblem"`
+
+	chosen []string // between commits: those the reader chose, newest first
+	merge  bool     // the only one chosen is a merge
 }
 
 // CommitRow is a commit the user can choose as the base. Texts are cleaned.
@@ -177,6 +181,10 @@ type Inbox struct {
 	root   string // the work tree store is for
 	tree   tree   // the base's files, which never change
 	memory map[string]remembered
+	facts  *facts             // what Reasons read for the set
+	hush   context.CancelFunc // ends the last question of Reasons
+
+	asking chan struct{} // one question of Reasons at a time
 
 	watching sync.Mutex // starting and stopping the watch
 	wanted   bool       // the screen shows the inbox
@@ -191,7 +199,7 @@ func New(o Options) *Inbox {
 	if o.Interval <= 0 {
 		o.Interval = Interval
 	}
-	b := &Inbox{o: o, gate: make(chan struct{}, 1), reads: make(chan struct{}, workers), given: map[string]bool{}, rows: map[string]row{}}
+	b := &Inbox{o: o, gate: make(chan struct{}, 1), reads: make(chan struct{}, workers), asking: make(chan struct{}, 1), given: map[string]bool{}, rows: map[string]row{}}
 	b.life, b.end = context.WithCancel(context.Background())
 	return b
 }
@@ -216,7 +224,7 @@ func (b *Inbox) Drop() {
 	if !b.closed {
 		b.life, b.end = context.WithCancel(context.Background())
 	}
-	b.set, b.files, b.listed, b.memory, b.tree = nil, nil, nil, nil, tree{}
+	b.set, b.files, b.listed, b.memory, b.tree, b.facts = nil, nil, nil, nil, tree{}, nil
 	b.given, b.rows = map[string]bool{}, map[string]row{}
 	b.mu.Unlock()
 	b.watching.Lock()
@@ -350,7 +358,7 @@ func (b *Inbox) answer(ctx context.Context, set Set, files map[string]File, err 
 	}
 	b.lastID++
 	set.ID = b.lastID
-	b.set, b.files = nil, nil
+	b.set, b.files, b.facts = nil, nil, nil
 	if set.Scope == Work {
 		b.listed = files
 	}
@@ -404,20 +412,25 @@ func (b *Inbox) Recent(ctx context.Context, more bool) ([]CommitRow, error) {
 	if err != nil {
 		return rows, err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if ctx.Err() != nil { // dropped meanwhile
-		return rows, ctx.Err()
-	}
+	// Titles can be megabytes long: they are cleaned before the lock is taken.
+	known := make([]row, 0, len(log))
 	for _, c := range log {
-		b.given[c.Hash] = true
-		b.rows[c.Hash] = row{parents: c.Parents, cut: shallow && len(c.Parents) == 0}
+		known = append(known, row{parents: c.Parents, cut: shallow && len(c.Parents) == 0, subject: titleOf(c.Subject)})
 		parents := c.Parents
 		if parents == nil {
 			parents = []string{}
 		}
 		rows = append(rows, CommitRow{Hash: c.Hash, Parents: parents, At: c.Time,
 			Author: author.Clean(c.Author, maxAuthor), Subject: author.Clean(c.Subject, maxSubject)})
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if ctx.Err() != nil { // dropped meanwhile
+		return []CommitRow{}, ctx.Err()
+	}
+	for i, r := range known {
+		b.given[rows[i].Hash] = true
+		b.rows[rows[i].Hash] = r
 	}
 	return rows, nil
 }
@@ -498,17 +511,26 @@ func (b *Inbox) sides(ctx context.Context, f File, scope Scope) (Sides, error) {
 	return s, err
 }
 
+// slot waits for one of the few places to run git in.
+func (b *Inbox) slot(ctx context.Context) (free func(), err error) {
+	select {
+	case b.reads <- struct{}{}:
+		return func() { <-b.reads }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // committed is what a commit has as e at path; nil for nothing.
 func (b *Inbox) committed(ctx context.Context, path string, e gitlist.Entry) (f *repo.File, link string, err error) {
 	if e.ID == "" {
 		return nil, "", nil
 	}
-	select {
-	case b.reads <- struct{}{}:
-		defer func() { <-b.reads }()
-	case <-ctx.Done():
-		return nil, "", ctx.Err()
+	free, err := b.slot(ctx)
+	if err != nil {
+		return nil, "", err
 	}
+	defer free()
 	data, err := gitlist.Blob(ctx, b.o.Trust, b.folder(), e.ID, repo.MaxTextSize)
 	switch {
 	case errors.Is(err, gitlist.ErrTooBig):

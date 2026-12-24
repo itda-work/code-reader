@@ -25,7 +25,8 @@
 // lists, each in exactly the shape written there:
 //
 //   - listing files (ls-files), in any opened folder. No git object is read.
-//   - history (rev-parse, blame, log), only in a folder the user trusts. The
+//   - history (rev-parse, blame, log, also for the whole message of one
+//     commit), only in a folder the user trusts. The
 //     functions in history.go and tree.go take the trust store and check it
 //     themselves, immediately before git starts; Command refuses to build
 //     these. In a trusted folder git's own way of finding the repository is
@@ -73,6 +74,8 @@ var HardeningArgs = []string{
 	// harmless for ls-files; they keep read commands from running programs
 	// or writing to the repository
 	"-c", "log.showSignature=false",
+	// else blame does not say where the history of a shallow clone was cut
+	"-c", "blame.showRoot=false",
 	"-c", "gc.auto=0",
 	"-c", "maintenance.auto=false",
 	"-c", "submodule.recurse=false",
@@ -229,6 +232,11 @@ var ErrNotTrusted = errors.New("gitlist: folder is not trusted")
 // does not); blame fails when the setting names a file that is not there.
 const noIgnoreRevs = "--no-ignore-revs-file"
 
+// namesAsWritten, before blame, keeps git from composing the letters of the path
+// it is given (core.precomposeUnicode, which git init sets on a Mac): it would
+// not find a name that the commit has in parts.
+var namesAsWritten = []string{"-c", "core.precomposeUnicode=false"}
+
 // checkArgs is the whole list of git commands the app runs. needsTrust says the
 // command reads git objects.
 func checkArgs(args []string) (needsTrust bool, err error) {
@@ -241,10 +249,12 @@ func checkArgs(args []string) (needsTrust bool, err error) {
 	case len(args) == 4 && slices.Equal(args[:3], lsTreeArgs) && isHash(args[3]),
 		len(args) == 3 && slices.Equal(args[:2], catBlobArgs) && isHash(args[2]),
 		len(args) == len(logArgs)+2 && (slices.Equal(args[:len(logArgs)], logArgs) || slices.Equal(args[:len(logArgs)], moreLogArgs)) &&
-			isHash(args[len(logArgs)]) && args[len(logArgs)+1] == "--":
+			isHash(args[len(logArgs)]) && args[len(logArgs)+1] == "--",
+		len(args) == len(messageArgs)+2 && slices.Equal(args[:len(messageArgs)], messageArgs) &&
+			isHash(args[len(messageArgs)]) && args[len(messageArgs)+1] == "--":
 		return true, nil
-	case len(args) > 0 && args[0] == "blame":
-		rest := args[1:]
+	case len(args) > 0 && args[0] == "blame", len(args) > 2 && slices.Equal(args[:2], namesAsWritten) && args[2] == "blame":
+		rest := args[slices.Index(args, "blame")+1:]
 		if len(rest) > 0 && rest[0] == noIgnoreRevs {
 			rest = rest[1:]
 		}

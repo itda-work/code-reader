@@ -174,7 +174,7 @@ var screenMay = []string{
 	"Languages", "Definition", "References", "Implementation", "Outline", "Symbols", "UseCounts", "Calls", "Types", "Modules", "InlayTypes",
 	"Semantic", "Hover", "Highlights", "Problems", "FolderProblems", "CheckNow", "LastAuthors",
 	// the change inbox
-	"Changes", "CommitChanges", "RecentCommits", "ChangeText", "ReadMarks", "ReadText", "KeptTexts", "ClearTexts", "SetRead", "SetBase", "WatchChanges",
+	"Changes", "CommitChanges", "RecentCommits", "ChangeText", "ChangeReasons", "ReadMarks", "ReadText", "KeptTexts", "ClearTexts", "SetRead", "SetBase", "WatchChanges",
 	// the conversation
 	"ChatState", "ChatAsk", "ChatAttach", "ChatStop", "ChatNew", "ChatResume", "CheckPlaces",
 	// settings, each its own; CopySettingsPath takes no text
@@ -320,9 +320,9 @@ func TestOnlyTwoPlacesReadOutside(t *testing.T) {
 
 const gitlistPath = "github.com/itda-work/code-reader/internal/gitlist"
 
-// readsBlobs counts the places in a source file that use gitlist.Blob, under
-// any import name; a dot import of gitlist counts as one.
-func readsBlobs(name string, src []byte) (int, error) {
+// readsGit counts the places in a source file that use the function what of
+// gitlist, under any import name; a dot import of gitlist counts as one.
+func readsGit(name string, src []byte, what string) (int, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
 	if err != nil {
 		return 0, err
@@ -340,7 +340,7 @@ func readsBlobs(name string, src []byte) (int, error) {
 		n++
 	}
 	ast.Inspect(f, func(x ast.Node) bool {
-		if sel, ok := x.(*ast.SelectorExpr); ok && sel.Sel.Name == "Blob" {
+		if sel, ok := x.(*ast.SelectorExpr); ok && sel.Sel.Name == what {
 			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && id.Name == local {
 				n++
 			}
@@ -350,8 +350,8 @@ func readsBlobs(name string, src []byte) (int, error) {
 	return n, nil
 }
 
-// Earlier file contents come through one place, which checks the path against
-// the last scan and trust again before it answers.
+// Earlier file contents and the messages of commits come through one place each,
+// which checks the path against the last scan and trust again before it answers.
 func TestOnlyChangesReadsBlobs(t *testing.T) {
 	// control: made-up callers are caught
 	for src, want := range map[string]int{
@@ -361,22 +361,24 @@ func TestOnlyChangesReadsBlobs(t *testing.T) {
 		`package a; import "` + gitlistPath + `"; func f() { gitlist.Head() }`:                 0,
 		`package a; type T struct{}; func (T) Blob() {}; func f(gitlist T) { gitlist.Blob() }`: 0,
 	} {
-		if got, err := readsBlobs("case.go", []byte(src)); err != nil || got != want {
+		if got, err := readsGit("case.go", []byte(src), "Blob"); err != nil || got != want {
 			t.Errorf("%s: %d, want %d (%v)", src, got, want, err)
 		}
 	}
-	found := map[string]int{}
-	appCode(t, func(rel string, src []byte) {
-		n, err := readsBlobs(rel, src)
-		if err != nil {
-			t.Errorf("%s: %v", rel, err)
+	for what, only := range map[string]string{"Blob": "internal/changes/changes.go", "Message": "internal/changes/reasons.go"} {
+		found := map[string]int{}
+		appCode(t, func(rel string, src []byte) {
+			n, err := readsGit(rel, src, what)
+			if err != nil {
+				t.Errorf("%s: %v", rel, err)
+			}
+			if n > 0 {
+				found[rel] = n
+			}
+		})
+		if len(found) != 1 || found[only] != 1 {
+			t.Errorf("gitlist.%s is used in %v; only once in %s is allowed", what, found, only)
 		}
-		if n > 0 {
-			found[rel] = n
-		}
-	})
-	if len(found) != 1 || found["internal/changes/changes.go"] != 1 {
-		t.Errorf("gitlist.Blob is used in %v; only once in internal/changes/changes.go is allowed", found)
 	}
 }
 

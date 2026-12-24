@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -342,6 +343,24 @@ func Blame(ctx context.Context, store *trust.Store, folder, commit, rel string) 
 		// blame.ignoreRevsFile may name a file that is not there: once more without it
 		out, msg, err = runHistory(ctx, store, folder, append([]string{"blame", noIgnoreRevs}, args[1:]...), nil, maxHistory)
 	}
+	return blamed(ctx, store, folder, out, msg, err)
+}
+
+// BlameAll is Blame without the repository's list of commits to look past
+// (blame.ignoreRevsFile): it names the commit that did write the line. rel is
+// looked for letter by letter as it is, composed or not, and then the way git
+// does by itself: the setting also keeps git from composing the name of the
+// opened folder, which a commit has composed.
+func BlameAll(ctx context.Context, store *trust.Store, folder, commit, rel string) (Blamed, error) {
+	args := []string{"blame", noIgnoreRevs, "--no-textconv", "--porcelain", commit, "--", rel}
+	out, msg, err := runHistory(ctx, store, folder, append(slices.Clone(namesAsWritten), args...), nil, maxHistory)
+	if err != nil && strings.Contains(msg, "no such path") {
+		out, msg, err = runHistory(ctx, store, folder, args, nil, maxHistory)
+	}
+	return blamed(ctx, store, folder, out, msg, err)
+}
+
+func blamed(ctx context.Context, store *trust.Store, folder string, out []byte, msg string, err error) (Blamed, error) {
 	if err != nil {
 		if !isGitFailure(err) {
 			return Blamed{}, err

@@ -18,6 +18,7 @@ import (
 // row is what Recent told of a commit.
 type row struct {
 	parents []string
+	subject string
 	cut     bool // it has no parent here, but the history was cut (a shallow clone)
 }
 
@@ -55,6 +56,7 @@ func (b *Inbox) between(ctx context.Context, commits []string) (Set, map[string]
 	outside, extra, beyond := span(b.rows, commits)
 	b.mu.Unlock()
 	set.Head = last
+	set.chosen, set.merge = slices.Clone(commits), len(commits) == 1 && len(begin.parents) > 1
 	set.MarksProblem = store.Load().Problem
 	if outside > 0 {
 		return set, nil, refusal(fmt.Sprintf("고른 커밋들이 이어져 있지 않습니다. 가장 오래된 것부터 가장 새것까지의 이력에 %d개가 들어 있지 않습니다", outside))
