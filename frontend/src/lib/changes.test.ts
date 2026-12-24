@@ -1,3 +1,4 @@
+import testPaths from "../../../internal/changes/testdata/testpaths.json";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Backend, ChangedFile } from "./bridge/types";
 import { fakeBackend, sampleNew, sampleOld, type FakeBackend } from "./bridge/fake";
@@ -59,6 +60,10 @@ describe("the list", () => {
   });
   it("orders by path alone", () => {
     expect(["src/a.rs", "README.md", "tests/a.rs", "src/test_x.py", "ui/a.test.ts", "contest.py"].map(rank)).toEqual([0, 1, 2, 2, 2, 0]);
+  });
+  it("knows a test by its path as the core does", () => {
+    expect(testPaths.length).toBeGreaterThan(20);
+    expect(testPaths.filter((x) => (rank(x.path) === 2) !== x.test)).toEqual([]);
   });
   it("is empty without trust and without git, and asks for no text", async () => {
     let asked = 0;

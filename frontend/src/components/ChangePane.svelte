@@ -2,11 +2,15 @@
   // One change of the inbox, over the code surface: the whole declaration in
   // the code font, with the removed lines in their place. Only the lines in
   // view are rendered; every line has the code's line height and none wraps.
-  import { untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
+  import type { ChangeSet, TestReason } from "../lib/bridge/types";
   import type { Entry, Shown, Since } from "../lib/changes.svelte";
   import { changeWords, classWord, nameEnds, sizeWords } from "../lib/changewords";
   import { paneLines, placeOf, textOf } from "../lib/changeview";
   import { languageFor } from "../lib/cm/langs";
+  import { known, newComments } from "../lib/comments";
+  import { anchored, carry, detailsOf, groupsOf, Layout, nameFor, plainWords, wordsOf, writtenOf, type Detail, type Group, type Spot, type Words } from "../lib/hunks";
+  import { sameText, type Reasons, type Want } from "../lib/reasons.svelte";
   import { COLOURED, dotted, LINE_DRAWN, Painted, plain, signed, stats } from "../lib/paint";
   import type { Language } from "@codemirror/language";
 
@@ -21,17 +25,25 @@
     fromBase?: boolean;
     /** of commits, not of the work tree */
     commits?: boolean;
+    /** what was written along with the change (⌥⌘Y), and the list it is asked of */
+    reasons: Reasons;
+    set: ChangeSet | null;
+    onreasons: () => void;
+    ontest: (t: Pick<TestReason, "path" | "line">) => void;
     onturn?: () => void;
     onmark: () => void;
     onopen: () => void;
     onclose: () => void;
   }
-  let { entry, shown, lineHeight, since = null, fromBase = false, commits = false, onturn, onmark, onopen, onclose }: Props = $props();
+  let { entry, shown, lineHeight, since = null, fromBase = false, commits = false, reasons, set, onreasons, ontest, onturn, onmark, onopen, onclose }: Props = $props();
 
   let box = $state<HTMLDivElement>();
   let scrollTop = $state(0);
   let height = $state(600);
+  let width = $state(0);
   let lang = $state.raw<Language | null>(null);
+  /** the path whose language is known, if it has any */
+  let langOf = $state("");
 
   // Every scan makes `shown` and the entry's file anew. What is costly below
   // hangs on values that stay equal, so a file that did not move is not drawn again.
@@ -49,10 +61,11 @@
   const newText = $derived(sides ? textOf(sides, "new") : null);
   const painted = $derived({ old: new Painted(oldText ?? "", lang), new: new Painted(newText ?? "", lang) });
   const first = $derived(Math.max(0, Math.floor(scrollTop / lineHeight) - 10));
-  const last = $derived(Math.min(lines.length, Math.ceil((scrollTop + height) / lineHeight) + 10));
+  const last = $derived(Math.min(layout.length, Math.ceil((scrollTop + height) / lineHeight) + 10));
   const digits = $derived(Math.max(3, String(lines.reduce((m, l) => Math.max(m, l.oldNo, l.newNo), 0)).length));
   // wide signs take two places
-  const widest = $derived(lines.reduce((m, l) => Math.max(m, l.text.length < m / 2 ? 0 : l.text.slice(0, LINE_DRAWN).replace(/\t/g, "    ").replace(/[\u1100-\uffdc]/g, "  ").length), 0));
+  const wide = (s: string) => s.replace(/\t/g, "    ").replace(/[\u1100-\uffdc]/g, "  ").length;
+  const widest = $derived(lines.reduce((m, l) => Math.max(m, l.text.length < m / 2 ? 0 : wide(l.text.slice(0, LINE_DRAWN))), 0));
   const words = $derived(view ? classWord(view.change) : shown ? [change?.cls === "changed" && entry.units?.parsed ? "바뀜" : "", changeWords(entry, shown)].filter(Boolean).join(" · ") : "");
   const stateWord = $derived(entry.file.kind === "unknown" ? "" : shown ? { unread: "안 읽음", again: "다시 바뀜", reverted: "읽은 뒤 되돌아감", gone: "읽은 뒤 사라짐", read: "읽음", left: "" }[shown.state] : "");
 
@@ -105,11 +118,182 @@
   $effect(() => {
     const my = path;
     lang = null;
-    languageFor(my).then((p) => my === path && (lang = p.support?.language ?? null)).catch(() => {});
+    languageFor(my).then((p) => my === path && (lang = p.support?.language ?? null)).catch(() => {}).finally(() => my === path && (langOf = my));
   });
 
   // Another row, or the other text to start from, starts at its top; the same row that changed on disk stays where it is.
   const where = $derived(`${path}\n${shown?.id}\n${view ? "read" : since?.state}`);
+
+  // ---- what was written along with it (⌥⌘Y): a row under each group of changed lines ----
+
+  const NONE: { hunks: never[]; groups: never[] } = { hunks: [], groups: [] };
+  /** Not for the change since it was read, nor where no line is there to explain. */
+  const parts = $derived(reasons.on && set && sides && !view && since?.state !== "wait" && entry.file.kind !== "unknown" ? groupsOf(lines) : NONE);
+  const want = $derived.by((): Want | null => {
+    const c = row?.change, u = c?.new ?? c?.old;
+    return parts.hunks.length ? { set: set!, row: shown!.id, path, token: sides!.token, name: nameFor(u?.name ?? ""), hunks: parts.hunks } : null;
+  });
+  const answer = $derived(want && langOf === path && reasons.answer && sameText(reasons.answer.to, want) ? reasons.answer.got : null);
+  const written = $derived.by(() => {
+    const a = answer;
+    if (a?.state !== "ok" || !parts.groups.length) return null;
+    const now = painted.new.comments(path), old = known(oldText ?? "", painted.old.comments(entry.file.oldPath || path));
+    return parts.groups.map((g) => writtenOf(g, parts.hunks, a, newComments(lines.slice(g.first, g.last + 1), now, old), set!));
+  });
+  const unread = $derived(answer?.state === "failed" ? `근거를 읽지 못함: ${answer.reason}` : "");
+  const wordsAt = (g: number): Words => (written ? wordsOf(written[g]) : { head: unread || "근거를 찾는 중…", title: "", tail: "" });
+  /** the groups that are open, and the lines each had when it was last known */
+  let open = $state.raw<number[]>([]);
+  let held = new Map<number, number>();
+  const details = $derived(new Map(open.flatMap((g): [number, Detail[]][] => (written?.[g] ? [[g, detailsOf(written[g])]] : unread ? [[g, [{ t: "remark", text: unread }]]] : []))));
+  const layout = $derived(new Layout(lines.length, parts.groups, parts.groups.map((_, g) => (open.includes(g) ? details.get(g)?.length ?? held.get(g) ?? 0 : 0))));
+  const spots = $derived(Array.from({ length: Math.max(0, last - first) }, (_, i) => layout.at(first + i)));
+  const widestOpen = $derived([...details.values()].flat().reduce((m, d) => Math.max(m, wide(d.text)), 0));
+  /** the line a comment was found at */
+  let marked = $state(0);
+  /** px the lines must not get shorter than, or what is in sight could not keep its place */
+  let floor = $state(0);
+
+  $effect(() => {
+    const w = want;
+    untrack(() => reasons.ask(w));
+  });
+  onDestroy(() => reasons.ask(null));
+  $effect(() => {
+    for (const [g, d] of details) held.set(g, d.length);
+  });
+
+  // The same row with another text keeps open what was open; another row begins with all closed.
+  let groupsWere: Group[] = [], whereWas = "";
+  $effect.pre(() => {
+    const now = parts.groups, at = where;
+    untrack(() => {
+      if (at !== whereWas) {
+        open = [];
+        held = new Map();
+        floor = marked = 0;
+      } else if (now !== groupsWere && now.length && open.length) {
+        const sizes = new Map(open.flatMap((g) => carry([g], groupsWere, now).map((to) => [to, held.get(g) ?? 0] as const)));
+        held = sizes;
+        open = [...sizes.keys()];
+      }
+      whereWas = at;
+      if (now.length) groupsWere = now;
+    });
+  });
+
+  // Rows of ours that come, go, grow or shrink leave what is in sight where it is (anchored).
+  let layoutWas: Layout | null = null, linesWere: typeof lines | null = null, to: number | null = null;
+  $effect.pre(() => {
+    const now = layout, of = lines;
+    untrack(() => {
+      if (box && layoutWas && now !== layoutWas && of === linesWere && of.length) {
+        const y = Math.max(0, anchored(layoutWas, now, box.scrollTop, box.clientHeight, lineHeight));
+        if (y !== box.scrollTop) to = y;
+        floor = y + box.clientHeight;
+      }
+      if (of !== linesWere) floor = marked = 0; // both are of the text that was
+      layoutWas = now;
+      linesWere = of;
+    });
+  });
+  $effect(() => {
+    layout;
+    untrack(() => {
+      if (to !== null && box) scrollTo(to);
+      to = null;
+    });
+  });
+  function scrollTo(y: number) {
+    box!.scrollTop = y;
+    scrollTop = box!.scrollTop;
+  }
+
+  function toggle(g: number) {
+    open = open.includes(g) ? open.filter((x) => x !== g) : [...open, g];
+  }
+
+  /** The line of a comment, in this pane. */
+  function toLine(no: number) {
+    const k = layout.line(lines.findIndex((l) => l.newNo === no));
+    marked = no;
+    if (k * lineHeight < box!.scrollTop || (k + 1) * lineHeight > box!.scrollTop + box!.clientHeight) scrollTo(Math.max(0, k - 4) * lineHeight);
+    box!.focus({ preventScroll: true });
+  }
+
+  /** ⇥ from row to row and to the links in what is open, also to one that is not drawn yet. By hand: the web view itself passes over buttons. */
+  async function tab(e: KeyboardEvent) {
+    if (!parts.groups.length) return;
+    const dir = e.shiftKey ? -1 : 1, top = box!.getBoundingClientRect().top;
+    const all = [...box!.querySelectorAll<HTMLElement>("button")], i = all.indexOf(e.target as HTMLElement);
+    if (i < 0 && dir < 0) return;
+    let to = i < 0 ? all.find((b) => b.getBoundingClientRect().top >= top) : all[i + dir];
+    if (!to) {
+      const ks = parts.groups.flatMap((_, g) => {
+        const k = layout.group(g), ds = open.includes(g) ? details.get(g) ?? [] : [];
+        return [k, ...ds.flatMap((d, j) => (isLink(d) ? [k + 1 + j] : []))];
+      }).filter((k) => (dir > 0 ? k >= last : k < first));
+      const k = dir > 0 ? ks[0] : ks[ks.length - 1];
+      if (k === undefined) {
+        if (dir > 0) return; // out of the pane
+        e.preventDefault();
+        return box!.focus({ preventScroll: true });
+      }
+      e.preventDefault();
+      scrollTo((k + 0.5) * lineHeight - box!.clientHeight / 2);
+      await tick();
+      to = box?.querySelector<HTMLElement>(`[data-spot="${keyOf(layout.at(k))}"] button`) ?? undefined;
+    }
+    e.preventDefault();
+    if (!to || !box) return;
+    const y = to.getBoundingClientRect().top - top;
+    if (y < 0 || y + lineHeight > box.clientHeight) scrollTo(box.scrollTop + y - box.clientHeight / 2);
+    to.focus({ preventScroll: true });
+  }
+
+  // The row or link that has the keys is known by what it is, not by its button: that can be
+  // put elsewhere, drawn anew or be another's now. Where it is not there any more the pane has the keys.
+  /** a spot as keyOf has it; "": of the pane */
+  let had: string | null = null;
+  /** what had them, while its text is asked for again; the next key is for the pane */
+  let awaited = "";
+  let groupsDrawn: Group[] = [], whereDrawn = "";
+  $effect.pre(() => {
+    spots;
+    details;
+    const now = parts.groups, at = where;
+    untrack(() => {
+      const a = document.activeElement;
+      had = null;
+      if (!box || !box.contains(a)) return;
+      if (a !== box) had = a!.closest<HTMLElement>("[data-spot]")?.dataset.spot ?? "";
+      else if (awaited) had = awaited;
+      const m = had && /^([rd])(\d+)(.*)$/.exec(had);
+      if (!m) return;
+      const g = at === whereDrawn ? (now === groupsDrawn ? [+m[2]] : carry([+m[2]], groupsDrawn, now)) : [];
+      had = g.length ? m[1] + g[0] + m[3] : "";
+    });
+  });
+  $effect(() => {
+    spots;
+    details;
+    groupsDrawn = parts.groups;
+    whereDrawn = where;
+    untrack(() => {
+      awaited = "";
+      const a = document.activeElement;
+      if (had === null || !box || (a && a !== document.body && !box.contains(a))) return;
+      const to = (had && box.querySelector<HTMLElement>(`[data-spot="${had}"] button`)) || box;
+      if (to === box && had && groupsDrawn.length && !written && !unread) awaited = had;
+      if (a !== to) to.focus({ preventScroll: true });
+      had = null;
+    });
+  });
+  function scrolled() {
+    scrollTop = box!.scrollTop;
+    if (floor) floor = Math.min(floor, scrollTop + box!.clientHeight);
+  }
+
   $effect(() => {
     where;
     untrack(() => {
@@ -118,7 +302,8 @@
       scrollTop = 0;
       // a long declaration opens where it changes
       const i = lines.findIndex((l) => l.kind === "old" || l.kind === "new");
-      if (i * lineHeight > height * 0.7) box.scrollTop = (i - 4) * lineHeight;
+      const k = i < 0 ? i : layout.line(i);
+      if (k * lineHeight > height * 0.7) box.scrollTop = (k - 4) * lineHeight;
     });
   });
 
@@ -129,7 +314,8 @@
     const now = lineHeight;
     untrack(() => {
       if (now === drawnAt) return;
-      if (box) box.scrollTop = (box.scrollTop / drawnAt) * now;
+      floor = 0;
+      if (box) box.scrollTop = (box.scrollTop / drawnAt) * now; // every row of the pane is as high as a line
       drawnAt = now;
     });
   });
@@ -145,8 +331,12 @@
     return placeOf(lines, change, units);
   }
   export function probe() {
-    return { path: entry.path, key: row?.key ?? null, state: shown?.state ?? null, since: since?.state ?? null, view: view ? "read" : "base", words, notes, lines: lines.map((l) => `${l.kind[0]} ${l.oldNo}/${l.newNo} ${l.text}`), drawn: last - first, parsed: stats.parsed };
+    return { path: entry.path, key: row?.key ?? null, state: shown?.state ?? null, since: since?.state ?? null, view: view ? "read" : "base", words, notes, lines: lines.map((l) => `${l.kind[0]} ${l.oldNo}/${l.newNo} ${l.text}`), drawn: last - first, parsed: stats.parsed,
+      reasons: { on: reasons.on, rows: parts.groups.map((_, g) => plainWords(wordsAt(g))), open, details: [...details.values()].map((ds) => ds.map((d) => d.text)), marked } };
   }
+
+  const isLink = (d: Detail | undefined) => d?.t === "comment" || (d?.t === "test" && !commits);
+  const keyOf = (s: Spot) => (s.t === "line" ? s.line : s.t === "reason" ? `r${s.g}` : `d${s.g}.${s.j}`);
 
   const pieces = (l: (typeof lines)[number]) =>
     l.kind === "gap" ? [{ text: l.text, cls: "" }] : l.newNo ? painted.new.line(l.newNo, l.text) : l.oldNo ? painted.old.line(l.oldNo, l.text) : plain(l.text, "");
@@ -171,8 +361,12 @@
   </header>
   {#each notes as n}<p class="note">{dotted(n)}</p>{/each}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="body" tabindex="0" role="region" aria-label="바뀐 줄" bind:this={box} bind:clientHeight={height}
-    onscroll={() => (scrollTop = box!.scrollTop)} onkeydown={(e) => {
+  <div class="body" tabindex="0" role="region" aria-label="바뀐 줄" bind:this={box} bind:clientHeight={height} bind:clientWidth={width}
+    onscroll={scrolled} onkeydown={(e) => {
+      awaited = "";
+      if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) return void tab(e);
+      // ⏎ and Space on a row are that row's, and a key held down presses it once
+      if (e.target !== box) return void (e.repeat && (e.key === "Enter" || e.key === " ") && e.preventDefault());
       if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         onopen();
@@ -194,15 +388,24 @@
         <dt>{commits ? "커밋 뒤" : "지금"}</dt><dd>{dotted(what("new"))}</dd>
       </dl>
     {:else}
-      <div class="lines" style:height="{lines.length * lineHeight}px" style:--digits={digits} style:min-width="calc({widest + 2 * digits + 8}ch + 16px)">
-        {#each lines.slice(first, last) as l, k (first + k)}
-          <div class={["line", l.kind]} style:top="{(first + k) * lineHeight}px"><span class="no">{l.oldNo || ""}</span><span class="no">{l.newNo || ""}</span><span class="sign">{l.kind === "old" ? "-" : l.kind === "new" ? "+" : ""}</span><span class="text">{#each pieces(l) as p}{#if p.cls}<span class={p.cls}>{p.text}</span>{:else}{p.text}{/if}{/each}</span></div>
+      <div class="lines" style:height="{Math.max(layout.length * lineHeight, floor)}px" style:--digits={digits} style:min-width="calc({Math.max(widest + 2 * digits + 8, widestOpen && widestOpen + 6)}ch + 16px)">
+        {#each spots as s, k (keyOf(s))}
+          {#if s.t === "reason"}
+            {@const w = wordsAt(s.g)}
+            <div class="reason" data-spot={keyOf(s)} style:top="{(first + k) * lineHeight}px"><button class="why" data-group={s.g} style:width="{width}px" aria-expanded={open.includes(s.g)} title={dotted(plainWords(w))} onclick={() => toggle(s.g)}><span class="fold">{open.includes(s.g) ? "▾" : "▸"}</span><span>{dotted(w.head)}</span>{#if w.title}<span class="subject" style:min-width="min(2em, {w.title.length * 0.24}em)">{dotted(w.title)}</span><span>{w.tail}</span>{/if}</button></div>
+          {:else if s.t === "detail"}
+            {@const d = details.get(s.g)?.[s.j]}
+            <div class={["reason", "detail", d?.t]} data-spot={keyOf(s)} style:top="{(first + k) * lineHeight}px">{#if d?.t === "comment"}<button onclick={() => toLine(d.no)}>{dotted(d.text)}</button>{:else if d?.t === "test" && !commits}<button onclick={() => ontest(d)}>{dotted(d.text)}</button>{:else}<span class="words">{dotted(d?.text ?? "")}</span>{/if}</div>
+          {:else}
+            {@const l = lines[s.line]}
+            <div class={["line", l.kind, { marked: marked > 0 && l.newNo === marked && reasons.on }]} style:top="{(first + k) * lineHeight}px"><span class="no">{l.oldNo || ""}</span><span class="no">{l.newNo || ""}</span><span class="sign">{l.kind === "old" ? "-" : l.kind === "new" ? "+" : ""}</span><span class="text">{#each pieces(l) as p}{#if p.cls}<span class={p.cls}>{p.text}</span>{:else}{p.text}{/if}{/each}</span></div>
+          {/if}
         {/each}
       </div>
     {/if}
   </div>
   <footer>
-    <span><kbd>⏎</kbd> {commits ? "지금 파일에서 열기" : "코드에서 열기"}</span><span><kbd>⌥⌘↓</kbd> <kbd>⌥⌘↑</kbd> 다음·이전 안 읽은 것</span><span><kbd>Space</kbd> 아래로</span><span><kbd>⇧⌘⏎</kbd> 표시 되돌리기</span><span><kbd>esc</kbd> 코드로</span>
+    <button aria-pressed={reasons.on} onclick={onreasons} title="바뀐 줄 아래에 함께 적힌 커밋 메시지, 주석, 시험을 보이기" data-testid="change-reasons"><kbd>⌥⌘Y</kbd> 적힌 근거</button><span><kbd>⏎</kbd> {commits ? "지금 파일에서 열기" : "코드에서 열기"}</span><span><kbd>⌥⌘↓</kbd> <kbd>⌥⌘↑</kbd> 다음·이전 안 읽은 것</span><span><kbd>Space</kbd> 아래로</span><span><kbd>⇧⌘⏎</kbd> 표시 되돌리기</span><span><kbd>esc</kbd> 코드로</span>
   </footer>
 </section>
 
@@ -393,6 +596,83 @@
   }
   .line :global(.hidden-char) {
     color: #ff79c6;
+  }
+  .line.marked {
+    box-shadow: inset 3px 0 0 var(--muted);
+  }
+  /* What was written along with the lines above: as high as a line of code, in one quiet colour. */
+  .reason {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: var(--code-line-height);
+    white-space: pre;
+    color: var(--muted);
+    background: var(--panel);
+  }
+  .reason button {
+    height: 100%;
+    padding: 0;
+    color: inherit;
+    line-height: inherit;
+    text-align: left;
+    white-space: pre;
+    background: none;
+    border: none;
+    border-radius: 0;
+  }
+  .reason button:focus-visible {
+    outline-offset: -2px;
+  }
+  /* it stays at the left however far the code is moved */
+  .reason .why {
+    position: sticky;
+    left: 0;
+    display: flex;
+    padding: 0 14px 0 8px;
+    overflow: hidden;
+    font: 12px/var(--code-line-height) -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  }
+  .why > * {
+    flex: none;
+  }
+  .why > .fold {
+    width: 16px;
+  }
+  /* the title gives way first, then what comes last */
+  .why > :last-child {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .why > .subject {
+    flex: 0 1000000 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    unicode-bidi: isolate;
+  }
+  .detail {
+    padding-left: 24px;
+  }
+  .detail.message {
+    padding-left: calc(24px + 2ch);
+  }
+  .detail button:hover {
+    text-decoration: underline;
+  }
+  .words {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  footer button {
+    padding: 0;
+    color: inherit;
+    background: none;
+    border: none;
+  }
+  footer button[aria-pressed="true"] {
+    color: var(--fg);
   }
   footer {
     display: flex;

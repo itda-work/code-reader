@@ -5,6 +5,7 @@ import type { Language } from "@codemirror/language";
 import type { Tree } from "@lezer/common";
 import { highlightTree } from "@lezer/highlight";
 import { isDocstring, isRustDoc } from "./cm/docComments";
+import { commentLines } from "./comments";
 import { highlight } from "./cm/theme";
 
 /** Text longer than this stays without colours: its parse would hold the screen. */
@@ -111,11 +112,18 @@ export function cutAt(s: string, n: number): number {
 export class Painted {
   private readonly starts: number[] = [0];
   private readonly tree: Tree | null;
+  private found: Map<number, string[]> | null = null;
 
   constructor(private readonly text: string, lang: Language | null) {
     for (const m of text.matchAll(/\r\n?|\n/g)) this.starts.push(m.index + m[0].length);
-    this.tree = lang && text.length <= COLOURED ? lang.parser.parse(text) : null;
+    // a grammar may not end a line at a lone CR; the places stay the same
+    this.tree = lang && text.length <= COLOURED ? lang.parser.parse(text.replace(/\r(?!\n)/g, "\n")) : null;
     if (this.tree) stats.parsed++;
+  }
+
+  /** The comments by line; path tells how one begins where nothing was parsed. */
+  comments(path: string): Map<number, string[]> {
+    return (this.found ??= commentLines(path, this.text, this.starts, this.tree));
   }
 
   /** The pieces of a 1-based line whose text is `line`. */

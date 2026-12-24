@@ -679,6 +679,56 @@ export interface ReadMark {
 /** Marks of one file by declaration key; "" is the file itself. */
 export type FileMarks = Record<string, ReadMark>;
 
+// ---- what was written along with a change (docs/briefs/3c-written-reasons.md) ----
+
+/** One run of changed lines with no unchanged line in it. Lines of the file, both ends included; 0 where that side has none. */
+export interface Hunk {
+  oldFrom: number;
+  oldTo: number;
+  newFrom: number;
+  newTo: number;
+}
+
+/** Who wrote the added lines of one hunk; but for commits, numbers of lines. */
+export interface HunkReasons {
+  /** places in ChangeReasons.commits */
+  commits: number[];
+  uncommitted: number;
+  /** written by commits that are not after the base */
+  before: number;
+  unknown: number;
+  /** only of a hunk that takes lines away and adds none */
+  removedBy: "" | "unknown";
+}
+
+export interface CommitReason {
+  hash: string;
+  title: string;
+  body: string[];
+  /** lines of the body left out */
+  more: number;
+  /** the body was too large and not read */
+  titleOnly: boolean;
+}
+
+export interface TestReason {
+  name: string;
+  path: string;
+  line: number;
+}
+
+export interface ChangeReasons {
+  state: "ok" | "old" | "failed";
+  /** for failed, in the app's words */
+  reason: string;
+  /** in the order they were sent */
+  hunks: HunkReasons[];
+  commits: CommitReason[];
+  /** tests added in the same list that speak of the row */
+  tests: TestReason[];
+  moreTests: number;
+}
+
 export interface Backend {
   readonly kind: string;
   /**
@@ -743,6 +793,12 @@ export interface Backend {
   clearTexts(all: boolean): Promise<void>;
   /** Replace the hashes of these declarations; an empty list takes the mark away. `undo`: the last mark of them is taken back, and the text read before it counts again. */
   setRead(set: number, path: string, token: string, units: Record<string, string[]>, undo: boolean): Promise<"saved" | "stale">;
+  /**
+   * What was written along with these changes of a row. path must be of the last
+   * scan; name is the declaration's, or "" for a file or what is outside of any.
+   * Fails for a path or lines it does not know; "old" when set or token is.
+   */
+  changeReasons(set: number, path: string, token: string, name: string, hunks: Hunk[]): Promise<ChangeReasons>;
   /** Store the base; the same rule as changes(). */
   setBase(base: string): Promise<void>;
   /** While on, onChangesMoved reports that the work tree or HEAD moved. */

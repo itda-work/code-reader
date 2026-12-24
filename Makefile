@@ -59,6 +59,7 @@ e2e: frontend
 	zsh tools/e2e/chat.sh chat-$(STAMP)
 	zsh tools/e2e/changes.sh changes-$(STAMP)
 	zsh tools/e2e/commits.sh commits-$(STAMP)
+	zsh tools/e2e/reasons.sh reasons-$(STAMP)
 	zsh tools/e2e/shell.sh shell-$(STAMP)
 	zsh tools/e2e/surface.sh surface-$(STAMP)
 	zsh tools/e2e/library.sh library-$(STAMP)

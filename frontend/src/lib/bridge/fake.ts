@@ -1,4 +1,5 @@
 // In-memory backend for unit tests and for opening the screen without an app.
+import { matchLines } from "../linediff";
 import { sha256 } from "../sha256";
 import type { Lang } from "../nav";
 import type {
@@ -61,9 +62,9 @@ export interface FakeBackend extends Backend {
   /** Change a file and notify like the Go watcher would. */
   change(path: string, content: string | null): void;
   /** What the made-up commits hold; the last one is HEAD. */
-  commits: { row: CommitRow; files: Record<string, string> }[];
+  commits: { row: CommitRow; files: Record<string, string>; body: string[] }[];
   /** Commit the files as they are now. */
-  commit(subject: string): void;
+  commit(subject: string, body?: string[]): void;
   marks: Map<string, FileMarks>;
   /** what was read of commits */
   commitMarks: Map<string, FileMarks>;
@@ -193,10 +194,10 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
   const slot = (path: string, key: string, hashes: string[]) => [path, key, ...hashes].join("\n");
   const bytes = () => [...new Set(kept.values())].reduce((n, t) => n + t.length, 0);
   const commits: FakeBackend["commits"] = [];
-  const commit = (subject: string, held: Record<string, string>) => {
+  const commit = (subject: string, held: Record<string, string>, body: string[] = []) => {
     const n = commits.length + 1;
     const row = { hash: sha256(`${n} ${subject}`).slice(0, 40), parents: n > 1 ? [commits[n - 2].row.hash] : [], at: 1_766_000_000 + n * 600, author: "sample", subject };
-    commits.push({ row, files: held });
+    commits.push({ row, files: held, body });
   };
   if (old) commit("Pour tea", old);
   let base = "";
@@ -209,6 +210,25 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
   };
   let set: ChangeSet = { id: 0, scope: "work", state: "none", reason: "", base: "", head: "", ahead: 0, files: [], skipped: 0, notes: [], marksProblem: "" };
   const at = () => commits.find((c) => c.row.hash === base) ?? commits[0];
+  const linesOf = (t: string | undefined) => (t ? t.split(/\r\n?|\n/) : []);
+  /** For each line of now, the place of the commit up to `head` that wrote it, or -1. */
+  const blame = (path: string, now: string[], head: number): number[] => {
+    const by = now.map(() => -1);
+    let ids = now.map((_, i) => i), lines = now;
+    for (let i = head; i >= 0; i--) {
+      const was = linesOf(commits[i].files[path]), next: number[] = [];
+      matchLines(was, lines).forEach((o, n) => { if (o >= 0) by[(next[o] = ids[n])] = i; });
+      lines = was;
+      ids = was.map((_, o) => next[o] ?? -1);
+      // a line of the commit that is not there now any more is nobody's
+      const kept = ids.flatMap((id, o) => (id < 0 ? [] : [o]));
+      lines = kept.map((o) => was[o]);
+      ids = kept.map((o) => ids[o]);
+    }
+    return by;
+  };
+  const testNames = (t: string | undefined) => new Map([...(t ?? "").matchAll(/#\[test\]\s*fn (\w+)[^]*?\n\}|def (test_\w+)[^]*?(?=\ndef |$)/g)]
+    .map((m) => [m[1] ?? m[2], { text: m[0], line: t!.slice(0, m.index + m[0].search(/fn |def /)).split("\n").length }]));
   const fake: FakeBackend = {
     kind: "fake",
     commits,
@@ -216,7 +236,7 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
     commitMarks,
     kept,
     watching: false,
-    commit(subject) { commit(subject, Object.fromEntries(map)); moved.forEach((cb) => cb()); },
+    commit(subject, body) { commit(subject, Object.fromEntries(map), body); moved.forEach((cb) => cb()); },
     changes: async (b) => {
       const head = commits[commits.length - 1]?.row.hash ?? "";
       const id = set.id + 1;
@@ -289,6 +309,38 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
       }
       of.set(path, m);
       return "saved";
+    },
+    changeReasons: async (id, path, token, name, hunks) => {
+      const none = { reason: "", hunks: [], commits: [], tests: [], moreTests: 0 };
+      if (!trusted || id !== set.id || token !== tokenOf(path)) return { ...none, state: "old" };
+      if (!set.files.some((f) => f.path === path)) throw new Error("path not offered");
+      const olds = shown?.old ?? at().files, nows = shown?.now ?? Object.fromEntries(map);
+      const from = commits.findIndex((c) => c.row.hash === set.base); // -1: before the first
+      const head = shown ? commits.findIndex((c) => c.row.hash === set.head) : commits.length - 1;
+      const by = blame(path, linesOf(nows[path]), head);
+      const used: number[] = [];
+      const place = (c: number) => (used.includes(c) || used.push(c), used.indexOf(c));
+      const answers = hunks.map((h) => {
+        const a = { commits: [] as number[], uncommitted: 0, before: 0, unknown: 0, removedBy: "" as "" | "unknown" };
+        if (!h.newFrom) {
+          if (shown && head - from === 1) a.commits.push(place(head));
+          else a.removedBy = "unknown";
+        } else for (const c of by.slice(h.newFrom - 1, h.newTo)) {
+          if (c < 0) a.uncommitted++;
+          else if (c <= from) a.before++;
+          else if (!a.commits.includes(place(c))) a.commits.push(place(c));
+        }
+        return a;
+      });
+      const tests = set.files.flatMap((f) => {
+        const was = testNames(olds[f.path]);
+        return [...testNames(nows[f.path])].flatMap(([t, { text, line }]) =>
+          was.has(t) || !name || !new RegExp(`\\b${name.replace(/\W/g, "\\$&")}\\b`).test(text) ? [] : [{ name: t, path: f.path, line }]);
+      });
+      return {
+        ...none, state: "ok", hunks: answers, tests: tests.slice(0, 10), moreTests: Math.max(0, tests.length - 10),
+        commits: used.map((c) => ({ hash: commits[c].row.hash, title: commits[c].row.subject, body: commits[c].body, more: 0, titleOnly: false })),
+      };
     },
     setBase: async (b) => { base = b; },
     watchChanges: async (on) => { fake.watching = on; },

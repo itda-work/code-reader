@@ -102,6 +102,13 @@ export function httpBackend(): Backend {
     keptTexts: () => call("KeptTexts"),
     clearTexts: (all) => call("ClearTexts", all),
     setRead: (set, p, token, units, undo) => call("SetRead", set, p, token, units, undo),
+    changeReasons: async (set, p, token, name, hunks) => {
+      const r = await call<any>("ChangeReasons", set, p, token, name, hunks);
+      return {
+        ...r, tests: r.tests ?? [], hunks: (r.hunks ?? []).map((h: any) => ({ ...h, commits: h.commits ?? [] })),
+        commits: (r.commits ?? []).map((c: any) => ({ ...c, body: c.body ?? [] })),
+      };
+    },
     setBase: (base) => call("SetBase", base),
     watchChanges: (on) => call("WatchChanges", on),
     onChangesMoved: on(movedListeners),

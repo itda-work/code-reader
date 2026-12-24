@@ -34,6 +34,7 @@
   import type { Asked, Landed, Landing } from "./lib/tour.svelte";
   import type { Picked } from "./lib/cm/target";
   import ChangeInbox from "./components/ChangeInbox.svelte";
+  import { Reasons } from "./lib/reasons.svelte";
   import ChangePane from "./components/ChangePane.svelte";
   import FileNote from "./components/FileNote.svelte";
   import StatusBar from "./components/StatusBar.svelte";
@@ -856,6 +857,7 @@
   // ---- change inbox (⌘0): it takes the tree's place, its pane the code's ----
 
   const changes = new Changes(backend, { say, unsay: (msg) => notice === msg && say("") });
+  const reasons = new Reasons(backend, { set: () => changes.set, rescan: () => changes.rescan() });
   let inboxRef = $state<ChangeInbox>();
   let paneRef = $state<ChangePane>();
   let sidebarBefore = true; // the side panel as it was when the inbox opened
@@ -939,6 +941,19 @@
     if (words) say(words);
   }
 
+  /** ⌥⌘Y: what was written along with the change, under its lines. */
+  function toggleReasons() {
+    if (changes.since?.state === "ok" && !changes.fromBase) say("기준부터(⌥⌘0)에서 볼 수 있습니다");
+    else reasons.on = !reasons.on;
+  }
+
+  /** A test that came with the change: beside it, and the keys stay with the change. */
+  function openTest(t: { path: string; line: number }) {
+    if (mainWidth < NARROW) return say(`창이 좁아 옆 면에서 열지 않았습니다: ${dotted(t.path)}:${t.line}`);
+    const at = { line: t.line, col: 0 };
+    jumpTo({ path: t.path, start: at, end: at }, false, undefined, { side: true });
+  }
+
   /** Next, previous, mark: the change is on screen, so the keys its pane names go to it, wherever they were. */
   async function thenKeys(done: Promise<unknown>) {
     await done;
@@ -966,7 +981,10 @@
       return true;
     }
     if (!changes.open) return false;
-    if (mods === "AM" && e.code === "Digit0") {
+    if (mods === "AM" && e.code === "KeyY") {
+      if (!pane) return false;
+      if (!e.repeat) toggleReasons();
+    } else if (mods === "AM" && e.code === "Digit0") {
       if (!e.repeat) changes.turn();
     } else if ((mods === "AM" && e.key === "ArrowDown") || (mods === "" && e.key === "F7")) thenKeys(changes.step(1));
     else if ((mods === "AM" && e.key === "ArrowUp") || (mods === "S" && e.key === "F7")) thenKeys(changes.step(-1));
@@ -2098,7 +2116,7 @@
       {#if pane}
         <div class="change-pane">
           <ChangePane bind:this={paneRef} entry={pane.entry} shown={pane.t === "row" ? pane.shown : null} lineHeight={drawn?.lineHeight ?? 23}
-            since={changes.since} fromBase={changes.fromBase} commits={!!changes.range} onturn={() => changes.turn()}
+            since={changes.since} fromBase={changes.fromBase} commits={!!changes.range} {reasons} set={changes.set} onreasons={toggleReasons} ontest={openTest} onturn={() => changes.turn()}
             onmark={() => changes.markCurrent()} onopen={openChange} onclose={hidePane} />
         </div>
       {/if}

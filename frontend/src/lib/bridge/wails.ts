@@ -65,6 +65,13 @@ export function wailsBackend(): Backend {
     keptTexts: () => app.KeptTexts(),
     clearTexts: (all) => app.ClearTexts(all),
     setRead: (set, p, token, units, undo) => app.SetRead(set, p, token, units, undo),
+    changeReasons: async (set, p, token, name, hunks) => {
+      const r = await app.ChangeReasons(set, p, token, name, hunks);
+      return {
+        ...r, tests: r.tests ?? [], hunks: (r.hunks ?? []).map((h: any) => ({ ...h, commits: h.commits ?? [] })),
+        commits: (r.commits ?? []).map((c: any) => ({ ...c, body: c.body ?? [] })),
+      };
+    },
     setBase: (base) => app.SetBase(base),
     watchChanges: (on) => app.WatchChanges(on),
     onChangesMoved: (cb) => w.runtime!.EventsOn("changes:moved", () => cb()),
