@@ -6,6 +6,8 @@
   import type { Attached, Backend, Question } from "../lib/bridge/types";
   import { parts, toolsLine, type Conversation } from "../lib/chat.svelte";
   import type { AnswerView } from "../lib/answer";
+  import { written } from "../lib/cm/docRender";
+  import { dotted } from "../lib/paint";
 
   /** What is on screen now: a question without its words. */
   export type Context = Omit<Question, "text">;
@@ -130,7 +132,7 @@
 </script>
 
 {#snippet attachedWords(a: Attached)}
-  {#if a.secret}비밀 파일이라 붙이지 않음: {a.path}{:else if a.path}{a.path}{#if a.selected}{" · 선택 "}{lines(a.selected)}{:else if a.visible}{" · 보이는 "}{lines(a.visible)}{/if}{/if}
+  {#if a.secret}비밀 파일이라 붙이지 않음: {dotted(a.path)}{:else if a.path}{dotted(a.path)}{#if a.selected}{" · 선택 "}{lines(a.selected)}{:else if a.visible}{" · 보이는 "}{lines(a.visible)}{/if}{/if}
 {/snippet}
 
 <section class="chat" aria-label="대화" data-testid="chat">
@@ -167,7 +169,7 @@
       {#each chat.turns as t (t)}
         <div class="turn" data-testid="chat-turn">
           <div class="q">
-            <p>{t.text}</p>
+            <p use:written={t.text}></p>
             {#if t.attached?.path}<span class={["with", { warn: t.attached.secret }]} data-testid="chat-sent-with">{@render attachedWords(t.attached)}</span>{/if}
           </div>
           {#each parts(t.items) as p (p.at)}
@@ -177,9 +179,9 @@
               <details class="tools" data-testid="chat-tools">
                 <summary class={{ denied: p.calls.some((c) => c.state === "denied") }}>{toolsLine(p.calls)}</summary>
                 {#each p.calls as c}
-                  <div class={["tool", c.state]} title={c.note}>
-                    <span class="name">{c.name === "Read" ? "읽음" : c.name === "Grep" ? "글 찾기" : c.name === "Glob" ? "파일 찾기" : c.name}</span>
-                    <span class="target">{c.target}</span>
+                  <div class={["tool", c.state]} title={dotted(c.note)}>
+                    <span class="name">{c.name === "Read" ? "읽음" : c.name === "Grep" ? "글 찾기" : c.name === "Glob" ? "파일 찾기" : dotted(c.name)}</span>
+                    <span class="target">{dotted(c.target)}</span>
                     {#if c.state === "denied"}<span class="state">거부됨</span>{:else if c.state === "failed"}<span class="state">실패</span>{/if}
                   </div>
                 {/each}
@@ -193,8 +195,8 @@
           {#if t.stopped}<p class="hint" data-testid="chat-stopped">멈췄습니다. 대화는 이어집니다.</p>{/if}
           {#if t.problem}
             <div class="card problem" role="alert" data-testid="chat-problem" data-code={t.problem.code}>
-              <p>{t.problem.message}</p>
-              <p class="todo">{t.problem.todo}</p>
+              <p>{dotted(t.problem.message)}</p>
+              <p class="todo">{dotted(t.problem.todo)}</p>
             </div>
           {/if}
         </div>
@@ -205,13 +207,13 @@
   <footer>
     <div class="chips" data-testid="chat-chips">
       {#if attachError}
-        <span class="chip warn">붙이지 못함: {attachError}</span>
+        <span class="chip warn">붙이지 못함: {dotted(attachError)}</span>
       {:else if kept}
-        <span class="chip warn" data-testid="chat-kept">{kept}</span>
+        <span class="chip warn" data-testid="chat-kept">{dotted(kept)}</span>
       {:else if attached?.secret}
-        <span class="chip warn" title="내용도, 이름도, 보이는 줄도 보내지 않습니다" data-testid="chat-secret">비밀 파일이라 붙이지 않음: {attached.path}</span>
+        <span class="chip warn" title="내용도, 이름도, 보이는 줄도 보내지 않습니다" data-testid="chat-secret">비밀 파일이라 붙이지 않음: {dotted(attached.path)}</span>
       {:else if attached?.path}
-        <span class="chip" title={attached.path} data-testid="chip-file"><span class="cut">{attached.path}</span><button aria-label="파일 빼기" onclick={() => (out.file = context.path)}>×</button></span>
+        <span class="chip" title={dotted(attached.path)} data-testid="chip-file"><span class="cut">{dotted(attached.path)}</span><button aria-label="파일 빼기" onclick={() => (out.file = context.path)}>×</button></span>
         {#if attached.visible}
           <span class="chip" data-testid="chip-visible">보이는 {lines(attached.visible)}<button aria-label="보이는 줄 빼기" onclick={() => (out.visible = context.path)}>×</button></span>
         {/if}
@@ -223,7 +225,7 @@
         {#if out.file && out.file === context.path}<button class="icon" onclick={() => (out.file = "")}>다시 붙이기</button>{/if}
       {/if}
     </div>
-    {#if chat.error}<p class="error" role="alert" data-testid="chat-error">{chat.error}</p>{/if}
+    {#if chat.error}<p class="error" role="alert" data-testid="chat-error">{dotted(chat.error)}</p>{/if}
     <div class="entry">
       <textarea bind:this={field} bind:value={chat.draft} {rows} onkeydown={onkey} data-testid="chat-input" aria-label="질문"
         placeholder={chat.state.earlier ? "이어서 할지 새로 할지 먼저 고르세요" : "질문 (⏎ 보내기, ⇧⏎ 줄바꿈)"} spellcheck="false"></textarea>

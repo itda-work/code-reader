@@ -10,6 +10,8 @@
   //   click zooms it and a second one puts it back
   //
   // In full screen the buttons are gone, so the band keeps only a small margin.
+  import { dotted } from "../lib/paint";
+
   interface Props {
     repo: string;
     path: string; // "" when no file is open
@@ -43,7 +45,7 @@
   <div class="buttons" aria-hidden="true"></div>
   <div class="title" data-testid="titlebar-title">
     {#if repo}
-      <span class="head"><span class="repo">{repo}</span>{#if path}<span class="dim">{" — " + dir}</span>{/if}</span>{#if path}<span class="tail dim">{base}</span>{/if}
+      <span class="head"><span class="repo">{dotted(repo)}</span>{#if path}<span class="dim">{" — " + dotted(dir)}</span>{/if}</span>{#if path}<span class="tail dim">{dotted(base)}</span>{/if}
     {/if}
   </div>
   <div class="buttons" aria-hidden="true"></div>
@@ -82,6 +84,9 @@
   }
   .repo {
     font-weight: 600;
+  }
+  .head > span {
+    unicode-bidi: isolate; /* what the folder is called does not turn what follows */
   }
   .dim {
     color: var(--muted);

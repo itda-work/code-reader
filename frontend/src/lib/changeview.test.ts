@@ -4,7 +4,7 @@ import { hunks, paneLines, placeNow, placeOf, sinceView, type PaneLine } from ".
 import { diffLines } from "./linediff";
 import { rowsOf } from "./readstate";
 import { sha256 } from "./sha256";
-import { Painted, plain } from "./paint";
+import { dotted, Painted, plain } from "./paint";
 import { eagerLanguage } from "./cm/langs";
 import { splitFile } from "./units";
 
@@ -71,7 +71,7 @@ describe("colours", () => {
     expect(p.length).toBeLessThan(1002);
     expect(p.map((x) => x.text).join("")).toBe(js.slice(0, 10_000) + " … 이 줄의 뒤 740,000자는 그리지 않았습니다");
     // what cannot be seen is still told, without an element for each
-    expect(new Painted("", null).line(1, "a".repeat(1000) + "\u202e".repeat(2000)).map((x) => x.text).join("")).toBe("a".repeat(1000) + "•202e".repeat(2000));
+    expect(new Painted("", null).line(1, "a".repeat(1000) + "\u202e".repeat(2000)).map((x) => x.text).join("")).toBe("a".repeat(1000) + "•202e".repeat(40) + "•".repeat(1960));
   });
   it("leaves code nested too deep for the stack without colours", () => {
     const deep = "(".repeat(100_000), p = new Painted(`fn a() { ${deep}`, eagerLanguage("a.rs")!.support!.language);
@@ -79,6 +79,11 @@ describe("colours", () => {
   });
   it("shows signs that hide or turn text", () => {
     expect(plain("a\u202eb<b>", "")).toEqual([{ text: "a", cls: "" }, { text: "•202e", cls: "hidden-char" }, { text: "b<b>", cls: "" }]);
+  });
+  it("but not what makes one picture of two emoji", () => {
+    const shown = (s: string) => plain(s, "").filter((x) => x.cls === "hidden-char").map((x) => x.text);
+    for (const s of ["👩\u200d💻", "👨\u200d👩\u200d👧", "👩🏽\u200d💻", "🏳\ufe0f\u200d🌈", "❤\ufe0f\u200d🔥", "🧑\u200d⚕\ufe0f"]) expect([shown(s), dotted(s)], s).toEqual([[], s]);
+    for (const [s, n] of [["a\u200db", 1], ["👩\u200da", 1], ["a\u200d💻", 1], ["👩\u200d\u200d💻", 2], ["👩\u200d", 1], ["\u200d💻", 1], ["👩\u200c💻", 1], ["👩\u200d💻\u200d", 1]] as const) expect(shown(s).length, s).toBe(n);
   });
 });
 

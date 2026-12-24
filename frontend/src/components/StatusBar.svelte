@@ -4,6 +4,7 @@
   // language server, the folder, the font. App places it in its grid.
   import type { FileData, Inlays, LangStatus, Listing, Location, SymbolItem, TrustInfo, ViewSettings } from "../lib/bridge/types";
   import { LANGS, stateWord, type Lang } from "../lib/nav";
+  import { dotted } from "../lib/paint";
   import type { FontState } from "../lib/profile";
   import type { Verdict } from "../lib/problems";
   import { hasLineOver, isProseFile, WRAP_MAX } from "../lib/prose";
@@ -53,6 +54,8 @@
     canBack, canForward, onback, onforward, file, crumbs, onjump, langName, names, problems, beside, onproblems, view, onview, inlays, oninlay, authorNote,
     repo, lang, server, trust, onlang, listing, listingLoading, font, fontFile,
   }: Props = $props();
+  const where = $derived(dotted(!file ? "" : file.outside ? `저장소 밖 · ${file.outside.label} · ${file.outside.rel}` : file.path));
+  const around = $derived(crumbs.map((c) => ({ name: dotted(c.name), location: c.location })));
 </script>
 
 <footer class="status">
@@ -61,7 +64,7 @@
     <button class="icon" disabled={!canForward} title="앞으로 (⌘])" onclick={onforward}>→</button>
   </span>
   {#if file}
-    <span class="path" data-testid="status-path">{file.outside ? `저장소 밖 · ${file.outside.label} · ${file.outside.rel}` : file.path}{#each crumbs as c}<span class="sep">{" › "}</span><button class="crumb" title="{c.name}의 선언으로"
+    <span class="path" data-testid="status-path" style:--letters={around.reduce((n, c) => n + 3 + c.name.length, where.length)}>{where}{#each around as c}<span class="sep">{" › "}</span><button class="crumb" title="{c.name}의 선언으로"
           onclick={() => onjump({ ...c.location, end: c.location.start })}>{c.name}</button>{/each}</span>
     {#if file.kind === "text"}
       <span class="written">{langName || "일반 글"}</span>
@@ -69,11 +72,11 @@
       <span class={["written", { warn: file.invalidUtf8 }]}>{file.invalidUtf8 ? "UTF-8 아님" : "UTF-8"}</span>
     {/if}
   {/if}
-  {#if names}<span class="names" title={names} data-testid="same-names">{names}</span>{/if}
+  {#if names}<span class="names" title={dotted(names)} data-testid="same-names">{dotted(names)}</span>{/if}
   <span class="grow"></span>
   {#if problems.text}
     <!-- no word of good news here: lib/problems.ts says what may be said -->
-    <button class={["icon", "problems", problems.tone, { faint: problems.dim }]} data-testid="verdict" title={[problems.title || problems.text, beside && "옆 면의 파일에는 오류를 표시하지 않습니다. 본문에서 열면 표시합니다.", "오류 목록 (⌘6)"].filter(Boolean).join("\n")} onclick={onproblems}>{beside ? "본문: " : ""}{problems.text}</button>
+    <button class={["icon", "problems", problems.tone, { faint: problems.dim }]} data-testid="verdict" title={[dotted(problems.title || problems.text), beside && "옆 면의 파일에는 오류를 표시하지 않습니다. 본문에서 열면 표시합니다.", "오류 목록 (⌘6)"].filter(Boolean).join("\n")} onclick={onproblems}>{beside ? "본문: " : ""}{dotted(problems.text)}</button>
   {/if}
   {#if file?.kind === "text"}
     <span class="switches">
@@ -103,20 +106,20 @@
       <button class={["icon", "switch", { off: !inlays.lastAuthor }]} aria-pressed={inlays.lastAuthor} data-testid="toggle-author"
         title="선언 줄 끝의 마지막 작성자 보이기/감추기 (신뢰한 폴더의 git 이력)" onclick={() => oninlay("lastAuthor")}>마지막 작성자</button>
     </span>
-    {#if authorNote}<span class="warn author-note" data-testid="author-note" title={authorNote}>⚠ {authorNote}</span>{/if}
+    {#if authorNote}<span class="warn author-note" data-testid="author-note" title={dotted(authorNote)}>⚠<span class="words"> {dotted(authorNote)}</span></span>{/if}
   {/if}
   {#if repo && (lang || trust?.trusted)}
     <button class={["icon", "lang", server?.state, { warn: !!server?.message }]} data-testid="lang-status"
       title="언어 서버 상태" onclick={onlang}>
-      {#if !lang}신뢰함{:else if server}{server.server || LANGS[lang].label}: {stateWord(server)}{server.message ? " ⚠" : ""}{:else if trust && !trust.trusted}언어 서버: 신뢰 안 함{:else}언어 서버: 꺼짐{/if}
+      {#if !lang}신뢰함{:else if server}{dotted(server.server || LANGS[lang].label)}: {stateWord(server)}{server.message ? " ⚠" : ""}{:else if trust && !trust.trusted}언어 서버: 신뢰 안 함{:else}언어 서버: 꺼짐{/if}
       {#if server?.state === "indexing" || server?.state === "starting"}<span class="spin"></span>{/if}
     </button>
   {/if}
   {#if listing}<span class={["dim", "count", { cut: listing.truncated }]}>{listing.files.length.toLocaleString()} 파일 · {listing.source === "git" ? "git" : "폴더"}{listing.truncated ? " (잘림)" : ""}</span>{/if}
   {#if listingLoading && listing}<span class="spin"></span>{/if}
   {#if font}
-    <span class={["font", { warn: font.fallback }]} data-testid="font-name" title={fontFile}>
-      {font.fallback ? "⚠ " : ""}{font.label}
+    <span class={["font", { warn: font.fallback }]} data-testid="font-name" title={dotted(fontFile)}>
+      {font.fallback ? "⚠ " : ""}{dotted(font.label)}
     </span>
   {/if}
 </footer>
@@ -170,7 +173,7 @@
     text-decoration: underline;
   }
   .names {
-    flex-shrink: 1000; /* before the path */
+    flex-shrink: 10000; /* before the path */
     min-width: 92px; /* 같은 글자 160곳 */
     overflow: hidden;
     text-overflow: ellipsis;
@@ -199,6 +202,8 @@
     color: var(--fg);
   }
   .author-note {
+    flex-shrink: 10000;
+    min-width: 12px; /* ⚠ */
     max-width: 260px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -235,8 +240,12 @@
     .count:not(.cut) {
       display: none;
     }
+    .status .path {
+      flex-shrink: 100; /* before the errors */
+      min-width: min(100px, var(--letters) * 0.4em); /* no more than a short one takes */
+    }
     .problems {
-      flex: none;
+      min-width: 60px;
       max-width: 280px; /* for a whole sentence why nothing was looked for */
       overflow: hidden;
       text-overflow: ellipsis;
@@ -244,22 +253,25 @@
   }
   @media (max-width: 1099px) {
     .switches,
-    .written:not(.warn) {
+    .written:not(.warn),
+    .author-note .words {
       display: none;
     }
-    .status .path {
-      min-width: 100px;
-    }
   }
-  @media (max-width: 599px) {
+  @media (max-width: 799px) {
     .names {
       display: none;
     }
-    .status .path {
-      min-width: 48px;
-    }
     .problems {
       max-width: 180px; /* 찾은 오류 0 · 다 보지 못함 */
+    }
+  }
+  @media (max-width: 659px) {
+    .status {
+      gap: 8px;
+    }
+    .status .path {
+      min-width: min(48px, var(--letters) * 0.4em);
     }
   }
   .spin {

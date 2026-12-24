@@ -28,6 +28,9 @@ export class El extends Node_ {
   get firstChild() {
     return this.childNodes[0] ?? null;
   }
+  get lastChild() {
+    return this.childNodes.at(-1) ?? null;
+  }
   get textContent(): string {
     return this.childNodes.map((c) => (c as Txt | El).textContent).join("");
   }

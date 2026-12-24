@@ -2,7 +2,9 @@
   // What the language server of the file on screen is and does, and the trust
   // in the folder. The status bar opens it.
   import type { LangStatus } from "../lib/bridge/types";
+  import { written } from "../lib/cm/docRender";
   import { stateWord, type Lang } from "../lib/nav";
+  import { dotted } from "../lib/paint";
 
   interface Props {
     lang: Lang;
@@ -17,11 +19,11 @@
 
 <div class="toast detail" role="dialog" aria-label="언어 서버" data-testid="lang-detail">
   {#if server}
-    <p><b>{server.server || lang}</b> · {stateWord(server)}{server.readiness ? ` (준비 신호: ${server.readiness})` : ""}</p>
-    {#if server.command}<p class="dim">{server.command}</p>{/if}
-    {#if server.message}<p class="warn">{server.message}</p>{/if}
-    {#if server.fix}<p>직접 돌릴 명령(앱은 돌리지 않습니다): <code class="sel">{server.fix}</code></p>{/if}
-    {#if server.install}<p>설치: <code class="sel">{server.install}</code></p>{/if}
+    <p><b>{dotted(server.server || lang)}</b> · {stateWord(server)}{server.readiness ? ` (준비 신호: ${server.readiness})` : ""}</p>
+    {#if server.command}<p class="dim">{dotted(server.command)}</p>{/if}
+    {#if server.message}<p class="warn">{dotted(server.message)}</p>{/if}
+    {#if server.fix}<p>직접 돌릴 명령(앱은 돌리지 않습니다): <code class="sel" use:written={server.fix}></code></p>{/if}
+    {#if server.install}<p>설치: <code class="sel" use:written={server.install}></code></p>{/if}
     {#if server.restarts}<p class="dim">다시 띄운 횟수 {server.restarts}</p>{/if}
   {/if}
   <p>

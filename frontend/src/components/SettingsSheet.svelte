@@ -6,6 +6,7 @@
   import type { Inlays, LangStatus, SettingsInfo, TypographyInfo, ViewSettings } from "../lib/bridge/types";
   import { SIZE_MAX, SIZE_MIN, stepSize } from "../lib/codesize";
   import { LANGS, stateWord, type Lang } from "../lib/nav";
+  import { dotted } from "../lib/paint";
   import type { FontState } from "../lib/profile";
 
   interface Props {
@@ -153,24 +154,24 @@
       </section>
       <section class="fixed" data-testid="set-fixed">
         <h2>설정 파일에서만 바꾸는 것</h2>
-        {#if unread}<p class="warn">{unread}</p>{/if}
-        {#if file?.problem}<p class="warn" data-testid="set-problem">설정 파일을 읽을 수 없어 기본값으로 돕니다: {file.problem}</p>{/if}
+        {#if unread}<p class="warn">{dotted(unread)}</p>{/if}
+        {#if file?.problem}<p class="warn" data-testid="set-problem">설정 파일을 읽을 수 없어 기본값으로 돕니다: {dotted(file.problem)}</p>{/if}
         <dl>
           <dt>글꼴</dt>
-          <dd>{font?.label ?? ""}{#if typo?.font.file}<span class="path">{typo.font.file}</span>{/if}</dd>
+          <dd>{dotted(font?.label ?? "")}{#if typo?.font.file}<span class="path">{dotted(typo.font.file)}</span>{/if}</dd>
           {#each servers as s (s.l)}
             <dt>{s.label}</dt>
-            <dd><code>{s.command}</code>{#if s.state}<span class="note">{s.state}</span>{/if}</dd>
+            <dd><code>{dotted(s.command)}</code>{#if s.state}<span class="note">{s.state}</span>{/if}</dd>
           {/each}
           <dt>Claude Code</dt>
-          <dd><code>{file?.chatCommand || "앱이 찾는 것"}</code><span class="note">모델: {file?.chatModel || "Claude Code의 기본"}</span></dd>
+          <dd><code>{dotted(file?.chatCommand || "앱이 찾는 것")}</code><span class="note">모델: {dotted(file?.chatModel || "Claude Code의 기본")}</span></dd>
           <dt>설정 파일</dt>
           <dd>
-            <span class="path">{file?.path ?? ""}</span>
+            <span class="path">{dotted(file?.path ?? "")}</span>
             <button onclick={copy} disabled={!file?.path} data-testid="set-copy">자리 복사</button> <span class="note" role="status">{copied}</span>
           </dd>
         </dl>
-        {#if strange.length}<p class="warn">모르는 언어 이름이라 쓰지 않습니다: {strange.join(", ")}</p>{/if}
+        {#if strange.length}<p class="warn">모르는 언어 이름이라 쓰지 않습니다: {dotted(strange.join(", "))}</p>{/if}
         <p class="note">고친 뒤에는 앱을 다시 켜세요.</p>
       </section>
     </div>

@@ -10,6 +10,7 @@
     boxOf, build, layout, listOrder, NODE_H, NODE_W, reveal, ROOT, stateLine, type Box, type GraphView, type RelKind, type VNode,
   } from "../lib/graph";
   import { langOf, LANGS } from "../lib/nav";
+  import { cutAt, dotted, signed } from "../lib/paint";
 
   interface Props {
     view: GraphView;
@@ -214,7 +215,9 @@
   }
 
   // drawing helpers
-  const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+  /** There is no room for the numbers of what cannot be seen: they are in the title of the node (hides). */
+  const cut = (s: string, n: number) => (s.length > n ? signed(s, 0, cutAt(s, n - 1)) + "…" : signed(s));
+  const hides = (v: VNode) => signed(v.node!.name) !== v.node!.name || signed(where(v)) !== where(v);
   function edgePath(v: VNode): string {
     const p = nodes.byPath.get(v.parent ?? "");
     if (!p) return "";
@@ -329,12 +332,12 @@
           onclick={() => view.kind !== k && onkind(k)} data-testid="relation-kind-{k}">{titles[k]}</button>
       {/each}
     </span>
-    <span class="subject">{view.root.name}</span>
+    <span class="subject">{dotted(view.root.name)}</span>
     {#if view.kind === "modules"}
       <button class="icon" aria-pressed={!!view.group} title="노드를 파일이 든 폴더로 묶기" onclick={ongroup} data-testid="relation-group">폴더로 묶기{view.group ? " ✓" : ""}</button>
     {/if}
-    {#if status}<span class={["state", { warn: status.startsWith("확정") || status.startsWith("낡음") }]} data-testid="relation-state">{status}</span>{/if}
-    {#if rootNote}<span class="state warn" data-testid="relation-root-note">{rootNote}</span>{/if}
+    {#if status}<span class={["state", { warn: status.startsWith("확정") || status.startsWith("낡음") }]} data-testid="relation-state">{dotted(status)}</span>{/if}
+    {#if rootNote}<span class="state warn" data-testid="relation-root-note">{dotted(rootNote)}</span>{/if}
     <span class="grow"></span>
     <button class="icon" title="시작한 심볼과 그때의 코드 위치로" onclick={onhome} data-testid="relation-home">처음으로</button>
     <button class="icon" title="전체를 화면에 맞춤" onclick={fit} disabled={mode !== "graph"}>맞춤</button>
@@ -377,6 +380,7 @@
               onclick={(e) => click(v, e)} ondblclick={(e) => dbl(v, e)} onkeydown={() => {}} data-path={v.path}>
               <rect width={v.w ?? NODE_W} height={NODE_H} rx="5" />
               {#if v.type === "symbol" || v.type === "root"}
+                {#if hides(v)}<title>{dotted(`${v.node!.name}\n${where(v)}`)}</title>{/if}
                 <text class="name" x="10" y="17">{cut(v.node!.name, 22)}<tspan class="kind" dx="6">{kindWord[v.node!.kind] ?? v.node!.kind}</tspan>{#if v.back}<tspan class="backmark" dx="6">↩ 위에 있음</tspan>{/if}</text>
                 <text class="where" x="10" y="32">{cut(where(v), 30)}</text>
                 {#if v.key && footprints.has(v.key)}<circle class="footmark" cx={NODE_W - 9} cy="9" r="3"><title>지나온 노드</title></circle>{/if}
@@ -389,7 +393,7 @@
                 <text class="where" x="10" y="32">함수 안이 아닌 사용처 · 누르면 차례로</text>
               {:else}
                 {@const ls = v.lines ?? [v.note ?? ""]}
-                <text class="where note-text" x="11" y={ls.length > 1 ? 17 : 25}>{#each ls as l, i}<tspan x="11" dy={i ? 14 : 0}>{l}</tspan>{/each}<title>{v.note}</title></text>
+                <text class="where note-text" x="11" y={ls.length > 1 ? 17 : 25}>{#each ls as l, i}<tspan x="11" dy={i ? 14 : 0}>{signed(l)}</tspan>{/each}<title>{dotted(v.note ?? "")}</title></text>
               {/if}
             </g>
             {#if v.canExpand && v.type === "symbol"}
@@ -412,8 +416,8 @@
           <span class="dir">{v.side === "in" ? "←" : v.side === "out" ? "→" : "●"}</span>
           {#if v.canExpand}<span class="tw">{v.expanded ? "▾" : "▸"}</span>{:else}<span class="tw"></span>{/if}
           {#if v.type === "symbol" || v.type === "root"}
-            <code>{v.node!.name}</code> <span class="kind">{kindWord[v.node!.kind] ?? v.node!.kind}</span>
-            <span class="where">{where(v)}</span>
+            <code>{dotted(v.node!.name)}</code> <span class="kind">{kindWord[v.node!.kind] ?? v.node!.kind}</span>
+            <span class="where">{dotted(where(v))}</span>
             {#if v.sites && v.sites.length > 1}<span class="kind">×{v.sites.length}</span>{/if}
             {#if v.back}<span class="backmark">↩ 위에 있음</span>{/if}
             {#if v.key && footprints.has(v.key)}<span class="footmark-t">●</span>{/if}
@@ -424,7 +428,7 @@
           {:else if v.type === "elsewhere"}
             함수 밖 {v.count}곳 <span class="where">(함수 안이 아닌 사용처)</span>
           {:else}
-            <span class="where">{v.note}</span>
+            <span class="where">{dotted(v.note ?? "")}</span>
           {/if}
         </div>
       {/each}

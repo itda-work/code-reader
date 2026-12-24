@@ -10,6 +10,7 @@ import type { FileData, Location } from "./bridge/types";
 import type { PeekHost } from "./cm/peek";
 import { placeName } from "./cm/hoverRender";
 import { canOpen, placeOf } from "./nav";
+import { dotted } from "./paint";
 
 export const PEEK_LINES = 14; // the whole box, head included, is at most this many code lines tall
 
@@ -139,12 +140,12 @@ export class PeekBox implements PeekHost {
   say(msg: string) {
     this.message = msg;
     this.items = [];
-    this.head.textContent = this.o.kind === "definition" ? `정의 · ${this.o.subject}` : `사용처 · ${this.o.subject}`;
+    this.head.textContent = `${this.o.kind === "definition" ? "정의" : "사용처"} · ${dotted(this.o.subject)}`;
     this.list.replaceChildren();
     this.list.style.display = "none";
     this.code.style.display = "none";
     this.note.style.display = "";
-    this.note.textContent = msg;
+    this.note.textContent = dotted(msg);
     this.body.style.height = "var(--code-line-height)";
   }
 
@@ -157,7 +158,7 @@ export class PeekBox implements PeekHost {
       const row = document.createElement("div");
       row.className = "cm-peek-row";
       row.dataset.i = String(i);
-      row.textContent = rowText(l);
+      row.textContent = dotted(rowText(l));
       row.title = row.textContent;
       return row;
     }));
@@ -169,7 +170,7 @@ export class PeekBox implements PeekHost {
   }
 
   private headText(it: Item) {
-    const where = canOpen(it.loc) ? placeName(it.loc) : `저장소 밖 · ${it.loc.outside}`;
+    const where = dotted(canOpen(it.loc) ? placeName(it.loc) : `저장소 밖 · ${it.loc.outside}`);
     const n = this.items.length > 1 ? ` (${this.index + 1}/${this.items.length})` : "";
     return `${where}${n}${it.stale ? " · 낡음: 그 줄이 사라졌습니다" : ""}`;
   }
@@ -200,7 +201,7 @@ export class PeekBox implements PeekHost {
       // outside the folder and no library's source: where it is, nothing read
       this.code.style.display = "none";
       this.note.style.display = "";
-      this.note.textContent = `저장소 밖이라 내용을 읽지 않습니다: ${it.loc.outside}`;
+      this.note.textContent = `저장소 밖이라 내용을 읽지 않습니다: ${dotted(it.loc.outside ?? "")}`;
       return;
     }
     const f = await this.o.read(path);
@@ -208,7 +209,7 @@ export class PeekBox implements PeekHost {
     if (!f || f.kind !== "text") {
       this.code.style.display = "none";
       this.note.style.display = "";
-      this.note.textContent = `읽을 수 없습니다: ${placeName(it.loc)}`;
+      this.note.textContent = `읽을 수 없습니다: ${dotted(placeName(it.loc))}`;
       return;
     }
     const lines = f.content.split("\n");
@@ -223,7 +224,7 @@ export class PeekBox implements PeekHost {
       this.head.textContent = this.headText(it);
       this.head.classList.toggle("stale", it.stale);
       const row = this.list.children[this.index] as HTMLElement | undefined;
-      if (row) row.textContent = rowText(it.loc);
+      if (row) row.textContent = dotted(rowText(it.loc));
     }
     this.note.style.display = "none";
     this.code.style.display = "";

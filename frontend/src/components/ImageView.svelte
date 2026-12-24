@@ -6,6 +6,7 @@
   import { onDestroy } from "svelte";
   import type { RepoImage } from "../lib/bridge/types";
   import { sizeWords } from "../lib/changewords";
+  import { dotted } from "../lib/paint";
 
   interface Props {
     path: string;
@@ -116,9 +117,9 @@
 
 <div class="image" data-testid="image" data-path={path} data-scale={scale} data-size={w ? `${w}x${h}` : ""}>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="room" bind:this={box} tabindex="0" role="img" aria-label={path}>
+  <div class="room" bind:this={box} tabindex="0" role="img" aria-label={dotted(path)}>
     <canvas bind:this={canvas} class={{ dots: scale >= 2 }} style:display={w && !empty ? "" : "none"} style:width={`${w * scale}px`} style:height={`${h * scale}px`}></canvas>
-    {#if why || empty}<p class="why" data-testid="image-why">{why || "보이는 것이 없습니다. 모두 투명한 그림이거나 망가진 파일입니다."}</p>{/if}
+    {#if why || empty}<p class="why" data-testid="image-why">{dotted(why) || "보이는 것이 없습니다. 모두 투명한 그림이거나 망가진 파일입니다."}</p>{/if}
   </div>
   <footer>
     {#if img && w}

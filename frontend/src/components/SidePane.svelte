@@ -8,6 +8,7 @@
   import type { LinkAsk } from "../lib/doclinks";
   import { History } from "../lib/history";
   import { isOutside, placeOf, type Spot } from "../lib/nav";
+  import { dotted } from "../lib/paint";
   import CodeView from "./CodeView.svelte";
   import FileNote from "./FileNote.svelte";
   import ImageView from "./ImageView.svelte";
@@ -181,7 +182,7 @@
   <header>
     <button class="icon" disabled={!canBack} title="옆 면에서 뒤로 (⌘[)" onclick={() => step(-1)}>←</button>
     <button class="icon" disabled={!canForward} title="옆 면에서 앞으로 (⌘])" onclick={() => step(1)}>→</button>
-    <span class="name" title={name}><span class="dir">{name.slice(0, cut)}</span><span class="base">{name.slice(cut)}</span></span>
+    <span class="name" title={dotted(name)}><span class="dir">{dotted(name, 0, cut)}</span><span class="base">{dotted(name, cut)}</span></span>
     <span class="grow"></span>
     <button class="icon" title="옆 면 닫기 (⌘\)" onclick={onclose}>닫기</button>
   </header>

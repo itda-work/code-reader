@@ -107,6 +107,19 @@ def slow():
     s.wait("it comes", "__cr.state().repo === 'slowvol' && __cr.state().listing > 0", 10000)
     run("slow-comes", s, None, "data-slow-comes", settings=kept, env={"SLOW_DISK": "3000"})
 
+    # what was picked instead cannot be opened: the one of the last time is waited for again, and that is said
+    short, short_gone = out / "folders/short", out / "folders/short-gone"
+    fixture.make(short)
+    SHORT = OTHER.replace("/other", "/short")
+    s = begin_slow(f"{WAITS} && {SHORT}", 1500)
+    s.append({"label": "it goes", "sh": f"python3 -c \"import os; os.rename('{short}', '{short_gone}')\""})
+    s.ev("helpers", SCREEN)
+    s.ev("it is picked", f"__s.press({SHORT}); await __s.until(() => document.querySelector('.panel .error'), 'error'); return [document.querySelector('.panel .error').textContent, !!({WAITS})]", "failed")
+    s.snap("91-failed.png")
+    s.wait("the other one comes", "__cr.state().repo === 'slowvol' && __cr.state().listing > 0", 10000)
+    failed = run("slow-failed", s, None, "data-slow-failed", settings={"recentRepos": [str(lazy), str(short)]}, env={"SLOW_DISK": "5000"}).get("failed")
+    check(failed == [f"열지 못했습니다: {short} (폴더가 없습니다)", True], f"nothing tells that the last folder is still to come: {failed}")
+
     # it never answers: the app is ended, and the next start leaves it alone, once
     mark = out / "data-slow-dead/places/opening"
     dead = {"settings": kept, "env": {"SLOW_DISK": "900000"}}
@@ -128,7 +141,7 @@ def slow():
     s.ev("what was picked is there, and was opened once", f"return [...await (async () => {{ {HERE} }})(), {ASKED}]", "early")
     early = run("slow-start", s, None, "data-slow-start", settings=kept, env={"SLOW_START": "6000"}).get("early")
     check(early == [*want, 1], f"pushed out by the start: {early}")
-    return {"late": late, "second": second, "early": early}
+    return {"late": late, "failed": failed, "second": second, "early": early}
 
 
 try:

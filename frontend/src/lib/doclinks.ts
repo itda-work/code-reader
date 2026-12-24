@@ -8,6 +8,7 @@ import type { EditorView } from "@codemirror/view";
 import type { Location } from "./bridge/types";
 import { placeName } from "./cm/hoverRender";
 import { canOpen } from "./nav";
+import { dotted } from "./paint";
 import type { LinkResolver } from "./cm/docTypeset";
 
 /** null: no place that can be opened; "later": ask again when the server can answer. */
@@ -64,10 +65,10 @@ export class DocLinks implements LinkResolver {
     el.classList.toggle("cm-doc-live", live);
     if (live) {
       el.dataset.to = JSON.stringify(loc);
-      el.title = `${el.dataset.dest} → ${placeName(loc!)} (누르면 정의로)`;
+      el.title = dotted(`${el.dataset.dest} → ${placeName(loc!)} (누르면 정의로)`);
     } else {
       delete el.dataset.to;
-      el.title = el.dataset.dest ?? "";
+      el.title = dotted(el.dataset.dest ?? "");
     }
   }
 

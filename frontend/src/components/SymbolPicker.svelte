@@ -2,10 +2,12 @@
   // One popup for two jobs: the outline of the current file (⌘F12, filtered
   // here, current place marked) and symbol quick open (⌥⌘O, asked of the
   // language servers as you type).
-  import { onMount, tick } from "svelte";
+  import { onMount } from "svelte";
   import type { Location, SymbolAnswer, SymbolItem } from "../lib/bridge/types";
   import { placeName } from "../lib/cm/hoverRender";
+  import { Chosen } from "../lib/chosen.svelte";
   import { canOpen, currentSymbol, flattenOutline, type FlatSymbol } from "../lib/nav";
+  import { dotted } from "../lib/paint";
 
   interface Props {
     mode: "outline" | "symbols";
@@ -21,7 +23,6 @@
   let { mode, outline = null, line = 1, search, onpick, onclose }: Props = $props();
 
   let query = $state("");
-  let sel = $state(0);
   let input: HTMLInputElement;
   let list: HTMLDivElement;
   let found = $state<SymbolAnswer | null>(null);
@@ -37,12 +38,13 @@
     return (found?.symbols ?? []).map((s) => ({ sym: s, depth: 0 }));
   });
   const answer = $derived(mode === "outline" ? outline : found);
+  const chosen = new Chosen(() => rows.map(({ sym: s }) => [s.name, s.container, s.location.path ?? s.location.outside, s.location.start.line].join("\n")), () => list);
 
   onMount(() => {
     input.focus();
     if (mode === "outline" && current >= 0) {
-      sel = current;
-      tick().then(() => list?.querySelector(".sel")?.scrollIntoView({ block: "center" }));
+      chosen.choose(current);
+      chosen.show("center");
     }
   });
 
@@ -50,7 +52,11 @@
   let askSeq = 0;
   function oninput() {
     query = input.value;
-    sel = 0;
+    chosen.first();
+    ask();
+  }
+
+  function ask() {
     if (mode !== "symbols" || !search) return;
     clearTimeout(timer);
     const q = query.trim();
@@ -70,14 +76,7 @@
 
   /** Ask again with the same query (the servers' state moved). */
   export function refresh() {
-    if (mode === "symbols" && query.trim()) oninput();
-  }
-
-  async function move(d: number) {
-    if (!rows.length) return;
-    sel = (sel + d + rows.length) % rows.length;
-    await tick();
-    list?.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+    if (mode === "symbols" && query.trim()) ask();
   }
 
   function pick(s: SymbolItem | undefined) {
@@ -86,9 +85,9 @@
   }
 
   function onkey(e: KeyboardEvent) {
-    if (e.key === "ArrowDown") move(1);
-    else if (e.key === "ArrowUp") move(-1);
-    else if (e.key === "Enter") pick(rows[sel]?.sym);
+    if (e.key === "ArrowDown") chosen.move(1);
+    else if (e.key === "ArrowUp") chosen.move(-1);
+    else if (e.key === "Enter") pick(rows[chosen.row]?.sym);
     else if (e.key === "Escape") onclose();
     else return;
     e.preventDefault();
@@ -110,15 +109,15 @@
     <div class="list" bind:this={list} role="listbox">
       {#each rows as r, i}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div class={["item", { sel: i === sel, current: mode === "outline" && flat[current] === r }]} role="option" aria-selected={i === sel}
-          tabindex="-1" style:padding-left={`${12 + r.depth * 16}px`} onmousemove={() => (sel = i)} onclick={() => pick(r.sym)}
+        <div class={["item", { sel: i === chosen.row, current: mode === "outline" && flat[current] === r }]} role="option" aria-selected={i === chosen.row}
+          tabindex="-1" style:padding-left={`${12 + r.depth * 16}px`} onmousemove={() => chosen.choose(i)} onclick={() => pick(r.sym)}
           data-name={r.sym.name}>
           <span class="kind" title={r.sym.kind}>{kindMark[r.sym.kind] ?? "•"}</span>
-          <span class="name">{r.sym.name}</span>
+          <span class="name">{dotted(r.sym.name)}</span>
           {#if mode === "symbols"}
-            <span class="where">{r.sym.container ? r.sym.container + " · " : ""}{placeName(r.sym.location)}</span>
+            <span class="where">{dotted((r.sym.container ? r.sym.container + " · " : "") + placeName(r.sym.location))}</span>
           {:else if r.sym.detail}
-            <span class="where">{r.sym.detail}</span>
+            <span class="where">{dotted(r.sym.detail)}</span>
           {/if}
           {#if mode === "outline" && flat[current] === r}<span class="here">지금 여기</span>{/if}
         </div>
@@ -126,7 +125,7 @@
         <div class="empty">
           {#if mode === "symbols" && !query.trim()}이름을 입력하세요
           {:else if asking || (answer && answer.state === "counting" && !rows.length)}<span class="spin"></span> 색인 중이라 아직 찾지 못했습니다…
-          {:else if answer?.state === "unavailable"}{answer.reason}
+          {:else if answer?.state === "unavailable"}{dotted(answer.reason ?? "")}
           {:else if mode === "outline" && !outline}<span class="spin"></span> 묻는 중…
           {:else}맞는 심볼이 없습니다{/if}
         </div>

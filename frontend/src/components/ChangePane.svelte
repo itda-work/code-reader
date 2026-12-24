@@ -7,7 +7,7 @@
   import { changeWords, classWord, nameEnds, sizeWords } from "../lib/changewords";
   import { paneLines, placeOf, textOf } from "../lib/changeview";
   import { languageFor } from "../lib/cm/langs";
-  import { COLOURED, LINE_DRAWN, Painted, plain, stats } from "../lib/paint";
+  import { COLOURED, dotted, LINE_DRAWN, Painted, plain, signed, stats } from "../lib/paint";
   import type { Language } from "@codemirror/language";
 
   interface Props {
@@ -85,7 +85,10 @@
 
   // the header gives way from its left: the folders first, the declaration's name last
   const cut = $derived(path.lastIndexOf("/") + 1);
-  const ends = $derived(nameEnds(row?.label ?? ""));
+  // in one text: a sign knows of the Arabic letters that stand before it
+  const trail = $derived([entry.path, ...(row ? [...row.container, ""] : [])].join(" › "));
+  // its end stays whole however narrow: signs there, and the numbers in the title
+  const end = $derived(nameEnds(row?.label ?? "")[0].length);
 
   /** What a side without text is. */
   function what(side: "old" | "new"): string {
@@ -151,12 +154,12 @@
 
 <section class="change" data-testid="change-pane" aria-label="변경">
   <header>
-    <span class="title" title={[entry.path, ...(row ? [...row.container, row.label] : [])].join(" › ")}><span class="path">{entry.path.slice(0, cut)}</span><span class="path in">{entry.path.slice(cut)}{#if row}{#each row.container as k}{" › "}{k}{/each}{" › "}{/if}</span>{#if row}<b>{ends[0]}</b><b class="end">{ends[1]}</b>{/if}</span>
+    <span class="title" title={dotted([entry.path, ...(row ? [...row.container, row.label] : [])].join(" › "))}><span class="path">{dotted(entry.path, 0, cut)}</span><span class="path in">{dotted(trail, cut)}</span>{#if row}<b>{dotted(row.label, 0, end)}</b><b class="end">{signed(row.label, end)}</b>{/if}</span>
     {#if words}<span class="dim">{words}</span>{/if}
     {#if stateWord}<span class={["state", shown?.state]} data-testid="change-state">{stateWord}</span>{/if}
     <span class="grow"></span>
     {#if since}
-      <span class="turn" role="group" aria-label="무엇부터의 변경을 볼지" title={since.state === "no" ? since.reason : "⌥⌘0으로 바꾸기"} data-testid="change-turn">
+      <span class="turn" role="group" aria-label="무엇부터의 변경을 볼지" title={since.state === "no" ? dotted(since.reason) : "⌥⌘0으로 바꾸기"} data-testid="change-turn">
         <button aria-pressed={!!view || since.state === "wait"} disabled={since.state !== "ok"} onclick={() => fromBase && onturn?.()}>읽은 뒤부터</button><button aria-pressed={!view && since.state !== "wait"} disabled={since.state === "wait"} onclick={() => view && onturn?.()}>기준부터</button>
         {#if since.state === "ok"}<kbd>⌥⌘0</kbd>{/if}
       </span>
@@ -166,7 +169,7 @@
     {/if}
     <button class="icon" onclick={onclose} title="코드로 (esc)">닫기</button>
   </header>
-  {#each notes as n}<p class="note">{n}</p>{/each}
+  {#each notes as n}<p class="note">{dotted(n)}</p>{/each}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="body" tabindex="0" role="region" aria-label="바뀐 줄" bind:this={box} bind:clientHeight={height}
     onscroll={() => (scrollTop = box!.scrollTop)} onkeydown={(e) => {
@@ -177,18 +180,18 @@
     }}>
     {#if !shown}
       <p class="empty">
-        {#if entry.status === "failed"}읽지 못했습니다: {entry.reason}
+        {#if entry.status === "failed"}읽지 못했습니다: {dotted(entry.reason ?? "")}
         {:else if entry.status === "wait"}{entry.loading ? "선언으로 나누는 중…" : "아직 나누지 않은 파일입니다. ⏎로 나눕니다."}
         {:else}이 파일의 변경 {entry.rows.length}개. ⏎나 ↓로 읽습니다.{/if}
       </p>
     {:else if entry.status === "failed"}
-      <p class="empty">읽지 못했습니다: {entry.reason}</p>
+      <p class="empty">읽지 못했습니다: {dotted(entry.reason ?? "")}</p>
     {:else if !sides}
       <p class="empty">{shown.state === "left" ? "" : "여는 중…"}</p>
     {:else if bare}
       <dl>
-        <dt>{commits ? "커밋 전" : view ? "읽은 글" : "기준"}</dt><dd>{what("old")}</dd>
-        <dt>{commits ? "커밋 뒤" : "지금"}</dt><dd>{what("new")}</dd>
+        <dt>{commits ? "커밋 전" : view ? "읽은 글" : "기준"}</dt><dd>{dotted(what("old"))}</dd>
+        <dt>{commits ? "커밋 뒤" : "지금"}</dt><dd>{dotted(what("new"))}</dd>
       </dl>
     {:else}
       <div class="lines" style:height="{lines.length * lineHeight}px" style:--digits={digits} style:min-width="calc({widest + 2 * digits + 8}ch + 16px)">

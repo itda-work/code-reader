@@ -8,7 +8,7 @@ import type { DocBlock } from "../doctext";
 import { canOpen } from "../nav";
 import { dotted } from "../paint";
 import { MODULE_HINT } from "../problems";
-import { colour, el, Md } from "./docRender";
+import { colour, crowded, drawn, el, Md } from "./docRender";
 import { languageNamed } from "./langs";
 
 /** Most text drawn; the core cuts there too. */
@@ -49,7 +49,7 @@ export class HoverMd extends Md {
 
   code(text: string, name: string): HTMLElement {
     const pre = el("pre", "cm-doc-pre", text);
-    if (name && text.length <= COLOURED) languageNamed(name).then((lang) => lang && colour(pre, text, lang)).catch(() => {});
+    if (name && text.length <= COLOURED && !crowded()) languageNamed(name).then((lang) => lang && colour(pre, text, lang)).catch(() => {});
     return pre;
   }
 
@@ -94,13 +94,14 @@ export const lookWord: Record<ProblemLook, string> = { error: "오류", warning:
 export function problemDom(items: Problem[], tool: string): HTMLElement {
   const rank: ProblemLook[] = ["error", "warning", "module"];
   const box = el("div", "cm-hover-problems");
-  for (const p of [...items].sort((a, b) => rank.indexOf(lookOf(a)) - rank.indexOf(lookOf(b)))) {
-    const row = el("div", `cm-hover-problem cm-hover-${lookOf(p)}`);
-    row.append(el("b", "", lookWord[lookOf(p)]), el("span", "cm-hover-message", p.message));
-    const from = [tool, p.code].filter(Boolean).join(" · ");
-    if (from) row.append(el("span", "cm-hover-from", from));
-    box.append(row);
-  }
-  if (items.some((p) => lookOf(p) === "module")) box.append(el("div", "cm-hover-hint", MODULE_HINT));
-  return box;
+  return drawn(box, () => {
+    for (const p of [...items].sort((a, b) => rank.indexOf(lookOf(a)) - rank.indexOf(lookOf(b)))) {
+      const row = el("div", `cm-hover-problem cm-hover-${lookOf(p)}`);
+      row.append(el("b", "", lookWord[lookOf(p)]), el("span", "cm-hover-message", p.message));
+      const from = [tool, p.code].filter(Boolean).join(" · ");
+      if (from) row.append(el("span", "cm-hover-from", from));
+      box.append(row);
+    }
+    if (items.some((p) => lookOf(p) === "module")) box.append(el("div", "cm-hover-hint", MODULE_HINT));
+  });
 }

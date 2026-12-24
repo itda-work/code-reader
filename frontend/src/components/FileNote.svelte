@@ -2,12 +2,15 @@
   // Stands where the code would be when there is no text to show: no folder,
   // no file yet, a file that cannot be opened, a file that is not text.
   import type { FileData } from "../lib/bridge/types";
+  import { dotted } from "../lib/paint";
 
   interface Props {
     appName: string;
     /** a folder is open */
     repo: boolean;
     repoError: string;
+    /** the folder of the last time, when it was not there; "" otherwise */
+    lastGone?: string;
     /** folders opened before */
     recent: string[];
     file: FileData | null;
@@ -19,8 +22,9 @@
     onpickrepo: () => void;
     onopenrepo: (path: string) => void;
   }
-  let { appName, repo, repoError, recent, file, fileError, loadingPath, opening, onpickrepo, onopenrepo }: Props = $props();
+  let { appName, repo, repoError, lastGone = "", recent, file, fileError, loadingPath, opening, onpickrepo, onopenrepo }: Props = $props();
 
+  const last = (path: string) => dotted(path.slice(path.lastIndexOf("/") + 1));
   const fmtSize = (n: number) =>
     n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`;
 </script>
@@ -29,26 +33,27 @@
   <section class="panel">
     <h1>{appName}</h1>
     {#if opening}
-      <p data-testid="reopening"><span class="spin"></span> 마지막에 보던 폴더를 여는 중: {opening.split("/").pop()}. 기다리지 않고 다른 폴더를 골라도 됩니다.</p>
+      <p data-testid="reopening"><span class="spin"></span> 마지막에 보던 폴더를 여는 중: {last(opening)}. 기다리지 않고 다른 폴더를 골라도 됩니다.</p>
     {/if}
+    {#if lastGone}<p data-testid="reopen-gone" title={dotted(lastGone)}>마지막에 보던 폴더가 없습니다: {last(lastGone)}</p>{/if}
     <p>읽을 폴더를 여세요. 앱은 폴더 안의 어떤 파일도 바꾸지 않습니다.</p>
     <p><button onclick={onpickrepo}>폴더 열기…</button> <kbd>⌘O</kbd></p>
-    {#if repoError}<p class="error">{repoError}</p>{/if}
+    {#if repoError}<p class="error">{dotted(repoError)}</p>{/if}
     {#if recent.length}
       <h2>최근 연 폴더</h2>
       <ul class="recent">
         {#each recent as r}
-          <li><button class="link" onclick={() => onopenrepo(r)} title={r}>{r.split("/").pop()}<span>{r}</span></button></li>
+          <li><button class="link" onclick={() => onopenrepo(r)} title={dotted(r)}>{last(r)}<span>{dotted(r)}</span></button></li>
         {/each}
       </ul>
     {/if}
   </section>
 {:else if fileError}
-  <section class="panel"><h2>열 수 없습니다</h2><p class="error">{fileError}</p></section>
+  <section class="panel"><h2>열 수 없습니다</h2><p class="error">{dotted(fileError)}</p></section>
 {:else if !file}
   <section class="panel">
     {#if loadingPath}
-      <p><span class="spin"></span> {loadingPath}</p>
+      <p><span class="spin"></span> {dotted(loadingPath)}</p>
     {:else}
       <h2>파일을 고르세요</h2>
       <p class="keys">
@@ -67,13 +72,13 @@
     {/if}
   </section>
 {:else if file.kind === "binary"}
-  <section class="panel"><h2>바이너리 파일</h2><p>{file.path} · {fmtSize(file.size)}</p><p class="dim">글이 아니라 보여 주지 않습니다.</p></section>
+  <section class="panel"><h2>바이너리 파일</h2><p>{dotted(file.path)} · {fmtSize(file.size)}</p><p class="dim">글이 아니라 보여 주지 않습니다.</p></section>
 {:else if file.kind === "tooLarge"}
-  <section class="panel"><h2>너무 큰 파일</h2><p>{file.path} · {fmtSize(file.size)}</p><p class="dim">4 MB를 넘는 파일은 보여 주지 않습니다.</p></section>
+  <section class="panel"><h2>너무 큰 파일</h2><p>{dotted(file.path)} · {fmtSize(file.size)}</p><p class="dim">4 MB를 넘는 파일은 보여 주지 않습니다.</p></section>
 {:else if file.kind === "missing"}
-  <section class="panel"><h2>디스크에 없는 파일</h2><p>{file.path}</p><p class="dim">지워졌거나 옮겨졌습니다. 다시 생기면 자동으로 보여 줍니다.</p></section>
+  <section class="panel"><h2>디스크에 없는 파일</h2><p>{dotted(file.path)}</p><p class="dim">지워졌거나 옮겨졌습니다. 다시 생기면 자동으로 보여 줍니다.</p></section>
 {:else if file.kind === "notFile"}
-  <section class="panel"><h2>보통 파일이 아닙니다</h2><p>{file.path}</p><p class="dim">폴더, 파이프, 장치 파일은 열지 않습니다.</p></section>
+  <section class="panel"><h2>보통 파일이 아닙니다</h2><p>{dotted(file.path)}</p><p class="dim">폴더, 파이프, 장치 파일은 열지 않습니다.</p></section>
 {/if}
 
 <style>

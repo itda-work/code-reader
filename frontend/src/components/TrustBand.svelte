@@ -1,6 +1,7 @@
 <script lang="ts">
   // Asks once per folder whether to trust it. Reading goes on without it.
   import type { TrustInfo } from "../lib/bridge/types";
+  import { dotted } from "../lib/paint";
 
   interface Props {
     info: TrustInfo;
@@ -21,8 +22,8 @@
   </div>
   {#if open}
     <ul>
-      {#each info.consequences as c}<li>{c}</li>{/each}
-      <li class="dim">신뢰는 이 폴더({info.path})를 열 때에만 적용되고(다른 폴더를 열면 다시 묻습니다), 상태 표시줄에서 언제든 거둘 수 있습니다.</li>
+      {#each info.consequences as c}<li>{dotted(c)}</li>{/each}
+      <li class="dim">신뢰는 이 폴더({dotted(info.path)})를 열 때에만 적용되고(다른 폴더를 열면 다시 묻습니다), 상태 표시줄에서 언제든 거둘 수 있습니다.</li>
     </ul>
   {/if}
 </div>

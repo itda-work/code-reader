@@ -6,6 +6,7 @@
   import type { Answer, Location } from "../lib/bridge/types";
   import { answerNote, canOpen, flatOrder, groupByFile, LANGS, limitNote, type Lang } from "../lib/nav";
   import { previewParts } from "../lib/inlays";
+  import { dotted, dottedEach } from "../lib/paint";
 
   interface Props {
     title: string;
@@ -34,9 +35,11 @@
   }: Props = $props();
 
   /** The preview cut at the found range, when the range is on one line. */
-  function parts(loc: Location): [string, string, string] | null {
-    return mark ? previewParts(loc) : null;
+  function parts(loc: Location): string[] | null {
+    const p = mark ? previewParts(loc) : null;
+    return p && dottedEach(p);
   }
+  const said = $derived(dotted(note ?? answerNote(answer, what)));
 
   let sel = $state(0);
   let box: HTMLDivElement;
@@ -98,9 +101,9 @@
 <div class="panel" bind:this={box} tabindex="0" onkeydown={onkey} role="listbox" aria-label={title} data-testid="location-list">
   <header>
     <b>{title}</b>
-    <span class="subject">{subject}</span>
+    <span class="subject">{dotted(subject)}</span>
     <span class={["note", answer?.state]} data-testid="location-note">
-      {#if !answer}<span class="spin"></span> 묻는 중…{:else if answer.state === "counting"}<span class="spin"></span> {note ?? answerNote(answer, what)}{:else}{note ?? answerNote(answer, what)}{/if}
+      {#if !answer}<span class="spin"></span> 묻는 중…{:else if answer.state === "counting"}<span class="spin"></span> {said}{:else}{said}{/if}
     </span>
     <span class="grow"></span>
     <button class="icon" title="닫기 (esc)" onclick={onclose}>닫기</button>
@@ -114,8 +117,8 @@
   {/if}
   <div class="rows">
     {#each groups as g (g.path)}
-      <div class={["file", { outside: g.outside }]} title={g.source?.path}>
-        {g.source ? `${g.source.label} · ${g.source.rel}` : g.path}
+      <div class={["file", { outside: g.outside }]} title={g.source && dotted(g.source.path)}>
+        {dotted(g.source ? `${g.source.label} · ${g.source.rel}` : g.path)}
         <span class="dim">{g.items.length}</span>
         {#if g.source}<span class="lib">저장소 밖</span>{:else if g.outside}<span class="badge">저장소 밖 · 열지 않음</span>{/if}
       </div>
@@ -129,7 +132,7 @@
             {@const p = parts(loc)!}
             <span class="pv">{p[0]}<b class="hit">{p[1]}</b>{p[2]}</span>
           {:else}
-            <span class="pv">{loc.preview ?? (canOpen(loc) ? "" : loc.outside)}</span>
+            <span class="pv">{dotted(loc.preview ?? (canOpen(loc) ? "" : loc.outside ?? ""))}</span>
           {/if}
           {#if staleKeys?.has(keyOf(loc))}<span class="old" data-testid="row-stale">낡음</span>{/if}
         </div>

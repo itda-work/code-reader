@@ -10,6 +10,7 @@
   import { prepare, type Prepared } from "./lib/fuzzy";
   import { shellCommand, type ShellCommand } from "./lib/keys";
   import { canOpen, isAt, isOutside, langOf, nameAt, placeOf, wordAtText, type Lang, type MenuItem, type Spot } from "./lib/nav";
+  import { dotted } from "./lib/paint";
   import { placesOf, Recent } from "./lib/place";
   import { ProblemController, stepProblem, verdict } from "./lib/problems";
   import { Tabs, type Via } from "./lib/tabs.svelte";
@@ -1078,25 +1079,32 @@
   const nameOf = (f: FileData | null) => (f?.outside ? `저장소 밖 · ${f.outside.label} · ${f.outside.rel}` : f?.path ?? "");
 
   function setTitle() {
-    const t = repo ? (file ? `${repo.name} — ${nameOf(file)}` : repo.name) : info.name;
+    const t = dotted(repo ? (file ? `${repo.name} — ${nameOf(file)}` : repo.name) : info.name);
     document.title = t;
     backend.setTitle(t).catch(() => {});
   }
 
   /** The folder of the last time, while it is opened by itself at the start. */
   let reopening = $state("");
+  /** the folder of the last time, when it is not there any more */
+  let lastGone = $state("");
+  /** The folders on their way, in the order they were asked for: the last one is waited for, and when it cannot be opened the one before it. */
+  let coming = $state.raw<{ path: string }[]>([]);
   let repoSeq = 0;
+  /** what the core says of a folder that is not there (ErrGone) */
+  const GONE = "폴더가 없습니다";
 
   async function openRepo(path: string) {
-    repoError = "";
-    if (path !== reopening) reopening = ""; // picked instead of it
-    const my = ++repoSeq;
-    await savePlaces(); // of the folder that is left
-    if (my !== repoSeq) return; // the core opens the one it is asked for last
+    repoError = lastGone = "";
+    const my = ++repoSeq, me = { path };
+    coming = [...coming, me];
     try {
+      await savePlaces(); // of the folder that is left
+      if (my !== repoSeq) return; // the core opens the one it is asked for last
       const r = await backend.openRepo(path);
       // another one was asked for meanwhile: the screen shows the one the core has
       if (my !== repoSeq && (await backend.currentRepo())?.path !== r.path) return;
+      coming = coming.slice(Math.max(0, coming.indexOf(me))); // nobody waits for those before it
       repo = r;
       keeping = false;
       openSeq++;
@@ -1129,9 +1137,13 @@
       await tick();
       if (file && !file.outside) tree?.reveal(file.path); // the tree came after the file
     } catch (e) {
-      if (my !== repoSeq) return; // another one was picked: nobody waits for this one
-      repoError = `열지 못했습니다: ${path} (${(e as Error).message ?? e})`;
+      if (coming.at(-1) !== me) return; // another one was picked: nobody waits for this one
+      const why = String((e as Error).message ?? e);
+      if (why === GONE && path === reopening) lastGone = path;
+      else repoError = `열지 못했습니다: ${path} (${why})`;
       loadRecent();
+    } finally {
+      coming = coming.filter((c) => c !== me);
     }
   }
 
@@ -1913,12 +1925,12 @@
     <aside class="side" aria-hidden={!sidebar}>
       <header>
         {#if changes.open}
-          <span class="tabs" role="tablist" title={repo.path}>
+          <span class="tabs" role="tablist" title={dotted(repo.path)}>
             <button class="tab" role="tab" aria-selected="false" title="파일 트리 (⌘1)" onclick={showTree}>파일</button>
             <button class="tab on" role="tab" aria-selected="true" title={changes.range ? "커밋이 바꾼 것 (⌘0)" : "변경함 (⌘0)"} onclick={() => inboxRef?.focus()} data-testid="change-tab">{changes.range ? "커밋" : "변경"}{changes.counts.unread ? ` ${changes.counts.unread}` : ""}</button>
           </span>
         {:else}
-          <span class="repo" title={repo.path}>{repo.name}</span>
+          <span class="repo" title={dotted(repo.path)}>{dotted(repo.name)}</span>
         {/if}
         <button class="icon" title="폴더 열기 (⌘O)" onclick={pickRepo}>열기</button>
       </header>
@@ -1940,7 +1952,7 @@
               oncontext={(path, dir, x, y) => (treeMenu = { x, y, path, dir })} />
           {/if}
         {:else if listError}
-          <p class="note error">목록을 얻지 못했습니다: {listError}</p>
+          <p class="note error">목록을 얻지 못했습니다: {dotted(listError)}</p>
         {:else}
           <p class="note"><span class="spin"></span> 목록을 얻는 중…</p>
         {/if}
@@ -1963,7 +1975,7 @@
           <TrustBand info={trustInfo} ontrust={() => setTrust(true)} ondismiss={() => (trustDismissed = true)} />
         {/if}
         {#if file?.outside}
-          <div class="banner" data-testid="outside-band">저장소 밖 · <b>{file.outside.label}</b> · {file.outside.rel} <span class="dim">읽기만 합니다. 사용처 수, 작성자, 관계 그림, 대화에는 들지 않습니다.</span></div>
+          <div class="banner" data-testid="outside-band">저장소 밖 · <b>{dotted(file.outside.label)}</b> · {dotted(file.outside.rel)} <span class="dim">읽기만 합니다. 사용처 수, 작성자, 관계 그림, 대화에는 들지 않습니다.</span></div>
         {/if}
         {#if file?.invalidUtf8}
           <div class="banner warn">UTF-8이 아닌 바이트 {file.invalidBytes}개를 대체 문자(�)로 바꿔 보여 줍니다.</div>
@@ -1982,7 +1994,7 @@
         {#if file?.image && !fileError}
           <ImageView bind:this={picture} path={file.path} hash={file.hash || String(file.modTime)} read={backend.readImage} />
         {:else}
-          <FileNote appName={info.name} repo={!!repo} {repoError} {recent} {file} {fileError} {loadingPath} opening={repo ? "" : reopening}
+          <FileNote appName={info.name} repo={!!repo} {repoError} {lastGone} {recent} {file} {fileError} {loadingPath} opening={coming.at(-1)?.path === reopening ? reopening : ""}
             onpickrepo={pickRepo} onopenrepo={openRepo} />
         {/if}
       </div>
@@ -2016,7 +2028,7 @@
         {:else}
           <div class="rel-pending" data-testid="relation-pending">
             <b>{relations.pic.kind === "calls" ? "호출 관계" : relations.pic.kind === "types" ? "타입 관계" : "모듈 관계"}</b>
-            <span class="dim">{relations.pic.pending?.note}</span>
+            <span class="dim">{dotted(relations.pic.pending?.note ?? "")}</span>
             {#if relations.pic.pending?.note.startsWith("색인")}<span class="spin"></span>{/if}
             <span class="grow"></span>
             <button class="icon" onclick={() => relations.close()}>닫기</button>
@@ -2059,19 +2071,19 @@
   <!-- notices -->
   {#if font?.fallback && !fontNoticeHidden}
     <div class="toast warn" role="alert">
-      기준 글꼴 「{typo?.font.wanted}」을 찾지 못해 {font.label}로 대신 보여 줍니다. 글자 수치가 PyCharm과 다릅니다.
+      기준 글꼴 「{dotted(typo?.font.wanted ?? "")}」을 찾지 못해 {dotted(font.label)}로 대신 보여 줍니다. 글자 수치가 PyCharm과 다릅니다.
       <button class="icon" onclick={() => (fontNoticeHidden = true)}>닫기</button>
     </div>
   {/if}
   {#if info.settingsError}
-    <div class="toast warn bottom2" role="alert">설정 파일 문제로 기본값을 씁니다: {info.settingsError}</div>
+    <div class="toast warn bottom2" role="alert">설정 파일 문제로 기본값을 씁니다: {dotted(info.settingsError)}</div>
   {/if}
 
   {#if langDetail && repo}
     <LangDetail lang={fileLang} server={curLang} trusted={!!trustInfo?.trusted} ontrust={setTrust} onclose={() => (langDetail = false)} />
   {/if}
   {#if notice}
-    <div class={["toast", "notice", { "over-settings": settingsOpen }]} role="status" data-testid="notice">{notice}</div>
+    <div class={["toast", "notice", { "over-settings": settingsOpen }]} role="status" data-testid="notice">{dotted(notice)}</div>
   {/if}
 
   <!-- over everything: pickers and menus -->

@@ -2,12 +2,12 @@
   // Errors and warnings (⌘6) under the code: of the file on screen, or of all
   // files of its language. What it says of them is verdict()'s; an empty list
   // here never says that the code is right.
-  import { onMount, tick, untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { Location, Problem, ProblemAnswer } from "../lib/bridge/types";
-  import { write } from "../lib/cm/docRender";
+  import { Chosen } from "../lib/chosen.svelte";
   import { lookOf, lookWord } from "../lib/cm/hoverRender";
   import { LANGS, type Lang } from "../lib/nav";
-  import { dotted } from "../lib/paint";
+  import { cutAt, dotted } from "../lib/paint";
   import { FolderProblems, sortProblems, verdict } from "../lib/problems";
 
   interface Props {
@@ -29,7 +29,6 @@
   let all = $state.raw<ProblemAnswer | null>(null);
   /** why the last "check now" did not begin, or the folder could not be asked */
   let refused = $state("");
-  let sel = $state(0);
   let box: HTMLDivElement;
 
   const asker = new FolderProblems((l) => folder(l), (a) => {
@@ -63,9 +62,8 @@
     ? `${new Date(shown.checkedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}에 검사${shown.tookMs >= 100 ? ` (${(shown.tookMs / 1000).toFixed(1)}초)` : ""}`
     : "");
 
-  $effect(() => {
-    if (sel >= order.length) sel = 0;
-  });
+  // the errors come anew with every check
+  const chosen = new Chosen(() => order.map((p) => [p.path, p.start.line, p.start.col, p.message].join("\n")), () => box);
   onMount(() => box.focus());
   export function focus() {
     box?.focus();
@@ -73,7 +71,7 @@
 
   function turn(to: "file" | "folder") {
     scope = to;
-    sel = 0;
+    chosen.first();
   }
 
   const running = $derived(shown?.state === "running");
@@ -87,33 +85,27 @@
     }
   }
 
-  /** Text of the tool as the hover box draws it. */
-  const text = (s: string) => (e: HTMLElement) => {
-    e.replaceChildren();
-    write(e, s);
-  };
+  /** More of a message than has room in a row: letters that cannot be seen would be drawn far past its end. */
+  const ROW = 500;
+  function firstLine(message: string): string {
+    const end = cutAt(message, ROW), nl = message.indexOf("\n");
+    return dotted(message, 0, nl < 0 ? end : Math.min(nl, end));
+  }
 
   function open(p: Problem | undefined) {
     if (p) onopen({ path: p.path || path, start: p.start, end: p.end });
-  }
-
-  async function move(to: number) {
-    if (!order.length) return;
-    sel = (to + order.length) % order.length;
-    await tick();
-    box?.querySelector(".row.sel")?.scrollIntoView({ block: "nearest" });
   }
 
   function onkey(e: KeyboardEvent) {
     if (e.metaKey || e.altKey || e.ctrlKey) return;
     if (e.key === "Escape") onclose();
     else if (e.target !== box) return; // a button: its own keys
-    else if (e.key === "ArrowDown") move(sel + 1);
-    else if (e.key === "ArrowUp") move(sel - 1);
-    else if (e.key === "Home") move(0);
-    else if (e.key === "End") move(order.length - 1);
+    else if (e.key === "ArrowDown") chosen.move(1);
+    else if (e.key === "ArrowUp") chosen.move(-1);
+    else if (e.key === "Home") chosen.move(-chosen.row);
+    else if (e.key === "End") chosen.move(order.length - 1 - chosen.row);
     else if (e.key === "ArrowLeft" || e.key === "ArrowRight") turn(scope === "file" ? "folder" : "file");
-    else if (e.key === "Enter") open(order[sel]);
+    else if (e.key === "Enter") open(order[chosen.row]);
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -131,7 +123,7 @@
     </span>
     <span class={["says", says.tone, { faint: says.dim }]} data-testid="problems-says" data-state={shown?.state ?? ""}>
       {#if shown?.state === "running"}<span class="spin"></span>{/if}
-      {says.text || (lang && scope === "folder" ? "묻는 중…" : lang ? "아직 모름" : "오류를 찾는 도구가 없는 파일입니다")}
+      {dotted(says.text) || (lang && scope === "folder" ? "묻는 중…" : lang ? "아직 모름" : "오류를 찾는 도구가 없는 파일입니다")}
     </span>
     <span class="when">{when}</span>
     <span class="grow"></span>
@@ -140,21 +132,21 @@
     {/if}
     <button class="icon" title="닫기 (esc)" onclick={onclose}>닫기</button>
   </header>
-  {#if refused}<div class="refused" data-testid="check-refused">{refused}</div>{/if}
+  {#if refused}<div class="refused" data-testid="check-refused">{dotted(refused)}</div>{/if}
   {#if says.title}
-    <div class="why" data-testid="problems-why">{#each says.title.split("\n") as l}<p>{l}</p>{/each}</div>
+    <div class="why" data-testid="problems-why">{#each says.title.split("\n") as l}<p>{dotted(l)}</p>{/each}</div>
   {/if}
   <div class="rows">
     {#each groups as g (g.file)}
-      {#if scope === "folder"}<div class="file">{g.file} <span class="dim">{g.items.length}</span></div>{/if}
+      {#if scope === "folder"}<div class="file">{dotted(g.file)} <span class="dim">{g.items.length}</span></div>{/if}
       {#each g.items as p}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div class={["row", { sel: order[sel] === p, faint: shown?.stale }]} role="option" aria-selected={order[sel] === p} tabindex="-1"
-          data-look={lookOf(p)} data-line={p.start.line} onmousedown={() => (sel = order.indexOf(p))} onclick={() => open(p)}>
+        <div class={["row", { sel: order[chosen.row] === p, faint: shown?.stale }]} role="option" aria-selected={order[chosen.row] === p} tabindex="-1"
+          data-look={lookOf(p)} data-line={p.start.line} onmousedown={() => chosen.choose(order.indexOf(p))} onclick={() => open(p)}>
           <span class="ln">{p.start.line}</span>
           <span class={["look", lookOf(p)]}>{lookWord[lookOf(p)]}</span>
-          <span class="msg" title={dotted(p.message)} {@attach text(p.message.split("\n")[0])}></span>
-          {#if p.code}<span class="code" {@attach text(p.code)}></span>{/if}
+          <span class="msg" title={dotted(p.message)}>{firstLine(p.message)}</span>
+          {#if p.code}<span class="code">{dotted(p.code)}</span>{/if}
         </div>
       {/each}
     {/each}

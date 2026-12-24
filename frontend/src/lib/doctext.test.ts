@@ -98,6 +98,13 @@ describe("finding blocks", () => {
     const p = state('"""Module."""\n\ndef f():\n    """Doc\n\n    more.\n    """\n    x = "not a docstring"\n\ndef g(): """same line"""\n', python());
     expect(findBlocks(p).map((b) => [b.firstLine, b.lastLine, b.indent, b.text])).toEqual([[1, 1, 0, "Module."], [4, 7, 4, "Doc\n\nmore."]]);
   });
+  it("a comment of more letters that cannot be seen than are drawn stays as it is written", () => {
+    const of = (body: string) => [findBlocks(state(`/// a${body}\nfn a() {}\n`, rust())), findBlocks(state(`/** a${body} */\nfn a() {}\n`, rust())), findBlocks(state(`"""a${body}"""\n`, python()))].map((b) => b.length);
+    expect(of("b\u200b".repeat(501))).toEqual([0, 0, 0]);
+    expect(of("b\u200b".repeat(500))).toEqual([1, 1, 1]);
+    // the joiners are part of how some words are written
+    expect(of("\u06cc\u200c\u06a9".repeat(600))).toEqual([1, 1, 1]);
+  });
   it("shows a block raw when the selection is in it or it was opened by hand", () => {
     const doc = "/// One.\nfn a() {}\n/// Two.\nfn b() {}\n";
     let s = state(doc, rust());

@@ -1,6 +1,7 @@
 // How the inbox and the change pane name what happened to a row.
 import type { ChangedFile } from "./bridge/types";
 import type { Entry, Shown } from "./changes.svelte";
+import { cutAt } from "./paint";
 import type { UnitChange } from "./units";
 
 const states: Record<string, string> = { again: "다시 바뀜", reverted: "읽은 뒤 되돌아감", gone: "읽은 뒤 사라짐", left: "더는 다르지 않음" };
@@ -29,8 +30,7 @@ export function nameEnds(name: string, beside: string[] = []): [string, string] 
     if (other !== name && n + 4 <= LONG_TAIL) tail = Math.max(tail, n + 4);
   }
   if (name.length <= tail) return ["", name];
-  let at = name.length - tail;
-  while (at > 0 && /[\p{M}\u1160-\u11ff\u200d\udc00-\udfff]/u.test(name[at])) at--; // not between a letter and what is put on it
+  const at = cutAt(name, name.length - tail); // not between a letter and what is put on it
   return [name.slice(0, at), name.slice(at)];
 }
 

@@ -3,6 +3,7 @@
   // files stay cheap. Keyboard: ↑↓ move, → open folder / step in, ← close /
   // step out, Enter or Space opens.
   import { tick } from "svelte";
+  import { dotted } from "../lib/paint";
   import { ancestors, buildTree, visibleRows, type Row } from "../lib/tree";
 
   interface Props {
@@ -155,7 +156,7 @@
         }}
       >
         <span class="twisty">{r.node.dir ? (open.has(r.node.path) ? "▾" : "▸") : ""}</span>
-        <span class="name">{r.node.name}</span>
+        <span class="name">{dotted(r.node.name)}</span>
       </div>
     {/each}
   </div>

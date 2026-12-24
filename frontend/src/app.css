@@ -43,9 +43,13 @@ kbd {
 /* A character that cannot be seen or that turns the text around it (lib/cm/docRender.ts): a dot with its number.
    The character itself is there for a copy, in a box of no size: outside of it it turns nothing and breaks no line.
    No overflow: hidden, which WebKit would leave out of the copy. */
+/* Next to Arabic letters a sign would be split or turned: each is a stretch of its own. */
+.cm-doc-unseen, .cm-specialChar, .hidden-char { unicode-bidi: isolate; direction: ltr; }
 .cm-doc-unseen > span { display: inline-block; width: 0; height: 0; font-size: 0; line-height: 0; white-space: pre; }
 .cm-doc-unseen::before {
   content: attr(data-dot);
   font-size: 0.85em;
   color: #ff79c6;
 }
+/* there were more of them */
+.cm-doc-more { color: var(--muted); }

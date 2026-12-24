@@ -7,6 +7,7 @@ import type { EditorState } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { highlightTree } from "@lezer/highlight";
+import { cutAt, LINE_DRAWN, signed } from "../paint";
 import { colors, highlight } from "./theme";
 
 /** Syntax nodes that are scopes (Rust, Python, and a few other grammars). */
@@ -143,18 +144,20 @@ class Sticky {
     num.textContent = String(n);
     const code = document.createElement("span");
     code.className = "cm-sticky-code";
-    // the same highlighting classes as the code itself
+    // the same highlighting classes as the code itself, and the same signs
     let at = line.from;
+    const end = line.from + cutAt(line.text, LINE_DRAWN);
+    const text = (from: number, to: number) => signed(line.text, from - line.from, to - line.from);
     const put = (from: number, to: number, cls: string) => {
-      if (from > at) code.append(v.state.sliceDoc(at, from));
+      if (from > at) code.append(text(at, from));
       const s = document.createElement("span");
       if (cls) s.className = cls;
-      s.textContent = v.state.sliceDoc(from, to);
+      s.textContent = text(from, to);
       code.append(s);
       at = to;
     };
-    highlightTree(syntaxTree(v.state), highlight, (from, to, cls) => put(Math.max(from, line.from), Math.min(to, line.to), cls), line.from, line.to);
-    if (at < line.to) code.append(v.state.sliceDoc(at, line.to));
+    highlightTree(syntaxTree(v.state), highlight, (from, to, cls) => put(Math.max(from, line.from), Math.min(to, end), cls), line.from, end);
+    if (at < end) code.append(text(at, end));
     row.append(code, num);
     return row;
   }

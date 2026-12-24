@@ -11,6 +11,7 @@
 // other).
 import type { Location, RelAnswer, RelEdge, RelNode, RelSide } from "./bridge/types";
 import { whyShort } from "./nav";
+import { cutAt } from "./paint";
 
 export type RelKind = "calls" | "types" | "modules";
 
@@ -220,7 +221,7 @@ export function wrapNote(text: string): { lines: string[]; w: number } {
   if (lines.length > 2) {
     // too long for two lines: cut the second (the whole note is in the title)
     let second = lines.slice(1).join(" ");
-    while (textWidth(second + "…") > room && second.length) second = second.slice(0, -1);
+    while (textWidth(second + "…") > room && second.length) second = second.slice(0, cutAt(second, second.length - 1));
     return { lines: [lines[0], second + "…"], w };
   }
   // the box as wide as its longest line

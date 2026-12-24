@@ -102,10 +102,10 @@ def begin() -> Steps:
     return s
 
 
-def run(name: str, steps: Steps, repo: Path | None, data: str, wails=False, size="1280x800", settings: dict | None = None, drive=(), whole=False, env: dict | None = None, started=None):
+def run(name: str, steps: Steps, repo: Path | None, data: str, wails=False, size="1280x800", settings: dict | None = None, drive=(), whole=False, env: dict | None = None, started=None, query=""):
     """Start the app's core, drive the screen, and kill the core as a crash would.
     Without a repo no folder is named to the app. whole: give all of the result, not only what was saved.
-    env: more of the environment for the core; started: called with its pid once it runs."""
+    env: more of the environment for the core; started: called with its pid once it runs; query: more of the page's address."""
     d = out / data
     d.mkdir(exist_ok=True)
     f = d / "settings.json"
@@ -126,7 +126,7 @@ def run(name: str, steps: Steps, repo: Path | None, data: str, wails=False, size
                 if url:
                     break
                 time.sleep(0.05)
-            r = subprocess.run([out / "drive", url + ("" if wails else "?harness=1"), out / f"{name}.json", "-scheme", "wails" if wails else "http", "-scale", "2", "-size", size, "-out", out, *drive],
+            r = subprocess.run([out / "drive", url + ("" if wails else "?harness=1" + query), out / f"{name}.json", "-scheme", "wails" if wails else "http", "-scale", "2", "-size", size, "-out", out, *drive],
                                capture_output=True, text=True)
         finally:
             p.kill()

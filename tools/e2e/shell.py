@@ -292,6 +292,29 @@ def places():
     return {"places": one.get("reloaded"), "again": r, "newer said": said}
 
 
+def gone():
+    """The folder of the last time cannot be opened by itself."""
+    SAID = "return [document.querySelector('[data-testid=reopen-gone]')?.textContent ?? null, document.querySelector('.panel .error')?.textContent ?? null, __cr.state().repo]"
+    other = folder("gone-other")
+
+    def start(n: str, last: Path):
+        s = Steps()
+        s.wait("ready", "document.body.dataset.ready === '1' && document.querySelectorAll('.recent button').length", 20000)
+        s.ev("what is said", SAID, "said")
+        s.ev("in the colour of the text around it", "const e = document.querySelector('[data-testid=reopen-gone]'); return !e || getComputedStyle(e).color === getComputedStyle(e.parentElement).color", "calm")
+        s.snap(f"32-{n}.png")
+        return run(n, s, None, f"data-{n}", settings={"recentRepos": [str(last), str(other)]})
+    got = {}
+    missing = start("gone-missing", out / "made-up")
+    got["missing"] = missing.get("said")
+    check(got["missing"] == ["마지막에 보던 폴더가 없습니다: made-up", None, None] and missing.get("calm"), f"a folder that went: {got['missing']}")
+    shut = out / "shut"
+    shut.mkdir(0)
+    got["shut"] = start("gone-shut", shut).get("said")
+    check(got["shut"] == [None, f"열지 못했습니다: {shut} (읽을 권한이 없습니다)", None], f"control: a folder that may not be read: {got['shut']}")
+    return got
+
+
 def sizes():
     s = begin()
     s.ev("a file and one aside", "await __cr.open('src/pot.rs'); await __cr.beside('src/cup.rs', 181); __cr.scrollTo(181); await __s.sleep(300); return [__cr.shell().size, __cr.shell().lineHeight, __cr.state().line]", "first")
@@ -688,6 +711,20 @@ def late():
     s.wait("the list came", "document.querySelector('.box .item.sel')?.textContent.trim() === 'src/cup.rs'")
     s.ev("typing on", "delete __s.fake.ListFiles; __s.type('pot.rs'); await __s.until(() => document.querySelector('.box .item.sel')?.textContent.trim() === 'src/pot.rs', 'pot'); return true")
     s.key("open it", "Enter", "__cr.state().path === 'src/pot.rs'", 1)
+    # files of the same name are written while one of them is being chosen
+    ROWS = "[...document.querySelectorAll('.box .item')].map((e) => e.textContent.trim() + (e.classList.contains('sel') ? '*' : ''))"
+    s.append({"label": "two more", "sh": f"python3 -c \"import os; os.mkdir('{repo}/a'); [open('{repo}/' + n, 'w').write('// new') for n in ('a/mod.rs', 'mod.rs')]\""})
+    s.ev("the list is on its way", "__s.fake.ListFiles = async () => { await __s.sleep(1200); }; window.dispatchEvent(new Event('focus')); return true")
+    s.key("quick open", "cmd+p", "__cr.shell().quick === 'open'", 1)
+    s.ev("a name", "__s.type('mod.rs'); return true")
+    s.key("the second", "ArrowDown", "document.querySelector('.box .item.sel')?.textContent.trim() === 'two/mod.rs'", 1)
+    s.wait("the list came", f"{ROWS}.length === 4")
+    s.ev("it is still the one chosen", f"await __s.sleep(50); return {ROWS}", "chosen")
+    s.append({"label": "and it goes", "sh": f"python3 -c \"import os; os.rename('{repo}/two', '{repo}/three')\""})
+    s.ev("the list again", f"const before = {ROWS}; window.dispatchEvent(new Event('focus')); await __s.until(() => {ROWS}.some((r) => r.startsWith('three')), 'list'); return [before, {ROWS}]", "went")
+    s.key("open what is chosen", "Enter", "__cr.state().path?.endsWith('mod.rs')", 1)
+    s.ev("the one on the row", "delete __s.fake.ListFiles; return __cr.state().path", "picked")
+    s.key("away with it", "cmd+w", "__cr.state().path === 'src/pot.rs' && __s.tabs() === 'src/pot.rs'", 1)
     # a file that leads out of the folder by now
     for p in ("src/cup.rs", "src/lid.py"):
         name(s, p)
@@ -708,6 +745,9 @@ def late():
     s.append({"sleep": 1200})
     s.ev("two steps", "return __cr.state().path", "two back")
     got = run("late", s, repo, "data-late")
+    check(got.get("chosen") and [r for r in got["chosen"] if r.endswith("*")] == ["two/mod.rs*"], f"another file was chosen by the list: {got.get('chosen')}")
+    was, now = got.get("went") or ([], [])
+    check([r.endswith("*") for r in was] == [r.endswith("*") for r in now] and got.get("picked", "-") + "*" in now, f"the chosen one went: {got.get('went')}, opened {got.get('picked')}")
     check(got.get("unlisted") == "파일 목록을 얻는 중입니다", f"before the list is there: {got.get('unlisted')}")
     check((got.get("two back"), got.get("two tabs")) == ("src/cup.rs", "src/pot.rs"), f"two quick presses: {got}")
     return got
@@ -758,12 +798,12 @@ def together():
     return got
 
 
-BAR = "Object.fromEntries([['path', '.path'], ['names', '.names'], ['verdict', '.problems'], ['lang', '.lang'], ['font', '.font']].map(([k, c]) => { const e = document.querySelector('.status ' + c), r = e?.getBoundingClientRect(); return [k, r && r.width ? { text: e.textContent.trim(), width: Math.round(r.width), whole: e.scrollWidth <= Math.ceil(r.width) + 1 && r.right <= innerWidth, warn: e.classList.contains('warn') } : null]; }))"
+BAR = "Object.fromEntries([['path', '.path'], ['names', '.names'], ['verdict', '.problems'], ['lang', '.lang'], ['utf', '.written.warn'], ['note', '.author-note'], ['font', '.font']].map(([k, c]) => { const e = document.querySelector('.status ' + c), r = e?.getBoundingClientRect(); return [k, r && r.width ? { text: e.textContent.trim(), width: Math.round(r.width), whole: e.scrollWidth <= Math.ceil(r.width) + 1 && r.right <= innerWidth, seen: r.right <= innerWidth, warn: e.classList.contains('warn') } : null]; }))"
 
 
 def narrow():
     """The side pane where there is no room for it, and the status bar in windows of every width."""
-    folder("narrow")
+    (folder("narrow") / "src/bad.rs").write_bytes(b"fn a() { let hot = 1; hot; }\n// \xff\xfe\n" * 30)
 
     def small(size: str, tree: bool):
         s = begin()
@@ -799,16 +839,29 @@ def narrow():
         s.snap(f"98-bar-side-{size}.png")
         s.ev("a long word on the errors", f"await __cr.open('src/cup.rs', 'name'); __cr.place('hot'); await __s.until(() => __cr.shell().verdict.includes('Cargo.toml'), 'missing'); await __s.sleep(300); return {BAR}", "long")
         s.snap(f"99-bar-long-{size}.png")
+        # all that can be told at once: errors in long words, a file that is not UTF-8, authors that are not known, a server with a word to say
+        s.ev("a full bar", f"""
+          const hash = (await __s.api('ReadFile', 'src/bad.rs')).hash, p = (line, more) => ({{ path: 'src/bad.rs', start: {{ line, col: 0 }}, end: {{ line, col: 2 }}, severity: 'error', message: 'made up', ...more }});
+          const items = [...Array(120).fill(p(1)), ...Array(340).fill(p(2, {{ severity: 'warning' }})), ...Array(12).fill(p(3, {{ missingModule: true }}))];
+          __s.fake.Problems = () => ({{ value: {{ state: 'running', tool: 'cargo check', whole: false, checkedAt: Date.now(), tookMs: 1200, stale: false, manual: false, file: 'checked', hash, errors: 120, warnings: 340, items, truncated: false }} }});
+          const rust = {{ lang: 'rust', server: 'rust-analyzer', state: 'indexing', message: 'made up', restarts: 0, gen: 0 }}; __s.fake.Languages = () => ({{ value: [rust] }}); __s.fake.WatchFile = () => ({{ value: {{ state: 'final', server: rust }} }});
+          __s.fake.LastAuthors = () => ({{ value: {{ state: 'failed', items: [], hash, reason: 'git 이력을 읽지 못해 마지막 작성자를 표시하지 않습니다: 얕은 저장소입니다' }} }});
+          for (const on of [false, true]) await __s.api('SetTrust', on); await __s.until(() => __cr.lsp().trusted && document.querySelector('.status .lang').textContent.includes('⚠'), 'the word of the server');
+          await __cr.open('src/bad.rs', 'name'); __cr.place('hot'); await __s.until(() => __cr.shell().verdict.includes('다시 검사 중'), 'errors'); await __s.sleep(500); return {BAR}""", "full")
+        s.snap(f"99-bar-full-{size}.png")
         return run(f"bar-{size}", s, out / "narrow", f"data-bar-{size}", size=size)
     with ThreadPoolExecutor(3) as pool:
         bars = dict(zip(SIZES, pool.map(bar, SIZES)))
     for size, got in bars.items():
         for k, b in got.items():
             w = int(size.split("x")[0])
-            check(b["path"] and b["path"]["width"] >= (100 if w >= 600 else 48), f"{size} {k}: the path has {b['path']}")
-            check(b["verdict"] and (b["verdict"]["whole"] or k == "long" and w < 1400), f"{size} {k}: the errors: {b['verdict']}")
+            check(b["path"] and b["path"]["width"] >= (100 if w >= 660 else 48), f"{size} {k}: the path has {b['path']}")
+            check(b["verdict"] and (b["verdict"]["whole"] or k in ("long", "full") and w < 1400), f"{size} {k}: the errors: {b['verdict']}")
             check(b["lang"] and b["lang"]["whole"], f"{size} {k}: past the edge: {b['lang']}")
-            if w >= 1280 and k != "long":
+            for e in ("utf", "note"):  # their words are on the pointer
+                check((b[e] and b[e]["seen"] and b[e]["width"] >= 11) or k != "full", f"{size} {k}: past the edge: {e} {b[e]}")
+            check(w < 800 or b["names"], f"{size} {k}: there is room for the same names")
+            if w >= 1280 and k in ("one", "two"):
                 check(b["path"]["whole"] and b["names"]["whole"], f"{size} {k}: cut: {b['path']} {b['names']}")
             if b["font"]:
                 check(b["font"]["warn"] or w >= 1600, f"{size} {k}: the font takes the room: {b['font']}")
@@ -817,7 +870,7 @@ def narrow():
     return {"said": [wide, tight], "bars": bars}
 
 
-SIZES = ["1920x1080", "1280x860", "800x600", "480x600"]
+SIZES = ["1920x1080", "1280x860", "1100x700", "900x600", "800x600", "760x600", "700x600", "640x600", "600x600", "480x600"]
 
 
 def folder(name: str) -> Path:
@@ -826,7 +879,7 @@ def folder(name: str) -> Path:
     return repo
 
 
-RUNS = [keys, tabs, side, lines, places, sizes, pictures, outside, server, menu, late, together, narrow]
+RUNS = [keys, tabs, side, lines, places, gone, sizes, pictures, outside, server, menu, late, together, narrow]
 with ThreadPoolExecutor(3) as pool:
     jobs = {f.__name__: pool.submit(f) for f in RUNS if not only or f.__name__ in only}
     saved = {}

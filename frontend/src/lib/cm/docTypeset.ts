@@ -13,7 +13,8 @@ import { Decoration, type DecorationSet, EditorView, GutterMarker, lineNumberMar
 import { syntaxTree } from "@codemirror/language";
 import { docRanges } from "./docComments";
 import { columns, docstringBody, groupRustLines, stripRustBlock, stripRustLines, trimDocstring, type DocBlock, type SourceLine } from "../doctext";
-import { renderPython, renderRust } from "./docRender";
+import { unseen } from "../paint";
+import { renderPython, renderRust, UNSEEN_MAX } from "./docRender";
 import { colors } from "./theme";
 
 /** Is from..to (offsets) alone on its lines (only spaces before and after)? */
@@ -31,6 +32,14 @@ function lines(state: EditorState, first: number, last: number): SourceLine[] {
   return out;
 }
 
+/** Not to be typeset: nothing is in it, or more letters that cannot be seen than a drawing gives a number; the code surface draws only those in sight. */
+function asWritten(text: string): boolean {
+  if (!text.trim()) return true;
+  let n = 0;
+  for (const _ of unseen(text)) if (++n > UNSEEN_MAX) return true;
+  return false;
+}
+
 /** The doc comment blocks of the whole document (as far as it is parsed). */
 export function findBlocks(state: EditorState): DocBlock[] {
   const doc = state.doc;
@@ -40,7 +49,7 @@ export function findBlocks(state: EditorState): DocBlock[] {
     for (const g of groupRustLines(lineDocs)) {
       const ls = lines(state, g.first, g.last);
       const { text, map } = stripRustLines(ls);
-      if (!text.trim()) continue;
+      if (asWritten(text)) continue;
       out.push({ from: ls[0].from, to: doc.line(g.last).to, firstLine: g.first, lastLine: g.last, lang: "rust", indent: columns(ls[0].text, state.tabSize), text, map });
     }
     lineDocs.length = 0;
@@ -57,11 +66,11 @@ export function findBlocks(state: EditorState): DocBlock[] {
     const ls = lines(state, first, last);
     if (head === "/**" || head === "/*!") {
       const { text, map } = stripRustBlock(ls);
-      if (!text.trim()) continue;
+      if (asWritten(text)) continue;
       out.push({ from: ls[0].from, to: doc.line(last).to, firstLine: first, lastLine: last, lang: "rust", indent: columns(ls[0].text, state.tabSize), text, map });
     } else {
       const text = trimDocstring(docstringBody(state.sliceDoc(r.from, r.to)));
-      if (!text.trim()) continue;
+      if (asWritten(text)) continue;
       const map = text.split("\n").map((_, i) => ({ line: Math.min(last, first + i), col: 0 }));
       out.push({ from: ls[0].from, to: doc.line(last).to, firstLine: first, lastLine: last, lang: "python", indent: columns(ls[0].text, state.tabSize), text, map });
     }

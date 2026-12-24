@@ -3,6 +3,7 @@
   // italics, a file that is gone from the disk is struck through.
   import { tick } from "svelte";
   import { isOutside } from "../lib/nav";
+  import { dotted } from "../lib/paint";
   import type { Tab } from "../lib/tabs.svelte";
 
   interface Props {
@@ -37,11 +38,11 @@
     <!-- the keys are ⇧⌘[ and ⇧⌘] from anywhere (App.svelte); a press must not take the focus off the code -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div class={["tab", { on: t.path === active, passing: !t.keep, gone: missing.has(t.path) }]} role="tab" tabindex="-1" aria-selected={t.path === active}
-      title={`${t.path}${missing.has(t.path) ? "\n디스크에 없는 파일" : t.keep ? "" : "\n다음에 여는 파일이 이 자리를 씁니다. 두 번 누르면 남습니다"}`} data-path={t.path}
+      title={`${dotted(t.path)}${missing.has(t.path) ? "\n디스크에 없는 파일" : t.keep ? "" : "\n다음에 여는 파일이 이 자리를 씁니다. 두 번 누르면 남습니다"}`} data-path={t.path}
       onmousedown={(e) => e.preventDefault()} onclick={() => t.path !== active && onpick(t.path)} ondblclick={() => onkeep(t.path)}
       onauxclick={(e) => e.button === 1 && onclose(t.path)}>
-      <span class="name">{base(t.path)}</span>{#if beside(t)}<span class="beside">{beside(t)}</span>{/if}
-      <button class="close" tabindex="-1" aria-label="{base(t.path)} 닫기" title="닫기 (⌘W)"
+      <span class="name">{dotted(base(t.path))}</span>{#if beside(t)}<span class="beside">{dotted(beside(t))}</span>{/if}
+      <button class="close" tabindex="-1" aria-label="{dotted(base(t.path))} 닫기" title="닫기 (⌘W)"
         onclick={(e) => { e.stopPropagation(); onclose(t.path); }} ondblclick={(e) => e.stopPropagation()}>×</button>
     </div>
   {/each}

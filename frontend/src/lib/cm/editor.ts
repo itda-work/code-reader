@@ -1,7 +1,7 @@
 // The read-only code surface. No caret and no input; selection, copy (⌘C),
 // folding and find (⌘F, no replace) work.
 import { Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { codeFolding, foldEffect, foldedRanges, foldGutter, foldKeymap, forceParsing, syntaxHighlighting, indentUnit } from "@codemirror/language";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { docComments } from "./docComments";
@@ -15,6 +15,7 @@ import { peekField, peekTheme } from "./peek";
 import { keepTop } from "./keepTop";
 import { readingMarks } from "./marks";
 import { docTypeset, linkResolver, type LinkResolver } from "./docTypeset";
+import { unseenSigns } from "./unseen";
 
 export const language = new Compartment();
 /** Reading aids that can be switched without a new state. */
@@ -70,7 +71,7 @@ function baseExtensions(): Extension[] {
     lineNumbers(),
     codeFolding({ placeholderText: "⋯" }),
     foldGutter({ openText: "⌄", closedText: "›" }),
-    highlightSpecialChars(),
+    unseenSigns,
     search({ top: true }),
     keymap.of([
       // going to a line is the app's own (it goes into the history)
@@ -279,7 +280,7 @@ export function makePeekState(doc: string, lang: Extension | null, target: numbe
       EditorView.contentAttributes.of({ tabindex: "-1", "aria-label": "peek" }),
       EditorState.tabSize.of(4),
       lineNumbers(),
-      highlightSpecialChars(),
+      unseenSigns,
       syntaxHighlighting(highlight),
       docComments,
       indentGuides,

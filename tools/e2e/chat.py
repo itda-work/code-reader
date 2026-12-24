@@ -187,6 +187,7 @@ def talk(scheme):
     try:
         s = begin()
         s.ev("closed at first", "__t.ok(!__cr.chat().open, 'open'); __t.ok(!document.querySelector('.chat'), 'a panel is there'); document.activeElement?.blur();")
+        s.ev("the minimap is drawn, and not again", "const none = document.createElement('canvas'); let was = '', since = 0; for (const end = performance.now() + 10000; performance.now() < end; await __t.sleep(50)) { const c = document.querySelector('.cm-minimap canvas'), is = c?.toDataURL() ?? ''; if (c) { none.width = c.width; none.height = c.height; } if (!c || is === none.toDataURL() || is !== was) { was = is; since = performance.now(); } else if (performance.now() - since > 400) return true; } throw new Error('it is not drawn');")
         s.snap("closed-before.png")
         s.ev("⌃⌥C opens it, the field has the focus, and it says where questions go", """
           __t.toggle(); await __t.sleep(200);

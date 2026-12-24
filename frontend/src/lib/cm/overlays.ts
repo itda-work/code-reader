@@ -5,6 +5,7 @@
 import { RangeSetBuilder, StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import type { Hint, LastAuthor, Mark } from "../bridge/types";
+import { dotted } from "../paint";
 import { colors } from "./theme";
 
 export interface LineEnd {
@@ -39,7 +40,7 @@ class LineEndWidget extends WidgetType {
     for (const t of this.end.types) {
       const s = document.createElement("span");
       s.className = "cm-inlay-type";
-      s.textContent = t;
+      s.textContent = dotted(t);
       box.append(s);
     }
     if (this.end.uses) {
@@ -47,7 +48,7 @@ class LineEndWidget extends WidgetType {
       s.className = "cm-inlay-uses";
       const { count, short } = this.end.uses;
       s.textContent = `사용처 ${count}${short ? "+" : ""}`;
-      s.title = short ? `더 있을 수 있습니다: ${short}. 누르면 사용처 목록을 엽니다.` : "사용처 목록 열기";
+      s.title = short ? `더 있을 수 있습니다: ${dotted(short)}. 누르면 사용처 목록을 엽니다.` : "사용처 목록 열기";
       s.dataset.line = String(this.line);
       s.dataset.col = String(this.end.uses.col);
       box.append(s);
@@ -62,8 +63,8 @@ class LineEndWidget extends WidgetType {
       // the repository chose this text: only ever text
       const s = document.createElement("span");
       s.className = "cm-inlay-author";
-      s.textContent = this.end.author.text;
-      s.title = this.end.author.title;
+      s.textContent = dotted(this.end.author.text);
+      s.title = dotted(this.end.author.title);
       s.dataset.line = String(this.line);
       box.append(s);
     }

@@ -108,6 +108,32 @@ describe("letters of an answer that cannot be seen", () => {
   });
 });
 
+describe("an answer of nothing but letters that cannot be seen", () => {
+  const marks = (v: { dom: HTMLElement }) => dom(v).all().filter((x) => x.className === "cm-doc-unseen").length;
+  const said = (v: { dom: HTMLElement }) => dom(v).textContent.split("보이지 않는 문자가 많아").length - 1;
+  const text = ("a\u200b".repeat(40) + "\n\n").repeat(100);
+  it("shows so many of them however it comes, and says once that there are more", () => {
+    const v = new AnswerView(hooks);
+    for (let i = 0; i < text.length; i += 700) {
+      v.add(text.slice(i, i + 700));
+      v.draw();
+      const so = v.text.split("\u200b").length - 1;
+      expect([marks(v), said(v)], String(i)).toEqual([Math.min(500, so), so > 500 ? 1 : 0]);
+    }
+    v.finish(text);
+    expect([marks(v), said(v), (dom(v).childNodes.at(-1) as El).textContent]).toEqual([500, 1, "보이지 않는 문자가 많아 501번째부터는 번호 없이 점으로만 표시했습니다."]);
+    expect(show(dom(v))).toBe(show(dom(atOnce(text))));
+  });
+  it("control: a link defined below has all drawn again, with as many", () => {
+    const few = "a\u200b".repeat(300) + "\n\n[x]\n\n";
+    const v = new AnswerView(hooks);
+    v.add(few);
+    v.draw();
+    v.finish(few + "[x]: https://example.invalid/x\n");
+    expect([marks(v), said(v)]).toEqual([300, 0]);
+  });
+});
+
 describe("places in an answer", () => {
   const found = (s: string, whole = false) => findCites(s, whole).map((c) => [s.slice(c.from, c.to), c.path, c.first, c.last]);
   it("are found in running text", () => {

@@ -9,7 +9,7 @@ import type { SyntaxNode } from "@lezer/common";
 import type { InlineContext } from "@lezer/markdown";
 import type { CheckedPlace, Place } from "./bridge/types";
 import { findCites, type Cite } from "./cites";
-import { colour, el, Md, md, parseMd, write } from "./cm/docRender";
+import { colour, crowded, drawn, el, Md, md, parseMd, Room, write } from "./cm/docRender";
 import { languageNamed } from "./cm/langs";
 import { linkKind, type DocBlock } from "./doctext";
 import { codeText } from "./trim";
@@ -57,14 +57,14 @@ class AnswerMd extends Md {
     this.cited(s, findCites(s), into);
   }
 
-  cited(s: string, cites: Cite[], into: HTMLElement, code = false) {
+  cited(s: string, cites: Cite[], into: HTMLElement) {
     let at = 0;
     for (const c of cites) {
-      if (c.from > at) write(into, s.slice(at, c.from), code);
+      if (c.from > at) write(into, s, at, c.from);
       into.append(this.view.cite(s.slice(c.from, c.to), { path: c.path, from: c.first, to: c.last }));
       at = c.to;
     }
-    if (at < s.length) write(into, s.slice(at), code);
+    if (at < s.length) write(into, s, at);
   }
 
   blockNode(n: SyntaxNode, into: HTMLElement) {
@@ -81,7 +81,7 @@ class AnswerMd extends Md {
   code(text: string, info: string, closed: boolean): HTMLElement {
     const pre = el("pre", "cm-doc-pre", text);
     const name = /^[^\s,{]*/.exec(info.trim())![0];
-    if (closed && name && text.length <= COLOURED) {
+    if (closed && name && text.length <= COLOURED && !crowded()) {
       languageNamed(name).then((lang) => lang && colour(pre, text, lang)).catch(() => {});
     }
     return pre;
@@ -92,7 +92,7 @@ class AnswerMd extends Md {
     else if (c.name === "InlineCode") {
       const s = codeText(this.text(c));
       const code = el("code", "cm-doc-code");
-      this.cited(s, findCites(s, true), code, true);
+      this.cited(s, findCites(s, true), code);
       into.append(code);
     } else super.inlineNode(c, into);
   }
@@ -125,6 +125,8 @@ export class AnswerView {
   private fixed = 0;
   /** the nodes after that */
   private loose: ChildNode[] = [];
+  /** what is left of the room (docRender.ts) after what is drawn for good */
+  private room = new Room();
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** how long the last drawing took: a long one is not repeated as often */
   private took = 0;
@@ -150,7 +152,7 @@ export class AnswerView {
     this.text = whole;
     // a link can be defined below its use: then everything is drawn again
     if (!same || /^ {0,3}\[[^\]\n]+\]:/m.test(whole)) this.fixed = 0;
-    if (this.fixed === 0) this.dom.replaceChildren(), (this.loose = []);
+    if (this.fixed === 0) this.dom.replaceChildren(), (this.loose = []), (this.room = new Room());
     this.draw();
   }
 
@@ -166,22 +168,28 @@ export class AnswerView {
     const box = document.createDocumentFragment() as unknown as HTMLElement;
     const blocks: SyntaxNode[] = [];
     for (let c = tree?.topNode.firstChild; c; c = c.nextSibling) blocks.push(c);
-    if (!tree) {
-      const raw = el("p", "cm-doc-raw", src);
-      box.append(raw);
-      this.loose.push(raw);
-    }
     let cut = 0;
-    blocks.forEach((b, i) => {
-      const before = box.childNodes.length;
-      m.blockNode(b, box);
-      const next = blocks[i + 1];
-      // A block is over once the first line of the next one is whole: until
-      // then "2" may still become "2. ", which goes on with a list.
-      const over = !this.done && next && src.indexOf("\n", next.from) >= 0;
-      if (over) cut = src.lastIndexOf("\n", next.from) + 1;
-      else this.loose.push(...([...box.childNodes].slice(before) as ChildNode[]));
-    });
+    const room = Object.assign(new Room(), this.room);
+    drawn(box, () => {
+      if (!tree) {
+        const raw = el("p", "cm-doc-raw", src);
+        box.append(raw);
+        this.loose.push(raw);
+      }
+      blocks.forEach((b, i) => {
+        const before = box.childNodes.length;
+        m.blockNode(b, box);
+        const next = blocks[i + 1];
+        // A block is over once the first line of the next one is whole: until
+        // then "2" may still become "2. ", which goes on with a list.
+        const over = !this.done && next && src.indexOf("\n", next.from) >= 0;
+        if (over) {
+          cut = src.lastIndexOf("\n", next.from) + 1;
+          Object.assign(this.room, room);
+        } else this.loose.push(...([...box.childNodes].slice(before) as ChildNode[]));
+      });
+    }, room);
+    if (room.over) this.loose.push(box.lastChild!); // it says so
     for (const n of old) n.remove();
     this.dom.append(box);
     this.fixed += cut;

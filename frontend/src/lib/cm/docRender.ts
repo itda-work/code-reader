@@ -10,7 +10,7 @@ import type { Language } from "@codemirror/language";
 import { highlightCode } from "@lezer/highlight";
 import { rustLanguage } from "@codemirror/lang-rust";
 import { codePath, fenceIsRust, linkKind, pyInline, pyParagraphs, sourceAt, visibleRustLines, type DocBlock } from "../doctext";
-import { dot, dotted, HIDDEN_ALL } from "../paint";
+import { dot, dotted, signed, unseen } from "../paint";
 import { codeText, headingText } from "../trim";
 import { highlight } from "./theme";
 
@@ -19,30 +19,90 @@ export const md = mdParser.configure(GFM);
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (text !== undefined) write(e, text, tag === "pre" || tag === "code");
+  if (text !== undefined) write(e, text);
   return e;
 }
 
 /**
- * Text goes into the page here, whoever wrote it. What cannot be seen, or
- * turns the text around it, shows as a dot with its number as in the code; the
- * character stays under it (app.css), so a copy is what was written. Running
- * text keeps the two joiners, which hold an emoji or a word together.
+ * How many letters that cannot be seen one drawing shows with their numbers (a
+ * comment, a box, an answer). Each is two elements, about 10 KB in the web
+ * view, and a small file can have a million.
  */
-export function write(into: HTMLElement, s: string, code = false) {
-  let at = 0;
-  for (const m of s.matchAll(HIDDEN_ALL)) {
-    if (m[0] === "\r" || (!code && (m[0] === "\u200c" || m[0] === "\u200d"))) continue;
-    if (m.index > at) into.append(document.createTextNode(s.slice(at, m.index)));
+export const UNSEEN_MAX = 500;
+/** How many a drawing may still show with their numbers, and whether there were more. */
+export class Room {
+  over = false;
+  constructor(public left = UNSEEN_MAX) {}
+}
+let room: Room | null = null;
+
+/** Draws into root as one drawing, or as a part of the one that is going on. Its end tells of what has no number. */
+export function drawn<T extends HTMLElement>(root: T, draw: () => void, mine = new Room()): T {
+  if (room) {
+    draw();
+    return root;
+  }
+  room = mine;
+  try {
+    draw();
+  } finally {
+    room = null;
+  }
+  if (mine.over) root.append(el("p", "cm-doc-more", `보이지 않는 문자가 많아 ${(UNSEEN_MAX + 1).toLocaleString()}번째부터는 번호 없이 점으로만 표시했습니다.`));
+  return root;
+}
+/** Whether the drawing that is going on gives no more of them a number. */
+export const crowded = () => !!room?.over;
+
+/**
+ * Text goes into the page here, whoever wrote it. What cannot be seen, or
+ * turns the text around it, shows as a dot with its number; the character stays
+ * under it (app.css), so a copy is what was written. After UNSEEN_MAX of them
+ * the rest is one text with a dot for each: as it is, it could turn what is
+ * drawn. from, to: the part of s that is drawn here.
+ */
+export function write(into: HTMLElement, s: string, from = 0, to = s.length) {
+  if (!room) return void drawn(into, () => write(into, s, from, to));
+  let at = from;
+  for (const [i, c] of unseen(s, from, to)) {
+    if (c === "\r") continue;
+    if (!room.left) {
+      room.over = true;
+      into.append(document.createTextNode(rest(s, at, to)));
+      return;
+    }
+    room.left--;
+    if (i > at) into.append(document.createTextNode(s.slice(at, i)));
     const mark = document.createElement("span"), under = document.createElement("span");
     mark.className = "cm-doc-unseen";
-    mark.dataset.dot = dot(m[0]);
-    under.append(document.createTextNode(m[0]));
+    mark.dataset.dot = dot(c);
+    under.append(document.createTextNode(c));
     mark.append(under);
     into.append(mark);
-    at = m.index + 1;
+    at = i + c.length;
   }
-  if (at < s.length) into.append(document.createTextNode(at ? s.slice(at) : s));
+  if (at < to) into.append(document.createTextNode(s.slice(at, to)));
+}
+
+/** With dots only. The end of a line in a file with "\r\n" stays what it is here, too. */
+function rest(s: string, from: number, to: number): string {
+  let out = "";
+  for (let at = from, end; at < to; at = end + 1) {
+    end = s.indexOf("\r", at);
+    if (end < 0 || end >= to) return out + signed(s, at, to);
+    out += signed(s, at, end) + "\r";
+  }
+  return out;
+}
+
+/** The same for the text of an element in a component (use:written). */
+export function written(into: HTMLElement, s: string) {
+  const update = (s: string) => {
+    into.replaceChildren();
+    write(into, s);
+  };
+  update(s);
+  return { update };
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -50,11 +110,12 @@ const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"'
 /** Put code into pre with the highlighting classes of the code surface, as spans. */
 export function colour(pre: HTMLElement, code: string, lang: Language) {
   const all = document.createDocumentFragment() as unknown as HTMLElement;
+  let at = 0;
   highlightCode(code, lang.parser.parse(code), highlight, (text, cls) => {
     const to = cls ? el("span", cls) : all;
-    write(to, text, true);
+    write(to, code, at, (at += text.length));
     if (cls) all.append(to);
-  }, () => write(all, "\n"));
+  }, () => write(all, code, at, ++at));
   pre.replaceChildren(all);
 }
 
@@ -100,13 +161,11 @@ export class Md {
   render(): HTMLElement {
     const tree = parseMd(this.src);
     const root = el("div", "cm-doc-prose");
-    if (!tree) {
-      root.append(el("p", "cm-doc-raw", this.src));
-      return root;
-    }
-    this.define(tree);
-    for (let c = tree.topNode.firstChild; c; c = c.nextSibling) this.blockNode(c, root);
-    return root;
+    return drawn(root, () => {
+      if (!tree) return root.append(el("p", "cm-doc-raw", this.src));
+      this.define(tree);
+      for (let c = tree.topNode.firstChild; c; c = c.nextSibling) this.blockNode(c, root);
+    });
   }
 
   /** Runs `draw` one level deeper, or gives the letters of n when that is too deep. */
@@ -243,7 +302,7 @@ export class Md {
       case "InlineCode":
         return void into.append(el("code", "cm-doc-code", codeText(this.text(c))));
       case "Escape":
-        return write(into, this.text(c).slice(1));
+        return write(into, this.src, c.from + 1, c.to);
       case "Entity": {
         const t = this.text(c);
         const name = t.slice(1, -1);
@@ -329,16 +388,17 @@ export function renderRust(block: DocBlock): HTMLElement {
 /** A Python docstring (PEP 257 paragraphs, `code` marks) as DOM. */
 export function renderPython(block: DocBlock): HTMLElement {
   const root = el("div", "cm-doc-prose");
-  for (const p of pyParagraphs(block.text)) {
-    const para = el("p", p.keep ? "cm-doc-keep" : undefined);
-    p.lines.forEach((line, i) => {
-      if (i) para.append(el("br"));
-      for (const seg of pyInline(line)) {
-        if (seg.code) para.append(el("code", "cm-doc-code", seg.text));
-        else write(para, seg.text);
-      }
-    });
-    root.append(para);
-  }
-  return root;
+  return drawn(root, () => {
+    for (const p of pyParagraphs(block.text)) {
+      const para = el("p", p.keep ? "cm-doc-keep" : undefined);
+      p.lines.forEach((line, i) => {
+        if (i) para.append(el("br"));
+        for (const seg of pyInline(line)) {
+          if (seg.code) para.append(el("code", "cm-doc-code", seg.text));
+          else write(para, seg.text);
+        }
+      });
+      root.append(para);
+    }
+  });
 }

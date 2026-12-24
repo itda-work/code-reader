@@ -2,7 +2,7 @@
 // and closes needs the real one.
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Location, Problem } from "../bridge/types";
-import { El, fakeDocument, Node_, show } from "../fakedom";
+import { El, fakeDocument, Node_, show, Txt } from "../fakedom";
 
 let draw: typeof import("./hoverRender"), doc: typeof import("./docRender");
 beforeAll(async () => {
@@ -90,10 +90,15 @@ describe("letters that cannot be seen, or that turn the text around them", () =>
     const [link] = box(`[a](https://example.invalid/${RLO}b)`).all().filter((x) => x.className.startsWith("cm-doc-other"));
     expect(link.title).toBe("https://example.invalid/•202eb");
   });
-  it("what holds an emoji or a word together stays whole in running text, and is shown in code", () => {
-    const words = `👨${ZWJ}👩${ZWJ}👧 می${ZWNJ}خواهم ♥\ufe0f`;
+  it("what holds an emoji or a word together stays whole, in running text and in code", () => {
+    const words = `👨${ZWJ}👩${ZWJ}👧 می${ZWNJ}خواهم کتاب${ZWNJ}ها ♥\ufe0f`;
     expect(show(box(words) as unknown as Node_)).toBe(`<div .cm-doc-prose>[<p>[${JSON.stringify(words)}]]`);
-    expect(dots(box("`a" + ZWJ + "b` " + "\n\n```rust\nlet a" + ZWNJ + "b = 1;\n```"))).toEqual(["•200d", "•200c"]);
+    const code = box("`" + words + "`\n\n```rust\n// " + words + "\nlet a = \"" + words + "\";\n```");
+    expect(dots(code)).toEqual([]);
+    expect(code.textContent.split(words).length).toBe(4);
+  });
+  it("and the same letters in a name are shown, in running text, too", () => {
+    expect(dots(box(`a${ZWJ}b \`a${ZWNJ}b\`\n\n\`\`\`rust\nlet a${ZWNJ}b = 1;\n\`\`\``))).toEqual(["•200d", "•200c", "•200c"]);
   });
   it("control: text without them is one text node, as it was", () => {
     const e = doc.el("p", "", "가 a\tb\nc\r");
@@ -129,6 +134,42 @@ describe("text made to break the drawing", () => {
     // whichever way the real one goes, no letter is lost and nothing is thrown
     expect(box(src).textContent).toContain("a");
     expect(() => box("[".repeat(10_000) + "a" + "](b)".repeat(1000))).not.toThrow();
+  });
+});
+
+describe("text of nothing but letters that cannot be seen", () => {
+  const ZW = "\u200b", MORE = "보이지 않는 문자가 많아 501번째부터는 번호 없이 점으로만 표시했습니다.";
+  const marks = (e: unknown) => (e as El).all().filter((x) => x.className === "cm-doc-unseen").length;
+  const ends = (e: unknown) => ((e as El).childNodes.at(-1) as El).textContent;
+  const block = (text: string, lang = "rust") => ({ text, lang, map: [] }) as unknown as import("../doctext").DocBlock;
+  it("gives so many of them a number in one drawing, however they are spread, and says at its end that there are more", () => {
+    const many: Record<string, string> = {
+      "one run": ZW.repeat(20_000), "between letters": ("a" + ZW).repeat(9000), paragraphs: ("a" + ZW.repeat(30) + "\n\n").repeat(600),
+      marks: ("**a" + ZW + "** ").repeat(2500), "inline code": ("`" + ZW + "` ").repeat(4000), fence: "```rust\n" + ("a" + ZW).repeat(5000) + "\n```", fences: ("```\n" + ZW.repeat(90) + "\n```\n").repeat(150),
+    };
+    for (const [name, text] of Object.entries(many)) {
+      const e = box(text);
+      expect([marks(e), ends(e)], name).toEqual([doc.UNSEEN_MAX, MORE]);
+      // the rest is a dot for each: none is left as it is, none is lost
+      expect(e.textContent.split(ZW).length - 1, name).toBe(doc.UNSEEN_MAX);
+      expect(e.textContent.split(/\u200b|•/).length, name).toBe(text.split(ZW).length);
+    }
+    for (const e of [doc.renderRust(block(many.marks)), doc.renderRust(block(many.fence)), doc.renderPython(block(many.paragraphs, "python"))]) expect([marks(e), ends(e)]).toEqual([doc.UNSEEN_MAX, MORE]);
+  });
+  it("also of many errors at one place, and of a text on its own", () => {
+    const e = draw.problemDom(Array.from({ length: 300 }, () => ({ path: "a.rs", start: { line: 1, col: 0 }, end: { line: 1, col: 1 }, severity: "error", message: ZW.repeat(20) }) as Problem), "cargo check");
+    expect([marks(e), ends(e)]).toEqual([doc.UNSEEN_MAX, MORE]);
+    expect(marks(doc.el("p", "", ZW.repeat(9000)))).toBe(doc.UNSEEN_MAX);
+  });
+  it("what turns text turns nothing behind them either, and the line ends of the file stay", () => {
+    const e = box(ZW.repeat(doc.UNSEEN_MAX) + "\n\nif `x\u202e` { // \u2067admin\r\n\u202c }");
+    expect(e.all().filter((x) => x.className !== "cm-doc-unseen" && x.childNodes.some((c) => c.nodeType === 3 && /[\u202a-\u202e\u2066-\u2069]/.test((c as Txt).textContent)))).toEqual([]);
+    expect(e.textContent).toContain("if x• { // •admin\r •");
+  });
+  it("control: as many as are shown, and nothing is said", () => {
+    const e = box(ZW.repeat(doc.UNSEEN_MAX - 1) + "\n\n" + ZW);
+    expect([marks(e), e.textContent.includes("많아")]).toEqual([doc.UNSEEN_MAX, false]);
+    expect(marks(box("a" + ZW))).toBe(1); // each drawing has its own
   });
 });
 

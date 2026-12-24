@@ -10,6 +10,7 @@
   import { tick, untrack } from "svelte";
   import { FIRST_COMMITS, needsReading, type Changes, type Entry, type Item, type Shown } from "../lib/changes.svelte";
   import { nameEnds, shortHash as short, sizeWords, stateWords } from "../lib/changewords";
+  import { dotted, signed } from "../lib/paint";
 
   interface Props {
     changes: Changes;
@@ -275,10 +276,11 @@
   const dir = (p: string) => p.slice(0, p.lastIndexOf("/") + 1);
 </script>
 
-<!-- What tells rows apart is at the end: without room, what is before it gives way first. -->
+<!-- What tells rows apart is at the end: without room, what is before it gives way first.
+     The end has no room for numbers either; they are in the title of the row. -->
 {#snippet named(before: string, own: string, beside: string[])}
-  {@const ends = nameEnds(own, beside)}
-  {#if before}<span class="dir">{before}</span>{/if}<span class="head">{ends[0]}</span><span class="end">{ends[1]}</span>
+  {@const at = nameEnds(own, beside)[0].length}
+  {#if before}<span class="dir">{signed(before)}</span>{/if}<span class="head">{signed(own, 0, at)}</span><span class="end">{signed(own, at)}</span>
 {/snippet}
 
 <div class={["inbox", { "of-commits": range }]} data-testid="change-inbox">
@@ -289,7 +291,7 @@
       </button>
       {#if changes.scanning}<span class="spin" title="바뀐 것을 찾는 중"></span>{/if}
       <button class="back" onclick={toWork} title="작업 트리의 변경함으로 돌아가기 (변경 면이 닫힌 목록에서 esc)" data-testid="change-to-work">작업 트리로</button>
-      <span class="subject" title={range.n > 1 ? `${range.first.subject}\n…\n${range.last.subject}` : range.last.subject}>{range.last.subject || "(제목 없음)"}</span>
+      <span class="subject" title={dotted(range.n > 1 ? `${range.first.subject}\n…\n${range.last.subject}` : range.last.subject)}>{dotted(range.last.subject) || "(제목 없음)"}</span>
     </div>
   {:else}
   <div class="base">
@@ -320,7 +322,7 @@
       {/if}
       <div class="commits">
       {#if changes.noCommits}
-        <p class="note" data-testid="change-no-commits">{changes.noCommits}</p>
+        <p class="note" data-testid="change-no-commits">{dotted(changes.noCommits)}</p>
       {:else if !changes.commits}
         <p class="note"><span class="spin"></span> 커밋을 읽는 중…</p>
       {:else if !changes.commits.length}
@@ -329,9 +331,9 @@
         {#each changes.commits as k, i (k.hash)}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
           <div class={["commit", { sel: chosen(i), at: i === pick }]} role="option" aria-selected={chosen(i)} tabindex="-1"
-            title={`${k.hash}\n${k.author}`} onmousemove={(e) => pointAt(e, i)} onclick={(e) => clickCommit(e, i)}>
-            <span class="subject">{#if i === 0}<b>여기서 새로 시작</b>{" · "}{/if}{k.subject || "(제목 없음)"}</span>
-            <span class="dim"><code>{short(k.hash)}</code>{#if reading.has(k.hash)}{" · "}<b class="now">읽는 중</b>{:else if !range && k.hash === set?.base}{" · "}<b class="now">지금 기준</b>{/if}{#if changes.done.has(k.hash)}{" · "}<b class="done">다 읽음</b>{/if}{k.parents.length > 1 ? " · 병합" : ""} · {day(k.at)} · {k.author}</span>
+            title={`${k.hash}\n${dotted(k.author)}`} onmousemove={(e) => pointAt(e, i)} onclick={(e) => clickCommit(e, i)}>
+            <span class="subject">{#if i === 0}<b>여기서 새로 시작</b>{" · "}{/if}{dotted(k.subject) || "(제목 없음)"}</span>
+            <span class="dim"><code>{short(k.hash)}</code>{#if reading.has(k.hash)}{" · "}<b class="now">읽는 중</b>{:else if !range && k.hash === set?.base}{" · "}<b class="now">지금 기준</b>{/if}{#if changes.done.has(k.hash)}{" · "}<b class="done">다 읽음</b>{/if}{k.parents.length > 1 ? " · 병합" : ""} · {day(k.at)} · {dotted(k.author)}</span>
             {#if i === pick}
               <button class="only" tabindex="-1" onclick={(e) => { e.stopPropagation(); readChosen(); }} data-testid="change-only">{several > 1 ? `이 커밋 ${several}개` : "이 커밋만"}</button>
             {/if}
@@ -361,7 +363,7 @@
   {/if}
 
   {#if changes.error}
-    <p class="note error">{failed}: {changes.error} <button onclick={() => changes.rescan()}>다시</button></p>
+    <p class="note error">{failed}: {dotted(changes.error)} <button onclick={() => changes.rescan()}>다시</button></p>
   {/if}
   {#if !set}
     {#if !changes.error}<p class="note"><span class="spin"></span> 바뀐 것을 찾는 중…</p>{/if}
@@ -371,15 +373,15 @@
       {#if !trusted}<button onclick={ontrust}>신뢰하고 켜기</button>{/if}
     </div>
   {:else if set.state === "none"}
-    <p class="note">git 저장소가 아니라 무엇이 바뀌었는지 알 수 없습니다. {set.reason}</p>
+    <p class="note">git 저장소가 아니라 무엇이 바뀌었는지 알 수 없습니다. {dotted(set.reason ?? "")}</p>
   {:else if set.state === "noBase"}
     <div class="note" data-testid="change-nobase">
-      <p>{set.reason || "저장한 기준 커밋을 읽지 못했습니다."}</p>
+      <p>{dotted(set.reason || "저장한 기준 커밋을 읽지 못했습니다.")}</p>
       <button onclick={toggleMenu}>기준 고르기</button>
     </div>
   {:else if set.state === "failed"}
-    <p class="note error" data-testid="change-failed">{failed}: {set.reason} <button onclick={() => changes.rescan()}>다시</button></p>
-    {#each set.notes as n}<p class="line dim">{n}</p>{/each}
+    <p class="note error" data-testid="change-failed">{failed}: {dotted(set.reason ?? "")} <button onclick={() => changes.rescan()}>다시</button></p>
+    {#each set.notes as n}<p class="line dim">{dotted(n)}</p>{/each}
   {:else}
     <div class="counts" data-testid="change-counts">
       {#if changes.allRead && (c.read || c.folded)}
@@ -393,8 +395,8 @@
         {#if c.skipped}<span class="warn">너무 많아 뺀 파일 {c.skipped.toLocaleString()}개</span>{/if}
       {/if}
     </div>
-    {#if set.marksProblem}<p class="line warn">{set.marksProblem}</p>{/if}
-    {#each set.notes as n}<p class="line dim">{n}</p>{/each}
+    {#if set.marksProblem}<p class="line warn">{dotted(set.marksProblem)}</p>{/if}
+    {#each set.notes as n}<p class="line dim">{dotted(n)}</p>{/each}
   {/if}
 
   <!-- one place for the keys, also while there is nothing to list -->
@@ -411,16 +413,16 @@
           onclick={() => activate(it)}>
           {#if it.t === "file"}
             {@const e = it.entry}
-            <span class={["name", { left: e.status === "left" }]} title={e.file.oldPath ? `${e.path}\n옛 이름: ${e.file.oldPath}` : e.path}>{@render named(dir(e.path), name(e.path), beside(first + k))}</span>
+            <span class={["name", { left: e.status === "left" }]} title={dotted(e.file.oldPath ? `${e.path}\n옛 이름: ${e.file.oldPath}` : e.path)}>{@render named(dir(e.path), name(e.path), beside(first + k))}</span>
             {#if e.status !== "left" && e.file.kind !== "unknown" && e.status !== "failed" && (e.status === "wait" || e.rows.some((s) => needsReading(s) || (e.section === "fold" && s.state !== "read")))}
-              <button class="all" tabindex="-1" onclick={(ev) => { ev.stopPropagation(); changes.markFile(e); }} title="{e.path}의 바뀐 것을 모두 읽음으로 표시">이 파일 모두 읽음</button>
+              <button class="all" tabindex="-1" onclick={(ev) => { ev.stopPropagation(); changes.markFile(e); }} title="{dotted(e.path)}의 바뀐 것을 모두 읽음으로 표시">이 파일 모두 읽음</button>
             {/if}
-            <span class={["tally", { warn: e.status === "failed" || e.file.kind === "unknown" }]} title={e.reason || undefined}>{tally(e)}</span>
+            <span class={["tally", { warn: e.status === "failed" || e.file.kind === "unknown" }]} title={dotted(e.reason ?? "") || undefined}>{tally(e)}</span>
           {:else if it.t === "row"}
             {@const s = it.shown}
             {@const words = stateWords(it.entry, s)}
             <span class={["mark", s.state]}>{mark(it.entry, s)}</span>
-            <span class={["name", s.state]} title={[...(it.far ? [it.entry.path] : []), ...s.row.container, s.row.label].join(" › ")}>{@render named((it.far ? [it.entry.path] : s.row.container).map((x) => x + " › ").join(""), s.row.label, beside(first + k))}</span>
+            <span class={["name", s.state]} title={dotted([...(it.far ? [it.entry.path] : []), ...s.row.container, s.row.label].join(" › "))}>{@render named((it.far ? [it.entry.path] : s.row.container).map((x) => x + " › ").join(""), s.row.label, beside(first + k))}</span>
             {#if words}<span class={["word", s.state]}>{words}</span>{/if}
           {:else if it.t === "arrived"}
             <span class="dim">새로 들어옴</span>

@@ -1,8 +1,10 @@
 <script lang="ts">
   // Quick open: a file by its name (⌘P), one seen lately (⌘E), or a line, after
   // a ":" (⌘L opens it with one typed). Keyboard only.
-  import { onMount, tick } from "svelte";
+  import { onMount } from "svelte";
+  import { Chosen } from "../lib/chosen.svelte";
   import { candidates, normalizeQuery, rank, type Match, type Prepared } from "../lib/fuzzy";
+  import { dottedEach } from "../lib/paint";
   import { parsePlace } from "../lib/place";
   import type { Spot } from "../lib/nav";
 
@@ -27,8 +29,6 @@
   // the props of the moment it was opened
   // svelte-ignore state_referenced_locally
   let query = $state(initial);
-  // svelte-ignore state_referenced_locally
-  let sel = $state(start);
   let input: HTMLInputElement;
   let list: HTMLDivElement;
   const place = $derived(parsePlace(query));
@@ -50,10 +50,8 @@
   const results: Match[] = $derived(ranked.r);
   const lastMs = $derived(ranked.ms);
 
-  // a new list can have fewer rows
-  $effect(() => {
-    if (sel >= results.length) sel = Math.max(0, results.length - 1);
-  });
+  // svelte-ignore state_referenced_locally
+  const chosen = new Chosen(() => results.map((r) => r.path), () => list, start);
 
   onMount(() => input.focus());
 
@@ -61,19 +59,14 @@
     const out: { text: string; hit: boolean }[] = [];
     const hits = new Set(m.positions);
     for (let i = 0; i < m.text.length; i++) {
-      const hit = hits.has(i);
       const last = out[out.length - 1];
+      // what is typed is looked for unit by unit, and a character of two is not drawn in halves
+      const hit = last && /[\udc00-\udfff]/.test(m.text[i]) ? last.hit : hits.has(i);
       if (last && last.hit === hit) last.text += m.text[i];
       else out.push({ text: m.text[i], hit });
     }
-    return out;
-  }
-
-  async function move(d: number) {
-    if (!results.length) return;
-    sel = (sel + d + results.length) % results.length;
-    await tick();
-    list?.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+    const shown = dottedEach(out.map((p) => p.text));
+    return out.map((p, i) => ({ text: shown[i], hit: p.hit }));
   }
 
   function pick(i: number) {
@@ -84,9 +77,9 @@
 
   function onkey(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return; // the ⏎ that ends a Hangul syllable
-    if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) move(1);
-    else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) move(-1);
-    else if (e.key === "Enter") pick(sel);
+    if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) chosen.move(1);
+    else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) chosen.move(-1);
+    else if (e.key === "Enter") pick(chosen.row);
     else if (e.key === "Escape") onclose();
     else return;
     e.preventDefault();
@@ -102,7 +95,7 @@
       bind:this={input}
       bind:value={query}
       onkeydown={onkey}
-      oninput={() => (sel = 0)}
+      oninput={() => chosen.first()}
       {placeholder}
       spellcheck="false"
       autocomplete="off"
@@ -111,7 +104,7 @@
     <div class="list" bind:this={list} role="listbox">
       {#each results as r, i (r.path)}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div class={["item", { sel: i === sel }]} role="option" aria-selected={i === sel} tabindex="-1" onmousemove={() => (sel = i)} onclick={() => pick(i)}>
+        <div class={["item", { sel: i === chosen.row }]} role="option" aria-selected={i === chosen.row} tabindex="-1" onmousemove={() => chosen.choose(i)} onclick={() => pick(i)}>
           {#each parts(r) as p}{#if p.hit}<b>{p.text}</b>{:else}{p.text}{/if}{/each}
         </div>
       {:else}
