@@ -242,9 +242,9 @@ func (c *checker) beginLocked(byUser bool) {
 		c.m.followLocked() // there may be no server for which the disk is followed
 		c.m.mu.Unlock()
 		c.m.problemsMoved(Rust)
-		c.m.checkDisk(ctx) // what comes from now on is told of
+		c.m.CheckDisk(ctx) // what comes from now on is told of
 		r.make(ctx, c.m, prev)
-		c.m.checkDisk(ctx) // what came is known, also what the follower would see later
+		c.m.CheckDisk(ctx) // what came is known, also what the follower would see later
 		c.finish(r, prev)
 	}()
 }

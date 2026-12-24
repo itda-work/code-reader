@@ -2,6 +2,7 @@ package chat
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -52,6 +53,8 @@ type lab struct {
 	repo   *repo.Repo
 	chat   *Chat
 	events chan Event
+	facts  FactFinder
+	wait1  time.Duration // for one reader tool
 }
 
 func newLab(t *testing.T, files map[string]string, script map[string]any) *lab {
@@ -94,7 +97,8 @@ func (l *lab) open() {
 	events := make(chan Event, 10000)
 	l.events = events
 	l.chat = New(Options{Repo: l.repo, DataDir: l.data, Finder: &lsp.Finder{PathEnv: l.bin, Only: true},
-		Settings: func() settings.Chat { return l.set }, Emit: func(e Event) { events <- e }, Wait: 2 * time.Second})
+		Settings: func() settings.Chat { return l.set }, Emit: func(e Event) { events <- e }, Wait: 2 * time.Second,
+		Facts: func(ctx context.Context, f Fact) Facts { return l.facts(ctx, f) }, CallWait: l.wait1})
 	c := l.chat
 	l.t.Cleanup(c.Close)
 }
@@ -263,8 +267,8 @@ func TestStartsWithEveryOption(t *testing.T) {
 	joined := strings.Join(st[0].Args, "\x00") + "\x00"
 	for _, want := range []string{
 		"-p\x00", "--verbose\x00", "--input-format\x00stream-json\x00", "--output-format\x00stream-json\x00", "--include-partial-messages\x00",
-		"--tools\x00Glob,Grep,Read\x00--", "--strict-mcp-config\x00", "--permission-mode\x00dontAsk\x00", "--permission-prompts\x00none\x00",
-		"--allowedTools\x00Glob Grep Read\x00--", "--setting-sources\x00\x00", "--restricted\x00", "--disable-slash-commands\x00",
+		"--tools\x00Glob,Grep,Read\x00--", "--mcp-config\x00{\"mcpServers\":{\"reader\":{\"type\":\"sdk\",\"name\":\"reader\"}}}\x00--strict-mcp-config\x00", "--permission-mode\x00dontAsk\x00", "--permission-prompts\x00none\x00",
+		"--allowedTools\x00Glob Grep Read mcp__reader__show mcp__reader__lookup\x00--", "--setting-sources\x00\x00", "--restricted\x00", "--disable-slash-commands\x00",
 		"--settings\x00{\"includeGitInstructions\":false}\x00", "--model\x00haiku\x00", "Answer in this language: English.",
 		"--disallowedTools\x00Read(**/.env)\x00", "\x00Read(**/.git/**)\x00",
 	} {
@@ -272,12 +276,12 @@ func TestStartsWithEveryOption(t *testing.T) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	for _, never := range []string{"--mcp-config", "--resume", "--add-dir", "bypassPermissions", "--plugin-dir", "--dangerously-skip-permissions"} {
+	for _, never := range []string{"--resume", "--add-dir", "bypassPermissions", "--plugin-dir", "--dangerously-skip-permissions"} {
 		if strings.Contains(joined, never) {
 			t.Errorf("has %q", never)
 		}
 	}
-	allowed := []string{"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM",
+	allowed := []string{"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM", "ENABLE_TOOL_SEARCH",
 		"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"}
 	for _, e := range st[0].Env {
 		k, v, _ := strings.Cut(e, "=")
@@ -289,7 +293,7 @@ func TestStartsWithEveryOption(t *testing.T) {
 			t.Errorf("environment has %s", e)
 		}
 	}
-	for _, want := range []string{"GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null", "TERM=dumb"} {
+	for _, want := range []string{"GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null", "TERM=dumb", "ENABLE_TOOL_SEARCH=false"} {
 		if !slices.Contains(st[0].Env, want) {
 			t.Errorf("environment lacks %s", want)
 		}
@@ -353,16 +357,31 @@ func TestProgramInTheFolderIsNotUsed(t *testing.T) {
 
 // Test 4: whatever is not as it must be, the question does not go out.
 func TestQuestionWaitsForTheCheck(t *testing.T) {
+	five := []string{"Glob", "Grep", "Read", showTool, lookupTool}
+	ours := map[string]any{"name": "reader", "status": "connected", "source": "sdk"}
 	cases := []struct {
 		name   string
 		script map[string]any
 		say    string
 	}{
-		{"one more tool", map[string]any{"init": map[string]any{"tools": []string{"Glob", "Grep", "Read", "Bash"}}}, "도구 Bash"},
-		{"a tool less", map[string]any{"init": map[string]any{"tools": []string{"Glob", "Read"}}}, "Grep"},
+		{"one more tool", map[string]any{"init": map[string]any{"tools": append(slices.Clone(five), "Bash")}}, "도구 Bash"},
+		{"one more of the reader", map[string]any{"init": map[string]any{"tools": append(slices.Clone(five), "mcp__reader__run")}}, "도구 mcp__reader__run"},
+		{"a tool less", map[string]any{"init": map[string]any{"tools": []string{"Glob", "Read", showTool, lookupTool}}}, "도구 Grep 빠짐"},
+		{"lookup missing", map[string]any{"init": map[string]any{"tools": five[:4]}}, "도구 " + lookupTool + " 빠짐"},
+		{"no reader tools", map[string]any{"init": map[string]any{"tools": five[:3]}}, "도구 " + showTool + " 빠짐"},
 		{"no tool list", map[string]any{"init": map[string]any{"tools": nil}}, "도구 목록"},
 		{"tools of another shape", map[string]any{"init": map[string]any{"tools": "Read"}}, "초기화"},
 		{"an MCP server", map[string]any{"init": map[string]any{"mcp_servers": []map[string]any{{"name": "outside", "status": "connected"}}}}, "MCP 서버 outside"},
+		{"another beside ours", map[string]any{"init": map[string]any{"mcp_servers": []map[string]any{ours, {"name": "outside", "status": "connected", "source": "sdk"}}}}, "MCP 서버 outside"},
+		{"ours twice", map[string]any{"init": map[string]any{"mcp_servers": []map[string]any{ours, ours}}}, "reader가 2개"},
+		{"no MCP server", map[string]any{"init": map[string]any{"mcp_servers": []any{}}}, "reader가 0개"},
+		{"ours failed", map[string]any{"init": map[string]any{"mcp_servers": []map[string]any{{"name": "reader", "status": "failed", "source": "sdk"}}}}, "failed"},
+		{"ours pending", map[string]any{"init": map[string]any{"mcp_servers": []map[string]any{{"name": "reader", "status": "pending", "source": "sdk"}}}}, "pending"},
+		{"no reader at all", map[string]any{"init": map[string]any{"tools": five[:3], "mcp_servers": []any{}}}, "reader가 0개"},
+		{"no reader, but another", map[string]any{"init": map[string]any{"tools": five[:3], "mcp_servers": []map[string]any{{"name": "outside", "status": "connected"}}}}, "MCP 서버 outside"},
+		{"ours failed, one more tool", map[string]any{"init": map[string]any{"tools": append(slices.Clone(five), "Bash"), "mcp_servers": []map[string]any{{"name": "reader", "status": "failed", "source": "sdk"}}}}, "도구 Bash"},
+		{"ours from elsewhere", map[string]any{"init": map[string]any{"mcp_servers": []map[string]any{{"name": "reader", "status": "connected", "source": "user"}}}}, "user"},
+		{"ours from nowhere", map[string]any{"init": map[string]any{"mcp_servers": []map[string]any{{"name": "reader", "status": "connected"}}}}, "출처"},
 		{"no MCP list", map[string]any{"init": map[string]any{"mcp_servers": nil}}, "MCP"},
 		{"a plugin from outside", map[string]any{"init": map[string]any{"plugins": []map[string]any{{"name": "x", "source": "x@market"}}}}, "플러그인 x"},
 		{"a plugin with no source", map[string]any{"init": map[string]any{"plugins": []map[string]any{{"name": "agents-md"}}}}, "플러그인 agents-md"},
@@ -379,6 +398,11 @@ func TestQuestionWaitsForTheCheck(t *testing.T) {
 			a := l.wait()
 			if a.end.Problem == nil || a.end.Problem.Code != "mismatch" || !strings.Contains(a.end.Problem.Message, c.say) || a.end.Problem.Sent {
 				t.Errorf("problem: %+v", a.end.Problem)
+			}
+			// only the reader is not there: nobody added anything
+			absent := slices.Contains([]string{"lookup missing", "no reader tools", "no MCP server", "ours failed", "ours pending", "no reader at all"}, c.name)
+			if p := a.end.Problem; p != nil && (strings.Contains(p.Todo, "더했을 수") == absent || strings.Contains(p.Todo, "아직 확인하지 않은") != absent) {
+				t.Errorf("what to do: %q", p.Todo)
 			}
 			if q := l.asked(); len(q) != 0 {
 				t.Errorf("the question went out: %q", q)
@@ -418,15 +442,17 @@ func TestQuestionWaitsForTheCheck(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
-	for v, ok := range map[string]bool{"2.1.258": false, "2.0.999": false, "1.9.999": false, "2.1.259": true, "2.1.1000": true, "2.2.0": true, "3.0.0": true} {
+	for v, ok := range map[string]bool{"2.1.345": false, "2.0.999": false, "1.9.999": false, "2.1.346": true, "2.1.1000": true, "2.2.0": true, "3.0.0": true} {
 		if atLeast(v, MinVersion) != ok {
 			t.Errorf("atLeast(%s) = %v", v, !ok)
 		}
 	}
-	l := newLab(t, nil, map[string]any{"version": "2.1.258"})
+	l := newLab(t, nil, map[string]any{"version": "2.1.345"})
 	l.ask("a")
 	if a := l.wait(); a.end.Problem == nil || a.end.Problem.Code != "tooOld" || len(l.starts()) != 0 {
 		t.Errorf("%+v, %d starts", a.end.Problem, len(l.starts()))
+	} else if p := a.end.Problem; p.Message != "Claude Code(2.1.345)로는 대화할 수 없습니다. 이 앱은 2.1.346부터 확인했습니다." || !strings.Contains(p.Todo, "claude update") {
+		t.Errorf("%q %q", p.Message, p.Todo)
 	}
 	l.script(map[string]any{"version": "hello"})
 	l.ask("a")
@@ -451,10 +477,10 @@ func TestAnswer(t *testing.T) {
 		t.Errorf("%q %+v", a.text(), a.end)
 	}
 	want := map[int]ToolCall{
-		1: {"Read", "src/a.rs:1-20", "done", ""},
-		2: {"Grep", "fn .* · src", "done", ""},
-		3: {"Read", ".env", "denied", "File is in a directory that is denied by your permission settings."},
-		4: {"Read", "no.rs", "failed", "File does not exist."},
+		1: {"Read", "src/a.rs:1-20", "done", "", nil, ""},
+		2: {"Grep", "fn .* · src", "done", "", nil, ""},
+		3: {"Read", ".env", "denied", "File is in a directory that is denied by your permission settings.", nil, ""},
+		4: {"Read", "no.rs", "failed", "File does not exist.", nil, ""},
 	}
 	for i, w := range want {
 		if a.tools[i] != w {
@@ -584,7 +610,7 @@ func TestGoOnAfterReopening(t *testing.T) {
 	// the check holds for a resumed one too
 	l.open()
 	l.chat.Resume()
-	l.script(map[string]any{"init": map[string]any{"tools": []string{"Glob", "Grep", "Read", "Write"}}})
+	l.script(map[string]any{"init": map[string]any{"tools": []string{"Glob", "Grep", "Read", showTool, lookupTool, "Write"}}})
 	n := len(l.asked())
 	l.ask("셋")
 	if a := l.wait(); a.end.Problem == nil || a.end.Problem.Code != "mismatch" || len(l.asked()) != n {
@@ -670,12 +696,14 @@ func TestCloseEndsAll(t *testing.T) {
 	}
 }
 
+// group lists the processes of a group that can still do something: not those
+// that are dead (Z), and not those that were killed and are on their way out (E).
 func group(pgid int) []string {
 	out, _ := exec.Command("ps", "-axo", "pgid=,pid=,stat=,command=").Output()
 	var m []string
 	for line := range strings.Lines(string(out)) {
 		f := strings.Fields(line)
-		if len(f) > 3 && f[0] == strconv.Itoa(pgid) && !strings.HasPrefix(f[2], "Z") {
+		if len(f) > 3 && f[0] == strconv.Itoa(pgid) && !strings.ContainsAny(f[2], "ZE") {
 			m = append(m, strings.Join(f[1:], " "))
 		}
 	}

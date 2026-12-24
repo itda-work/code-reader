@@ -281,3 +281,94 @@ func TestTreeIgnored(t *testing.T) {
 		})
 	}
 }
+
+// together has n checks asked for while another holds the tree, and lets them go.
+func together(tr *Tree, n int) {
+	tr.one <- struct{}{}
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(tr.CheckNow)
+	}
+	time.Sleep(200 * time.Millisecond) // until all wait
+	<-tr.one
+	wg.Wait()
+}
+
+// Checks asked for at the same time share one look at the disk. Each look here
+// finds a change, since being told of one makes the next.
+func TestTreeChecksTogether(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "a.rs")
+	os.WriteFile(f, []byte("a"), 0o644)
+	r, _ := repo.Open(dir)
+	defer r.Close()
+	looks, body := 0, "a"
+	grow := func() { body += "a"; os.WriteFile(f, []byte(body), 0o644) }
+	tr := NewTree(r, time.Hour, func(string) bool { return true }, func([]Change) { looks++; grow() })
+	tr.List(context.Background())
+	grow()
+	for range 4 {
+		tr.CheckNow()
+	}
+	if looks != 4 {
+		t.Fatalf("control: %d looks for four checks one after another", looks)
+	}
+	looks = 0
+	if together(tr, 4); looks == 0 || looks >= 4 {
+		t.Errorf("%d looks for four checks at once", looks)
+	}
+}
+
+// A look that began before a check was asked for does not stand for it: what was
+// written in between is told of when the check returns.
+func TestTreeCheckAskedDuringAnother(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"a.rs", "b.rs"} {
+		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644)
+	}
+	r, _ := repo.Open(dir)
+	defer r.Close()
+	c := &collect{}
+	looked, goOn := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	tr := NewTree(r, time.Hour, func(string) bool { return true }, func(ch []Change) {
+		c.add(ch)
+		once.Do(func() { close(looked); <-goOn })
+	})
+	tr.List(context.Background())
+	os.WriteFile(filepath.Join(dir, "a.rs"), []byte("xx"), 0o644)
+	first, second := make(chan struct{}), make(chan struct{})
+	go func() { defer close(first); tr.CheckNow() }()
+	<-looked // it has seen both files and is not at its end
+	os.WriteFile(filepath.Join(dir, "b.rs"), []byte("xx"), 0o644)
+	go func() { defer close(second); tr.CheckNow() }()
+	time.Sleep(200 * time.Millisecond) // until it waits
+	close(goOn)
+	<-second
+	if !c.has("b.rs", Changed) {
+		t.Errorf("the check returned and b.rs is not told of: %v", c.got)
+	}
+	<-first
+}
+
+// Nor does one that did not get to its end: the listing failed, or its time was over.
+func TestTreeCheckAfterOneThatFailed(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.rs"), []byte("x"), 0o644)
+	r, _ := repo.Open(dir)
+	defer r.Close()
+	c := &collect{}
+	tr := NewTree(r, time.Hour, func(string) bool { return true }, c.add)
+	tr.List(context.Background())
+	os.WriteFile(filepath.Join(dir, "new.rs"), []byte("x"), 0o644)
+	files, n := tr.Files, 0
+	tr.Files = func(ctx context.Context) ([]string, error) {
+		if n++; n == 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return files(ctx)
+	}
+	if together(tr, 2); !c.has("new.rs", Created) {
+		t.Errorf("both returned after %d listings and new.rs is not told of: %v", n, c.got)
+	}
+}

@@ -356,7 +356,7 @@ func TestFakeServerWatchedFiles(t *testing.T) {
 		mu.Unlock()
 	}
 	writeFiles(t, f.root, map[string]string{"x.rs": "fn main() { other(); }\n", "a.fk": "changed\n"})
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	waitFor(t, 3*time.Second, "changed told", func() bool {
 		mu.Lock()
 		defer mu.Unlock()

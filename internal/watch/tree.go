@@ -76,7 +76,8 @@ type Tree struct {
 	onChange func([]Change)
 	interval time.Duration
 
-	one chan struct{} // holds one while there is a check: one at a time. Before mu.
+	one   chan struct{} // holds one while there is a check: one at a time. Before mu.
+	whole time.Time     // when the last check that went to its end began. For who holds one.
 
 	mu    sync.Mutex
 	list  []string                   // the last listing
@@ -172,8 +173,9 @@ func nameSet(m map[string]repo.Stamp) map[string]bool {
 	return s
 }
 
-// relist takes the listing again and the stamps of every followed file.
-func (t *Tree) relist(asked context.Context, report bool) {
+// relist takes the listing again and the stamps of every followed file. It
+// returns false when there was no listing to be had: then nothing was looked at.
+func (t *Tree) relist(asked context.Context, report bool) bool {
 	ctx, cancel := context.WithTimeout(asked, time.Minute)
 	defer cancel()
 	t0 := time.Now()
@@ -187,7 +189,7 @@ func (t *Tree) relist(asked context.Context, report bool) {
 	}()
 	list, err := t.Files(ctx)
 	if err != nil {
-		return
+		return false
 	}
 	if report {
 		t.mu.Lock()
@@ -195,6 +197,7 @@ func (t *Tree) relist(asked context.Context, report bool) {
 		t.mu.Unlock()
 	}
 	t.look(list, report)
+	return true
 }
 
 // look takes the stamps of every file to follow, with list for the listing.
@@ -339,13 +342,21 @@ func apart(ents map[string]repo.Stamp) bool {
 // Check looks at the disk once: what changed until now is told of before it
 // returns. The first time it only takes the listing, or waits for that of Start.
 // It does nothing more when ctx ends.
+//
+// Of several that ask at the same time not each looks for itself: a check that
+// began after this one was asked for, and went to its end, saw all that this one
+// has to, and has told of it (onChange returned before it let go of one).
 func (t *Tree) Check(ctx context.Context) {
+	asked := time.Now()
 	select {
 	case t.one <- struct{}{}:
 	case <-ctx.Done():
 		return
 	}
 	defer func() { <-t.one }()
+	if t.whole.After(asked) {
+		return
+	}
 	t0 := time.Now()
 	t.mu.Lock()
 	moved := !t0.Before(t.next)
@@ -353,8 +364,8 @@ func (t *Tree) Check(ctx context.Context) {
 	files, list := t.files, t.list
 	t.mu.Unlock()
 	if names == nil {
-		if moved {
-			t.relist(ctx, false)
+		if moved && t.relist(ctx, false) {
+			t.whole = t0
 		}
 		return
 	}
@@ -388,8 +399,9 @@ func (t *Tree) Check(ctx context.Context) {
 			}
 		}
 	}
+	whole := true
 	if moved {
-		t.relist(ctx, true)
+		whole = t.relist(ctx, true)
 	} else if strayed {
 		t.look(list, true)
 	} else if len(changes) > 0 {
@@ -400,6 +412,9 @@ func (t *Tree) Check(ctx context.Context) {
 		}
 		t.mu.Unlock()
 		t.emit(changes)
+	}
+	if whole {
+		t.whole = t0
 	}
 	t.mu.Lock()
 	t.stats.LastScan = time.Since(t0)

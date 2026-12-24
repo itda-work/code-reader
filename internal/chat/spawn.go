@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -34,8 +35,14 @@ var (
 	errSession = errors.New("chat: not a session id")
 )
 
-// tools are the only tools of a session, all of them reading.
+// tools are Claude Code's own tools in a session, all of them reading. With the
+// two of the app (readerTools, reader.go) they are all there are.
 var tools = []string{"Glob", "Grep", "Read"}
+
+// readerConfig names the app's MCP server. "sdk" means that it is asked over the
+// same standard input and output the conversation runs on: no other program is
+// started for it and no port opened.
+const readerConfig = `{"mcpServers":{"` + readerName + `":{"type":"sdk","name":"` + readerName + `"}}}`
 
 // sessionSettings are given with --settings, the one settings source left.
 // Without it Claude Code puts the branch and the last commit titles into every
@@ -53,9 +60,9 @@ func options(l launch) ([]string, error) {
 		"-p", "--verbose",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
 		"--tools", strings.Join(tools, ","),
-		"--strict-mcp-config",
+		"--mcp-config", readerConfig, "--strict-mcp-config",
 		"--permission-mode", "dontAsk", "--permission-prompts", "none",
-		"--allowedTools", strings.Join(tools, " "),
+		"--allowedTools", strings.Join(slices.Concat(tools, readerTools), " "),
 		"--setting-sources", "",
 		"--restricted",
 		"--disable-slash-commands",
@@ -93,6 +100,7 @@ func environment(path []string) []string {
 	env := []string{
 		"PATH=" + strings.Join(path, ":"),
 		"TERM=dumb",
+		"ENABLE_TOOL_SEARCH=false", // the reader's tools are there from the start, not behind a search
 		"GIT_CONFIG_COUNT=2",
 		"GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false",
 		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null",

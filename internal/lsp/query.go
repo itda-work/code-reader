@@ -148,12 +148,45 @@ func (m *Manager) prepare(ctx context.Context, rel string) (*Server, Status, boo
 
 // connect finds the server for l and waits until it can be asked.
 func (m *Manager) connect(ctx context.Context, l Lang) (*Server, Status, bool) {
-	s, st := m.Ensure(l)
-	if s == nil {
+	find, only := m.Ensure, ctx.Value(runningOnly{}) != nil
+	if only {
+		find = m.running
+	}
+	s, st := find(l)
+	if s == nil || only && st.State == StateRestart { // it is down: not waited for
 		return nil, st, false
 	}
 	m.whenConnected(ctx, s)
 	return s, s.Status(), s.connected()
+}
+
+type runningOnly struct{}
+
+// RunningOnly makes a question that is asked with the context go to a server
+// that runs already, or to none: a server runs what the folder names (build.rs).
+// One starts when a file of its language is on the screen of a trusted folder
+// (Viewed). A show of the conversation can bring that about; a question cannot.
+func RunningOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, runningOnly{}, true)
+}
+
+// running is Ensure without starting anything.
+func (m *Manager) running(l Lang) (*Server, Status) {
+	if l == "" {
+		return nil, Status{State: StateMissing}
+	}
+	if !m.Trusted() {
+		return nil, Status{Lang: l, State: StateUntrusted}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.servers[l]; s != nil {
+		return s, s.Status()
+	}
+	if miss, ok := m.missing[l]; ok {
+		return nil, miss
+	}
+	return nil, Status{Lang: l, State: StateStopped}
 }
 
 func stateFor(st Status) AnswerState {

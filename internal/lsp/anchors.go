@@ -542,6 +542,7 @@ type sought int // what a question looks for in the whole folder
 const (
 	uses sought = iota
 	callers
+	callees // looked for in the function alone: no other file can be missing, only what a name leads to
 	implementations
 	symbols
 )
@@ -566,7 +567,7 @@ func (s *Server) lacks(what sought, name string) string {
 		return looking
 	case v.lack != "" && (s.spec.Lang != Go || what != symbols):
 		return v.lack
-	case ofOne && what != symbols && v.folders+len(v.configs)+min(v.loose, 1) > 1:
+	case ofOne && what != symbols && what != callees && v.folders+len(v.configs)+min(v.loose, 1) > 1:
 		return "이 파일의 tsconfig 밖에 있는 곳은 빠집니다"
 	case note != "":
 		return note

@@ -185,3 +185,23 @@ func TestNewKeysDefaultAndKept(t *testing.T) {
 		t.Errorf("%q", b)
 	}
 }
+
+// Who had seen the notice of the conversation before the reader's tools came is
+// shown the new one, once. The rest of the panel stays as it was left.
+func TestNoticeIsNew(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(`{"version":1,"chatPanel":{"open":true,"width":500,"noticed":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(dir)
+	st, err := s.Load()
+	if got := ChatPanel(st.ChatPanel); err != nil || got != (ChatPanel{Open: true, Width: 500}) {
+		t.Errorf("%+v %v", got, err)
+	}
+	if _, err := s.SetChatPanel(ChatPanel{Open: true, Width: 500, Noticed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = NewStore(dir).Load(); !st.ChatPanel.Noticed {
+		t.Error("not kept")
+	}
+}

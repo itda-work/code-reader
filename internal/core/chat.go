@@ -2,6 +2,7 @@ package core
 
 import (
 	"github.com/itda-work/code-reader/internal/chat"
+	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/repo"
 	"github.com/itda-work/code-reader/internal/settings"
 )
@@ -9,11 +10,14 @@ import (
 // EventChat carries a chat.Event: how the answer to a question comes along.
 const EventChat = "chat"
 
-func (c *Core) newChat(r *repo.Repo) *chat.Chat {
+// newChat makes the conversation about r. m is the manager of the same folder:
+// the conversation never asks the one that is current (see facts).
+func (c *Core) newChat(r *repo.Repo, m *lsp.Manager) *chat.Chat {
 	return chat.New(chat.Options{
 		Repo: r, DataDir: c.dataDir, Finder: c.opts.Finder,
 		// read again for every start, so an edit of the file counts at once
 		Settings: func() settings.Chat { st, _ := c.store.Load(); return st.Chat },
+		Facts:    facts(m),
 		Emit: func(e chat.Event) {
 			if c.emit != nil {
 				c.emit.Emit(EventChat, e)
@@ -96,7 +100,7 @@ func (c *Core) CheckPlaces(places []chat.Place) ([]chat.Checked, error) {
 // ChatPanel returns how the panel was left.
 func (c *Core) ChatPanel() settings.ChatPanel {
 	st, _ := c.store.Load()
-	return st.ChatPanel
+	return settings.ChatPanel(st.ChatPanel)
 }
 
 // SetChatPanel saves how the panel is left.

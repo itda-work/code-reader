@@ -175,7 +175,7 @@ func TestCallsStaleFake(t *testing.T) {
 	}
 	// two lines are put above low
 	writeFiles(t, f.root, map[string]string{"x.rs": strings.Replace(relFakeX, "fn low", "fn new1 -> leaf\nfn new2 -> \nfn low", 1)})
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	waitFor(t, 3*time.Second, "the change given to the server", func() bool { return strings.Contains(readLog(logPath), "new1") })
 	// positive control: the old place now holds another function
 	var items []lspHierItem
@@ -193,7 +193,7 @@ func TestCallsStaleFake(t *testing.T) {
 	}
 	// low is removed
 	writeFiles(t, f.root, map[string]string{"x.rs": strings.Replace(relFakeX, "fn low -> leaf\n", "", 1)})
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	waitFor(t, 3*time.Second, "the removal given to the server", func() bool {
 		b, _ := os.ReadFile(filepath.Join(f.root, "x.rs"))
 		return !strings.Contains(string(b), "fn low") && strings.Count(readLog(logPath), "didChange") >= 2

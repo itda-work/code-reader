@@ -392,7 +392,7 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
     checkPlaces: async (ps) => ps.map((p) => {
       const n = map.get(p.path)?.split("\n").length ?? 0;
       const reason = !n ? "file" as const : p.from < 1 || p.to > n || p.from > p.to ? "lines" as const : "" as const;
-      return { ...p, ok: !reason, rel: reason ? "" : p.path, reason };
+      return { ...p, ok: !reason, rel: reason ? "" : p.path, reason, hash: reason ? "" : sha256(map.get(p.path)!) };
     }),
     chatPanel: async () => ({ open: false, width: 400, noticed: false }),
     setChatPanel: async (p) => p,

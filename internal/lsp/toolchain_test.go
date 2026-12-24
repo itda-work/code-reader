@@ -150,7 +150,7 @@ func TestRustAnalyzerToolchainFile(t *testing.T) {
 			if st := f.m.WaitSettled(ctx, Rust); st.State != StateReady {
 				t.Fatalf("without the file: %+v", st)
 			}
-			f.m.CheckDisk()
+			f.m.CheckDisk(context.Background())
 			writeFiles(t, f.root, names)
 			waitFor(t, 20*time.Second, "the server let go", refusedNow)
 			time.Sleep(500 * time.Millisecond)

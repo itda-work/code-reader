@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -116,14 +118,21 @@ func Attach(r *repo.Repo, data string, q Question) (Attached, string, error) {
 	return out, text, nil
 }
 
-// secretFile checks the name and, for a link, where it leads.
+// secretFile checks the name and, for a link, where it leads. When that cannot be
+// told of a file that repo.Read would find, the file is closed: the path is too
+// long for the system (Read goes from folder to folder and has no such limit), or
+// the opened folder was moved and its old path leads nowhere, or to another file.
 func secretFile(r *repo.Repo, data, name string) bool {
 	if Secret(name) {
 		return true
 	}
 	real, err := filepath.EvalSymlinks(filepath.Join(r.Path(), name))
+	at, e := r.Stat(name)
 	if err != nil {
-		return false // not there, or refused by Read
+		return e != nil || at.Exists
+	}
+	if fi, err := os.Stat(real); err != nil || e != nil || !sameFile(fi, at) {
+		return true
 	}
 	if _, ok := within(data, real); ok {
 		return true
@@ -133,6 +142,11 @@ func secretFile(r *repo.Repo, data, name string) bool {
 		return Secret(filepath.Base(real))
 	}
 	return Secret(filepath.ToSlash(rel))
+}
+
+func sameFile(fi os.FileInfo, at repo.Stamp) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && at.Exists && st.Ino == at.Inode
 }
 
 // splitLines cuts text where the code surface does: at \n, \r\n and \r.

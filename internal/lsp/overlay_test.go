@@ -114,7 +114,7 @@ func TestUseCountsRememberAndForget(t *testing.T) {
 	// a change on disk (after the first look at it): forgotten
 	waitFor(t, 3*time.Second, "the first listing", func() bool { return f.m.TreeStats().Files > 0 })
 	writeFiles(t, f.root, map[string]string{"y.rs": "fn y() {}\n"})
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	waitFor(t, 3*time.Second, "forgotten after a disk change", func() bool {
 		return f.m.UseCounts(ctx, "x.rs", at[:1]).Asked == 1
 	})

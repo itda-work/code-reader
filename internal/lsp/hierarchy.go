@@ -92,6 +92,10 @@ type RelAnswer struct {
 	// could not be asked.
 	Uses      *int       `json:"uses,omitempty"`
 	Elsewhere []Location `json:"elsewhere,omitempty"`
+	// Not for the screen, whose picture says neither. Short: callees may be
+	// missing. Others: how many more symbols the server gave for the place.
+	Short  bool `json:"-"`
+	Others int  `json:"-"`
 }
 
 // lspHierItem is a CallHierarchyItem or TypeHierarchyItem.
@@ -190,6 +194,8 @@ type relAsk struct {
 	lang  Lang
 	epoch uint64
 	asked int
+	// others is how many more items than the first the server gave for a place
+	others int
 }
 
 func (q *relAsk) call(ctx context.Context, method string, params, result any) error {
@@ -271,6 +277,7 @@ func (q *relAsk) item(ctx context.Context, kind, method, rel string, at Position
 			json.Unmarshal(v, &x)
 			x.Name = fileName(x.Name)
 			if name == "" || x.Name == name {
+				q.others = len(items) - 1
 				return v, x, nil
 			}
 		}
@@ -527,7 +534,7 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 		return q.finish(a, err)
 	}
 	root := q.node(ctx, it)
-	a.Root = &root
+	a.Root, a.Others = &root, q.others
 	// The uses (for the left side's "함수 밖") are asked at the same time as
 	// the callers, without previews; elsewhere reads only the lines it needs.
 	var uses chan Answer
@@ -604,6 +611,7 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 			out.State, out.Reason = AnswerProvisional, commonJSLack
 		}
 	}
+	out.Short = side == SideOut && cmp.Or(q.s.lacks(callees, rel), unsure) != ""
 	return out
 }
 

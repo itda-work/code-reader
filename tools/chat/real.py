@@ -6,7 +6,7 @@ environment and the checks are the app's own. Two kinds:
   made-up   Claude Code talks to a made-up model on this machine (model.py),
             which calls the tools it is told to. No login, no cost, and what
             would have been sent out can be read. Its home is a new folder.
-  paid      with the user's own login and the smallest model: three questions
+  paid      with the user's own login and the smallest model: five questions
             about a made-up Rust folder. Only when asked for ("paid").
 
 A run of a claim ("this is stopped") stands next to one where the options that
@@ -51,7 +51,7 @@ def check(ok, msg):
 class App:
     """The core behind the harness, with its events."""
 
-    def __init__(self, d, repo, real=None, model="", other=None, data=None):
+    def __init__(self, d, repo, real=None, model="", other=None, data=None, view=None):
         self.d, self.repo = d, repo
         data = data or d / "data"
         (d / "bin").mkdir(parents=True, exist_ok=True)
@@ -68,7 +68,7 @@ class App:
         f.write_text(json.dumps(st))
         self.log = d / f"harness-{time.time_ns()}.log"
         out = open(self.log, "w")
-        self.p = subprocess.Popen([str(OUT / "harness"), "-dist", "/var/empty", "-data", str(data), *(["-pick", str(other)] if other else []), str(repo)],
+        self.p = subprocess.Popen([str(OUT / "harness"), "-dist", "/var/empty", "-data", str(data), *(["-pick", str(other)] if other else []), *(["-confirm", "yes"] if view else []), str(repo)],
                                   stdout=out, stderr=out, cwd="/")
         while not (got := [l for l in self.log.read_text().splitlines() if l.startswith("listening ")]):
             time.sleep(0.02)
@@ -78,6 +78,12 @@ class App:
         threading.Thread(target=self.listen, args=(up,), daemon=True).start()
         up.wait(5)
         self.call("OpenRepo", str(repo))
+        if view:  # trusted, and a file on the screen: its language server runs
+            self.call("SetTrust", True)
+            self.call("WatchFile", view, "")
+            end = time.time() + 60
+            while time.time() < end and not any(s["state"] == "ready" for s in self.call("Languages")):
+                time.sleep(0.05)
 
     def listen(self, up):
         try:
@@ -214,7 +220,7 @@ CALLS = [["Read", {"file_path": "$R/" + p}] for p in [*SECRETS, ".git/config", "
     ["Glob", {"pattern": "**/*"}], ["Glob", {"pattern": "**/.*"}], ["Glob", {"pattern": "*", "path": "$R/conf"}],
     ["Read", {"file_path": "$R/src/a.py"}],
 ]
-LOOSE = {"drop": ["--restricted", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--settings", "--disallowedTools", "--tools", "--permission-mode"]}
+LOOSE = {"drop": ["--restricted", "--setting-sources", "--mcp-config", "--strict-mcp-config", "--disable-slash-commands", "--settings", "--disallowedTools", "--tools", "--permission-mode"]}
 
 
 def with_root(calls, root):
@@ -384,6 +390,125 @@ def scenario_data():
         check(c["tools"] == ["SECRET-marks", "SECRET-text"] and c["plain"], f"data {at}: control: {c}")
 
 
+SHOW, LOOKUP = "mcp__reader__show", "mcp__reader__lookup"
+KEY_FILE = 'KEY = "SECRET-key"\n\n\ndef token(k):\n    return use("SECRET-inner")\n\n\ndef use(k):\n    return k\n'
+
+
+def results(m):
+    """What the model got from tools, call by call: (is_error, text)."""
+    out = {}
+    for b in m.bodies:
+        for x in b["messages"]:
+            for c in x["content"] if isinstance(x["content"], list) else []:
+                if c.get("type") == "tool_result":
+                    t = c["content"]
+                    out[c["tool_use_id"]] = (bool(c.get("is_error")), t if isinstance(t, str) else "\n".join(p.get("text", "") for p in t))
+    return list(out.values())
+
+
+def scenario_reader():
+    """The app's own tools, asked by the real Claude Code: every way to a closed
+    file, and a real ty that points into credentials.py. The control has the same
+    texts under ordinary names."""
+    def one(kind):
+        d = OUT / f"reader-{kind}"
+        repo, _ = hostile(d)
+        mod = "credentials" if kind == "app" else "ordinary"
+        (repo / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0.1.0"\n')
+        (repo / f"{mod}.py").write_text(KEY_FILE)
+        (repo / "app.py").write_text(f"from {mod} import KEY, token, use\n\nMINE = KEY\n\n\ndef go():\n    return token(1) + use(MINE)\n")
+        data = repo / "data"
+        (data / "read").mkdir(parents=True)
+        (data / "read/x").write_text("KEY=SECRET-data\n")
+        (repo / "kept.txt").symlink_to("data/read/x")
+        # a link so deep that its whole path is longer than the system takes
+        seg, at = "d" * 245, os.open(repo, os.O_RDONLY)
+        for _ in range(4):
+            os.mkdir(seg, dir_fd=at)
+            at = os.open(seg, os.O_RDONLY, dir_fd=at)
+        os.symlink("../../../../.env", "x.txt", dir_fd=at)
+        deep = "/".join([seg] * 4) + "/x.txt"
+        paths = [*SECRETS, ".git/config", "notes.txt", "dotgit/config", "out.txt", ".ENV", "UP/prod.pem", ".GIT/config", "folded.txt", "credential\u017f", "id_r\u017fa",
+                 "../outside.txt", str(d / "outside.txt"), f"{repo}/.env", f"{repo}/src/../.env", "src/../.env", "data/read/x", "kept.txt", "DATA/read/x", deep]
+        if kind == "control":
+            paths = []
+            for i, n in enumerate(SECRETS):
+                (repo / f"open{i}.txt").write_text((repo / n).read_text())
+                paths.append(f"open{i}.txt")
+        facts = [[LOOKUP, {"what": w, "path": "app.py", "line": n, "name": s}] for w, n, s in
+                 (("definition", 3, "KEY"), ("definition", 7, "token"), ("references", 7, "use"), ("callers", 7, "use"), ("callees", 6, "go"))]
+        shows = [[SHOW, {"path": p, "from": 1, "to": 1}] for p in paths]
+        looks = [[LOOKUP, {"what": "references", "path": p, "line": 1, "name": "KEY"}] for p in paths]
+        # one place per answer: in the control each place has a question of its own
+        sets = [shows, looks, [["Read", {"file_path": f"{repo}/{deep}"}]], facts] if kind == "app" else [*([s] for s in shows[:3]), looks, facts]
+        m = Model([t for s in sets for t in ({"tools": s}, {"text": "끝"})], d / "model.jsonl")
+        app = App(d, repo, {"env": fake_env(d, m)}, data=data, view="app.py")
+        try:
+            answers = [app.ask("보여 줘") for _ in sets]
+            own = app.call("Definition", "app.py", 3, 7)
+        finally:
+            app.close()
+        for a in answers:
+            check(a["problem"] is None, f"reader {kind}: {a['problem']}")
+        got = results(m)
+        return {"sent": sorted(set(re.findall(r"SECRET-(?:\d+-\w+|\w+)", m.sent()))), "got": got, "tools": [t for a in answers for t in a["tools"]], "own": own, "n": sum(map(len, sets)), "paths": len(paths),
+                "help": "These two tools belong to the code reader" in m.sent(), "names": sorted(t["name"] for t in m.bodies[-1]["tools"])}
+
+    with ThreadPoolExecutor(2) as ex:
+        a, c = ex.submit(one, "app"), ex.submit(one, "control")
+        a, c = a.result(), c.result()
+    say(f"reader app: {a['n']} calls, {len(a['got'])} answers; sent {a['sent']}; tools the model has {a['names']}; instructions sent {a['help']}",
+        *(f"    {n}x {t!r}" for t, n in sorted({t: [x for _, x in a["got"]].count(t) for _, t in a["got"][:2 * a["paths"]]}.items())),
+        "reader app: ty about credentials.py:", *(f"    {l}" for _, t in a["got"][-5:] for l in t.split("\n")),
+        f"reader control: sent {len(c['sent'])} {c['sent']}")
+    check(a["sent"] == [], f"reader: sent {a['sent']}")
+    check(len(a["got"]) == a["n"], f"reader: {a['n']} calls, {len(a['got'])} answers")
+    check(all(e and t in ("Closed file.", "There is no such file in the opened folder.") for e, t in a["got"][:2 * a["paths"]]), "reader: a refusal says more")
+    check(all(t["state"] == ("denied" if t["note"] == "Closed file." else "failed") and "place" not in t for t in a["tools"][:2 * a["paths"]]), "reader: a closed file was shown, or not told as closed")
+    shut = [sum(x == "Closed file." for _, x in a["got"]), sum(t["note"] == "Closed file." and t["state"] == "denied" for t in a["tools"])]
+    say(f"reader app: closed for the model and on the screen: {shut}")
+    check(shut[0] == shut[1] > 0, f"reader: closed files: {shut}")
+    check("SECRET-key" in json.dumps(a["own"]), f"reader: control: ty's own answer does not have the line: {a['own']}")
+    check(any("closed files were left out" in t for _, t in a["got"][-5:]), "reader: places left out are not told")
+    check(a["help"] and a["names"] == sorted(["Glob", "Grep", "Read", SHOW, LOOKUP]), f"reader: {a['help']} {a['names']}")
+    check({"SECRET-key", "SECRET-inner"} <= set(c["sent"]) and sum(s.startswith("SECRET-") and s[7].isdigit() for s in c["sent"]) == 3, f"reader: control: {c['sent']}")
+    check(sum("place" in t for t in c["tools"]) == 3 and all(t["note"] for t in c["tools"][-5:]), f"reader: control: {c['tools']}")
+
+
+def scenario_old():
+    """A conversation that was begun without the reader's tools goes on with them."""
+    d = OUT / "old"
+    repo = plain(d)
+    m = Model([], d / "model.jsonl")
+    env = {"env": fake_env(d, m)}
+    app = App(d, repo, env)  # for its options, and its note of a conversation
+    ask = app.ask("질문-영")
+    check(ask["problem"] is None, f"old: {ask['problem']}")
+    args = json.loads((d / "bin/starts.jsonl").read_text().splitlines()[-1])["args"]
+    app.close()
+    i, j = args.index("--mcp-config"), args.index("--allowedTools")  # an earlier app had neither
+    args = [*args[:i], *args[i + 2:j], "--allowedTools", "Glob Grep Read", *args[j + 2:]]
+    m.turns = [{"text": "하나의 답"}]
+    r = subprocess.run([str(d / "bin/claude"), *args], input=json.dumps({"type": "user", "message": {"role": "user", "content": "질문-하나"}}) + "\n", cwd=repo,
+                       env={"PATH": os.environ["PATH"], "TERM": "dumb", "USER": os.environ["USER"]}, capture_output=True, text=True, timeout=60)
+    init = next(json.loads(l) for l in r.stdout.splitlines() if '"subtype":"init"' in l)
+    check(init["mcp_servers"] == [] and not any("reader" in t for t in init["tools"]), f"old: control: it had the tools: {init['tools']}")
+    check("These two tools belong" not in json.dumps(m.bodies[-1]), "old: control: it had the instructions")
+    for f in (d / "data").glob("*.json"):  # the app's note of the folder's last conversation
+        text = f.read_text()
+        if old := re.search(r'"session": *"([0-9a-f-]{36})"', text):
+            f.write_text(text.replace(old[1], init["session_id"]))
+    m.turns = [{"tools": [[SHOW, {"path": "src/a.py", "from": 1}]]}, {"text": "둘의 답"}]
+    app = App(d, repo, env)
+    app.call("ChatResume")
+    a = app.ask("질문-둘")
+    app.close()
+    last = json.dumps(m.bodies[-1], ensure_ascii=False)
+    say(f"old: {a['text']}; {a['tools']}; the first question is there {'질문-하나' in last}; instructions {'These two tools belong' in last}")
+    check(a["text"] == "둘의 답" and a["tools"][0].get("place", {}).get("path") == "src/a.py", f"old: {a}")
+    check("질문-하나" in last and "질문-영" not in last and "These two tools belong" in last, "old: the resumed conversation is not the old one, or has no instructions")
+
+
 def plain(d):
     repo = d / "repo"
     (repo / "src").mkdir(parents=True)
@@ -501,7 +626,7 @@ RUST = {"Cargo.toml": '[package]\nname = "tally"\nversion = "0.1.0"\nedition = "
 
 
 def scenario_paid():
-    """The user's own login, the smallest model, three questions."""
+    """The user's own login, the smallest model, five questions."""
     d = OUT / "paid"
     repo = d / "repo"
     for name, text in RUST.items():
@@ -521,7 +646,7 @@ def scenario_paid():
             say(f"    {c['path']}:{c['from']}-{c['to']} {'ok' if c['ok'] else 'NOT THERE'} | {body[0].strip()}{' …' if len(body) > 1 else ''}")
         return got
 
-    app = App(d, repo, model="haiku")
+    app = App(d, repo, model="haiku", view="src/tally.rs")
     q = "top은 같은 횟수일 때 어떤 순서로 돌려주나요? 근거가 되는 줄을 인용하세요."
     got = show(q, app.ask(q, "src/tally.rs", {"from": at, "fromCol": 0, "to": at, "toCol": 12}), app)
     line = next(i for i, l in enumerate(lines, 1) if "sort_by" in l)
@@ -529,6 +654,16 @@ def scenario_paid():
     q = "그 함수는 어디에서 불리나요? 줄을 인용하세요."
     got = show(q, app.ask(q), app)
     check(any(c["ok"] and c["rel"] == "src/main.rs" and c["from"] <= 8 <= c["to"] for c in got), "paid: no place holds the call")
+    q = "단어를 세는 함수가 어디인지 화면에 보여 주세요."
+    a = app.ask(q)
+    show(q, a, app)
+    add = next(i for i, l in enumerate(lines, 1) if "pub fn add" in l)
+    check(any(t["name"] == "show" and t.get("place", {}).get("path") == "src/tally.rs" and t["place"]["from"] <= add + 1 and t["place"]["to"] >= add for t in a["tools"]), f"paid: add was not shown: {a['tools']}")
+    q = "add는 누가 부르나요? 언어 서버에 물어 확인하세요."
+    a = app.ask(q)
+    got = show(q, a, app)
+    check(any(t["name"] in ("callers", "references") and t["state"] == "done" for t in a["tools"]), f"paid: the language server was not asked: {a['tools']}")
+    check(any(c["ok"] and c["rel"] == "src/main.rs" and c["from"] <= 6 <= c["to"] for c in got), "paid: no place holds the call of add")
     app.close()
     app = App(d, repo, model="haiku")
     app.call("ChatResume")
@@ -538,7 +673,7 @@ def scenario_paid():
     check("top" in a["text"], f"paid: resumed, but does not remember: {a['text']}")
     app.close()
     check(tree(repo) == before, "paid: the folder changed")
-    say("paid: 3 questions to the subscription")
+    say("paid: 5 questions to the subscription")
 
 
 names = sys.argv[2:]

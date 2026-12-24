@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/itda-work/code-reader/internal/changes"
+	"github.com/itda-work/code-reader/internal/chat"
 	"github.com/itda-work/code-reader/internal/lsp"
 	"github.com/itda-work/code-reader/internal/outside"
 	"github.com/itda-work/code-reader/internal/places"
@@ -66,6 +67,7 @@ func TestAnswersMatchTypes(t *testing.T) {
 		"Problem": lsp.Problem{}, "ProblemAnswer": lsp.ProblemAnswer{}, "Location": lsp.Location{},
 		"Inlays": settings.Inlays{}, "ViewSettings": settings.View{}, "ScreenSettings": ScreenSettings{},
 		"ServerInfo": ServerInfo{}, "SettingsInfo": SettingsInfo{},
+		"ToolCall": chat.ToolCall{}, "ChatPanelState": settings.ChatPanel{},
 		"Places": places.Places{}, "PlaceTab": places.Tab{}, "PlaceFile": places.File{},
 	} {
 		_, body, ok := strings.Cut(string(src), "export interface "+name+" {\n")

@@ -2,7 +2,8 @@
 //
 // Claude Code is run as it is, with its own login: the app has no token and
 // reads none. It can only read files of the opened folder, except the secret
-// ones (secret.go), and runs nothing the folder names, trusted or not. That
+// ones (secret.go), show a place on the screen and ask the language servers that
+// run already (reader.go), and runs nothing the folder names, trusted or not. That
 // rests on three things: the options of spawn.go, the look at the init message
 // before any question goes out (stream.go, breaches), and that the text of the
 // folder is given as data (question.go).
@@ -18,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,9 +32,10 @@ import (
 	"github.com/itda-work/code-reader/internal/settings"
 )
 
-// MinVersion is the first Claude Code with every option of spawn.go
-// (--permission-prompts is the youngest).
-const MinVersion = "2.1.259"
+// MinVersion is the oldest Claude Code that passed the whole of
+// tools/chat/real.sh. The options of spawn.go are older, but with the reader's
+// server 2.1.312 to 322 do not get over a conversation that is gone.
+const MinVersion = "2.1.346"
 
 // Options configure a Chat.
 type Options struct {
@@ -42,6 +45,8 @@ type Options struct {
 	Settings func() settings.Chat // read when a process is started
 	Emit     func(Event)          // called from one goroutine at a time
 	Wait     time.Duration        // for the init message; 0: 30 s
+	Facts    FactFinder           // asks the language servers; nil: there are none
+	CallWait time.Duration        // for one use of a reader tool; 0: 20 s
 }
 
 // Event tells the screen how the answer to one question comes along. The
@@ -80,7 +85,22 @@ type ToolCall struct {
 	Name   string `json:"name"`
 	Target string `json:"target"`
 	State  string `json:"state"` // "running", "done", "denied" or "failed"
-	Note   string `json:"note"`  // why it was denied or failed
+	Note   string `json:"note"`  // why it was denied or failed; of a lookup that is done, the files whose lines went out
+	// Place is what a show that is done asks the screen to open.
+	Place *Shown `json:"place,omitempty"`
+	// Unanswered is why the language server gave no answer to a lookup that is
+	// done: "notRunning", "notTrusted", "noServer" or "failed". Claude Code got
+	// that as an answer, so the call did not fail. "" when there was an answer.
+	Unanswered string `json:"unanswered,omitempty"`
+}
+
+// Shown is a place that was looked up: lines of a file of the opened folder,
+// and the hash of its content then.
+type Shown struct {
+	Path string `json:"path"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
+	Hash string `json:"hash"`
 }
 
 // Problem says what went wrong and what the user can do.
@@ -125,6 +145,7 @@ type Chat struct {
 	resumed bool
 	earlier *Saved // not chosen yet
 	running sync.WaitGroup
+	calls   sync.WaitGroup // what the readers of all sessions are at
 }
 
 // turns numbers the questions of the whole run, so an event of the folder
@@ -141,11 +162,13 @@ type turn struct {
 	add      strings.Builder // streamed text not sent to the screen yet
 	sent     bool
 	failure  *message // Claude Code's own message that a request failed
+	round    *round   // what the reader's tools did for this answer
 }
 
 type toolItem struct {
-	item int
-	call ToolCall
+	item   int
+	reader bool // one of the app's own
+	call   ToolCall
 }
 
 func (t *turn) halt() { t.stopOnce.Do(func() { close(t.stop) }) }
@@ -163,6 +186,9 @@ func (t *turn) stopped() bool {
 func New(o Options) *Chat {
 	if o.Wait == 0 {
 		o.Wait = 30 * time.Second
+	}
+	if o.CallWait == 0 {
+		o.CallWait = 20 * time.Second
 	}
 	c := &Chat{o: o, store: newStore(o.DataDir)}
 	c.earlier = c.store.get(o.Repo.Path())
@@ -221,6 +247,9 @@ func (c *Chat) drop(id string, resumed bool) {
 		c.cur.halt()
 	}
 	c.cur, c.s, c.id, c.resumed, c.earlier = nil, nil, id, resumed, nil
+	if s != nil {
+		s.reader.close() // under the lock: once Close has it, no call begins
+	}
 	c.mu.Unlock()
 	if s != nil {
 		s.end()
@@ -236,6 +265,10 @@ func (c *Chat) Stop() {
 	}
 }
 
+// closeWait is how long Close waits for the reader's tools: one that reads from
+// a disk that does not answer cannot be ended. What it finds is dropped.
+const closeWait = 2 * time.Second
+
 // Close ends everything and waits until the process is gone.
 func (c *Chat) Close() {
 	c.mu.Lock()
@@ -243,6 +276,15 @@ func (c *Chat) Close() {
 	c.mu.Unlock()
 	c.drop("", false)
 	c.running.Wait()
+	done := make(chan struct{})
+	go func() {
+		c.calls.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(closeWait):
+	}
 }
 
 // Ask sends a question. The answer comes as events.
@@ -325,14 +367,38 @@ func (c *Chat) answer(t *turn, text string) *Problem {
 		return nil
 	}
 	c.remember(t, s.id)
-	if err := s.say(text); err != nil {
-		p := died(s)
-		c.quit(s)
+	t.round = s.reader.begin()
+	defer s.reader.finish()
+	if ok, p := c.put(t, s, text); !ok {
 		return p
 	}
 	t.sent = true
 	c.emit(t, Event{Kind: KindAsked})
 	return c.follow(t, s)
+}
+
+// put sends the question. A Claude Code that does not read its input is ended a
+// while after the user stopped. ok is false when it is over.
+func (c *Chat) put(t *turn, s *session, text string) (ok bool, p *Problem) {
+	sent := make(chan error, 1)
+	go func() { sent <- s.say(text) }()
+	stop := t.stop
+	var late <-chan time.Time
+	for {
+		select {
+		case err := <-sent:
+			if err != nil {
+				p = died(s)
+				c.quit(s)
+			}
+			return err == nil, p
+		case <-stop:
+			stop, late = nil, time.After(stopWait)
+		case <-late:
+			c.quit(s)
+			return false, nil
+		}
+	}
 }
 
 // quit ends s and forgets it. The conversation stays: the next question
@@ -384,7 +450,9 @@ func broken(m message) *Problem {
 		return mismatch([]string{"JSON이 아닌 출력"})
 	}
 	if m.Type == "system" && m.Subtype == "init" {
-		if b := breaches(m); len(b) > 0 {
+		if b, absent := breaches(m); absent {
+			return notJoined(b)
+		} else if len(b) > 0 {
 			return mismatch(b)
 		}
 	}
@@ -425,7 +493,7 @@ func (c *Chat) start(t *turn) (*session, *Problem) {
 	if !atLeast(version, MinVersion) {
 		return nil, tooOld(version)
 	}
-	s, err := newSession(l)
+	s, err := newSession(l, newReader(c.o, &c.calls))
 	switch {
 	case errors.Is(err, errModel):
 		return nil, &Problem{Code: "settings", Message: "앱 설정의 모델 이름을 쓸 수 없습니다: " + short(set.Model), Todo: "설정 파일의 chat.model을 고치거나 비우세요."}
@@ -556,6 +624,7 @@ func (c *Chat) follow(t *turn, s *session) *Problem {
 	defer tick.Stop()
 	stop := t.stop
 	var late <-chan time.Time
+	told := make(chan error, 1) // the wish to stop went out
 	for {
 		select {
 		case <-tick.C:
@@ -563,7 +632,10 @@ func (c *Chat) follow(t *turn, s *session) *Problem {
 		case <-stop:
 			stop = nil
 			late = time.After(stopWait)
-			if s.interrupt() != nil {
+			s.reader.halt()
+			go func() { told <- s.interrupt() }() // it may have to wait, this must not
+		case err := <-told:
+			if err != nil {
 				c.quit(s)
 				return nil
 			}
@@ -644,7 +716,7 @@ func (c *Chat) take(t *turn, m message) {
 				}
 				c.emit(t, Event{Kind: KindText, Item: item, Text: b.Text})
 			case "tool_use":
-				ti := &toolItem{item: t.items, call: ToolCall{Name: short(b.Name), Target: c.target(b), State: "running"}}
+				ti := &toolItem{item: t.items, reader: slices.Contains(readerTools, b.Name), call: ToolCall{Name: toolName(b), Target: c.target(b), State: "running"}}
 				t.items++
 				t.tools[b.ID] = ti
 				c.emitTool(t, ti)
@@ -657,10 +729,19 @@ func (c *Chat) take(t *turn, m message) {
 				continue
 			}
 			ti.call.State = "done"
-			if b.IsError {
+			got := t.round.outcome(b.ToolUseID)
+			switch {
+			case !b.IsError:
+				ti.call.Place, ti.call.Note, ti.call.Unanswered = got.place, got.note, got.why
+			case t.stopped():
+				// ended by the user: Claude Code's words are for the model, and
+				// speak of permission
+				ti.call.State = "failed"
+			default:
 				why := strings.TrimSuffix(strings.TrimPrefix(b.text(), "<tool_use_error>"), "</tool_use_error>")
 				ti.call.State, ti.call.Note = "failed", short(strings.ReplaceAll(why, c.o.Repo.Path()+"/", ""))
-				if refusal.MatchString(why) {
+				// the reader's words have names of the code in them
+				if ti.reader && got.shut || !ti.reader && refusal.MatchString(why) {
 					ti.call.State = "denied"
 				}
 			}
@@ -697,6 +778,19 @@ func (c *Chat) settle(t *turn, m message) {
 	}
 }
 
+// toolName is the tool as the screen knows it. A lookup goes by what it asks for.
+func toolName(b block) string {
+	switch what, _ := b.Input["what"].(string); {
+	case b.Name == showTool:
+		return "show"
+	case b.Name == lookupTool && slices.Contains(whats, what):
+		return what
+	case b.Name == lookupTool:
+		return "lookup"
+	}
+	return short(b.Name)
+}
+
 // target is what a tool call is about, on one line.
 func (c *Chat) target(b block) string {
 	str := func(k string) string { s, _ := b.Input[k].(string); return s }
@@ -723,6 +817,16 @@ func (c *Chat) target(b block) string {
 			if v := str(k); v != "" {
 				s += " · " + rel(v)
 			}
+		}
+	case showTool, lookupTool:
+		s = rel(str("path"))
+		num := func(k string) int { n, _ := b.Input[k].(float64); return int(n) }
+		if b.Name == lookupTool {
+			return short(fmt.Sprintf("%s · %s:%d", str("name"), s, num("line")))
+		}
+		s += fmt.Sprintf(":%d", num("from"))
+		if to := num("to"); to > num("from") {
+			s += fmt.Sprintf("-%d", to)
 		}
 	}
 	return short(s)

@@ -412,3 +412,79 @@ func TestOnlyThreePlacesStartPrograms(t *testing.T) {
 		t.Errorf("the walk missed app code: %v", checked)
 	}
 }
+
+// opens are the standard library ways to open a port or a socket for others.
+var opens = map[string]*regexp.Regexp{
+	"net":                   regexp.MustCompile(`^(Listen|FileListener|FilePacketConn)`), // Listen, ListenTCP, ListenConfig, ...
+	"net/http":              regexp.MustCompile(`^(ListenAndServe|Serve|ServeTLS|Server)$`),
+	"net/http/httptest":     regexp.MustCompile(`^New.*Server$`),
+	"net/http/fcgi":         regexp.MustCompile(`^Serve$`),
+	"net/rpc":               regexp.MustCompile(`^(Accept|HandleHTTP|Server|NewServer|ServeConn)$`),
+	"crypto/tls":            regexp.MustCompile(`^(Listen|NewListener)$`),
+	"syscall":               regexp.MustCompile(`^(Listen|Bind|Accept)$`),
+	"golang.org/x/sys/unix": regexp.MustCompile(`^(Listen|Bind|Accept)$`),
+}
+
+// opensPorts lists what a source file has of them; a dot import counts as one.
+func opensPorts(name string, src []byte) ([]string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	names := map[string]string{}
+	for _, imp := range f.Imports {
+		path, _ := strconv.Unquote(imp.Path.Value)
+		local := path[strings.LastIndex(path, "/")+1:]
+		if imp.Name != nil {
+			local = imp.Name.Name
+		}
+		if local == "." && opens[path] != nil {
+			found = append(found, "dot import "+path)
+		}
+		names[local] = path
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil {
+				if re := opens[names[id.Name]]; re != nil && re.MatchString(sel.Sel.Name) {
+					found = append(found, names[id.Name]+"."+sel.Sel.Name)
+				}
+			}
+		}
+		return true
+	})
+	return found, nil
+}
+
+// The app opens no port: Claude Code reaches the reader's tools over the pipes
+// it was started with.
+func TestAppOpensNoPort(t *testing.T) {
+	// control: made-up sources are caught, ordinary ones pass
+	for src, want := range map[string]string{
+		`package a; import "net"; func f() { net.Listen("tcp", "127.0.0.1:0") }`:                 "net.Listen",
+		`package a; import n "net"; func f() { n.ListenUnix("unix", nil) }`:                      "net.ListenUnix",
+		`package a; import "net"; var c net.ListenConfig`:                                        "net.ListenConfig",
+		`package a; import "net/http"; func f() { http.ListenAndServe(":0", nil) }`:              "net/http.ListenAndServe",
+		`package a; import "net/http"; var s = &http.Server{}`:                                   "net/http.Server",
+		`package a; import . "net"; func f() { Listen("tcp", ":0") }`:                            "dot import net",
+		`package a; import "syscall"; func f() { syscall.Bind(1, nil) }`:                         "syscall.Bind",
+		`package a; import "net"; func f() { net.ParseIP("x") }`:                                 "",
+		`package a; type T struct{}; func (T) Listen() {}; func f() { var net T; net.Listen() }`: "",
+	} {
+		if got, err := opensPorts("case.go", []byte(src)); err != nil || strings.Join(got, ",") != want {
+			t.Errorf("%s: %v %v, want %q", src, got, err, want)
+		}
+	}
+	n := 0
+	appCode(t, func(rel string, src []byte) {
+		n++
+		got, err := opensPorts(rel, src)
+		if err != nil || len(got) > 0 {
+			t.Errorf("%s opens a port: %v %v", rel, got, err)
+		}
+	})
+	if n < 50 {
+		t.Errorf("the walk saw only %d files", n)
+	}
+}

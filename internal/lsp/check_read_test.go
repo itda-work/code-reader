@@ -460,7 +460,7 @@ func TestCheckFileNobodyHasSeen(t *testing.T) {
 		gitInit(t, c.root)
 		c.interval = time.Hour
 		c.remake(t, nil)
-		c.m.CheckDisk()
+		c.m.CheckDisk(context.Background())
 		c.m.SetProblems(settings.ProblemsManual)
 		c.m.CheckNow(Rust)
 		compiles(t, c)
@@ -570,7 +570,7 @@ func TestCheckAwayInTheFirst(t *testing.T) {
 	bin, file, mark := filepath.Join(filepath.Dir(c.root), "bin"), filepath.Join(c.root, "tests/it.rs"), filepath.Join(t.TempDir(), "mark")
 	shScript(t, filepath.Join(bin, "cargo"), "if [ \"$1\" = check ] && [ ! -e '"+mark+"' ]; then\n  : > '"+mark+"'\n  /bin/mv '"+file+"' '"+file+".bak'\n  '"+c.cargo+"' \"$@\"\n  code=$?\n  /bin/mv '"+file+".bak' '"+file+"'\n  exit $code\nfi\nexec '"+c.cargo+"' \"$@\"\n")
 	c.remake(t, &Finder{PathEnv: bin + ":" + filepath.Dir(c.rustc), Only: true})
-	c.m.CheckDisk()
+	c.m.CheckDisk(context.Background())
 	c.judge(t, "src/lib.rs", false)
 	if _, err := os.Stat(mark); err != nil {
 		t.Error("it was not moved")

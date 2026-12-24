@@ -291,7 +291,7 @@ func TestModulesRealDisk(t *testing.T) {
 			base := asked()
 			body := readFixture(t, f, src)
 			writeFiles(t, f.root, map[string]string{src: line + body})
-			f.m.CheckDisk()
+			f.m.CheckDisk(context.Background())
 			start := time.Now()
 			var a ModAnswer
 			waitFor(t, time.Minute, "new importer", func() bool {
@@ -314,7 +314,7 @@ func TestModulesRealDisk(t *testing.T) {
 			}
 			// the line taken away
 			writeFiles(t, f.root, map[string]string{src: body})
-			f.m.CheckDisk()
+			f.m.CheckDisk(context.Background())
 			waitFor(t, time.Minute, "importer gone", func() bool {
 				a = f.m.Modules(ctx, l, target, SideIn)
 				return a.State == AnswerFinal && !slices.Contains(fromFiles(a), src)
@@ -323,7 +323,7 @@ func TestModulesRealDisk(t *testing.T) {
 			if err := os.Remove(filepath.Join(f.root, gone)); err != nil {
 				t.Fatal(err)
 			}
-			f.m.CheckDisk()
+			f.m.CheckDisk(context.Background())
 			if g := f.m.Modules(ctx, l, gone, SideIn); !g.Gone {
 				t.Errorf("deleted %s: %+v", gone, g)
 			}

@@ -48,6 +48,10 @@ type message struct {
 	MaxRetries int  `json:"max_retries"`
 	Status     *int `json:"error_status"` // null: no answer at all
 
+	// "control_request": Claude Code asks the app
+	RequestID string          `json:"request_id"`
+	Request   json.RawMessage `json:"request"`
+
 	line   []byte
 	broken bool // the line is not JSON
 }
@@ -109,10 +113,14 @@ type session struct {
 	once sync.Once
 	err  tail
 	id   string
+
+	reader  *reader    // answers what Claude Code asks of the app
+	writing sync.Mutex // one line at a time goes to the standard input
 }
 
-func newSession(l launch) (*session, error) {
-	s := &session{out: make(chan message, 1024), gone: make(chan struct{})}
+func newSession(l launch, r *reader) (*session, error) {
+	s := &session{out: make(chan message, 1024), gone: make(chan struct{}), reader: r}
+	r.send = s.send
 	p, err := spawn(l, &s.err)
 	if err != nil {
 		return nil, err
@@ -129,9 +137,13 @@ func (s *session) read() {
 	for {
 		line, err := readLine(r)
 		if len(line) > 0 {
-			select {
-			case s.out <- parse(line):
-			case <-s.gone: // nobody listens any more; read on to the end
+			if m := parse(line); m.Type == "control_request" && !m.broken {
+				s.reader.take(m) // does not wait, and writes nothing here
+			} else {
+				select {
+				case s.out <- m:
+				case <-s.gone: // nobody listens any more; read on to the end
+				}
 			}
 		}
 		if err != nil {
@@ -153,11 +165,16 @@ func readLine(r *bufio.Reader) ([]byte, error) {
 	}
 }
 
+// send writes one line. It waits as long as Claude Code does not read, and for
+// the lines before it: whoever must not wait calls it in a goroutine. end closes
+// the input without the lock, which ends the wait.
 func (s *session) send(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
+	s.writing.Lock()
+	defer s.writing.Unlock()
 	_, err = s.p.stdin.Write(append(b, '\n'))
 	return err
 }
@@ -173,6 +190,7 @@ func (s *session) interrupt() error {
 // end kills the process group. It may be called more than once.
 func (s *session) end() {
 	s.once.Do(func() {
+		s.reader.close()
 		close(s.gone)
 		s.p.kill()
 	})
@@ -201,16 +219,21 @@ func (t *tail) String() string {
 }
 
 // breaches lists what the init message says that is not as it must be: exactly
-// the reading tools, no MCP server, only plugins built into Claude Code, and
-// no asking. A part that is missing or of another shape is a breach as well.
+// the reading tools, the app's own MCP server and no other, only plugins built
+// into Claude Code, and no asking. A part that is missing or of another shape is a breach as well.
 //
 // The built-in plugins are told by where they come from, not by name: their
 // number changes from version to version.
-func breaches(m message) []string {
+//
+// absent: all that is wrong is that the reader's tools or its server are missing,
+// or that the server is not connected.
+func breaches(m message) (out []string, absent bool) {
 	var i struct {
 		Tools   *[]string `json:"tools"`
 		Servers *[]struct {
-			Name string `json:"name"`
+			Name   string `json:"name"`
+			Status string `json:"status"`
+			Source string `json:"source"`
 		} `json:"mcp_servers"`
 		Plugins *[]struct {
 			Name   string `json:"name"`
@@ -219,28 +242,50 @@ func breaches(m message) []string {
 		Mode string `json:"permissionMode"`
 	}
 	if err := json.Unmarshal(m.line, &i); err != nil {
-		return []string{"초기화 이벤트를 읽을 수 없음"}
+		return []string{"초기화 이벤트를 읽을 수 없음"}, false
 	}
-	var out []string
+	missing := 0 // of out, those that are only an absence of the reader
 	if i.Tools == nil {
 		out = append(out, "도구 목록이 없음")
 	} else {
+		all := slices.Concat(tools, readerTools)
 		for _, t := range *i.Tools {
-			if !slices.Contains(tools, t) {
+			if !slices.Contains(all, t) {
 				out = append(out, "도구 "+t)
 			}
 		}
-		for _, t := range tools {
+		for _, t := range all {
 			if !slices.Contains(*i.Tools, t) {
 				out = append(out, "도구 "+t+" 빠짐")
+				if slices.Contains(readerTools, t) {
+					missing++
+				}
 			}
 		}
 	}
 	if i.Servers == nil {
 		out = append(out, "MCP 서버 목록이 없음")
 	} else {
+		mine := 0
 		for _, s := range *i.Servers {
-			out = append(out, "MCP 서버 "+s.Name)
+			switch {
+			case s.Name != readerName:
+				out = append(out, "MCP 서버 "+s.Name)
+			case s.Status != "connected" || s.Source != "sdk":
+				out = append(out, fmt.Sprintf("MCP 서버 %s (상태 %q, 출처 %q)", s.Name, s.Status, s.Source))
+				mine++
+				if s.Source == "sdk" {
+					missing++
+				}
+			default:
+				mine++
+			}
+		}
+		if mine != 1 {
+			out = append(out, fmt.Sprintf("MCP 서버 %s가 %d개", readerName, mine))
+			if mine == 0 {
+				missing++
+			}
 		}
 	}
 	if i.Plugins == nil {
@@ -255,5 +300,5 @@ func breaches(m message) []string {
 	if i.Mode != "dontAsk" {
 		out = append(out, fmt.Sprintf("권한 방식 %q", i.Mode))
 	}
-	return out
+	return out, len(out) > 0 && missing == len(out)
 }

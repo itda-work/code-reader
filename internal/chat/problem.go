@@ -15,13 +15,21 @@ func notInstalled(command string) *Problem {
 }
 
 func tooOld(version string) *Problem {
-	return &Problem{Code: "tooOld", Message: "Claude Code " + version + "에는 읽기만 하게 막는 옵션이 다 있지 않습니다. " + MinVersion + "부터 됩니다.",
+	return &Problem{Code: "tooOld", Message: "Claude Code(" + version + ")로는 대화할 수 없습니다. 이 앱은 " + MinVersion + "부터 확인했습니다.",
 		Todo: "터미널에서 claude update를 실행하고 다시 보내세요."}
 }
 
 func mismatch(what []string) *Problem {
 	return &Problem{Code: "mismatch", Message: "대화가 기대한 모습이 아니어서 끝냈습니다: " + short(strings.Join(what, ", ")),
 		Todo: "기기의 관리 설정이 도구나 플러그인을 더했을 수 있습니다. 설정을 관리하는 사람에게 확인하세요."}
+}
+
+// notJoined is a mismatch where nothing is there that must not be: only the
+// app's own tools are not.
+func notJoined(what []string) *Problem {
+	p := mismatch(what)
+	p.Todo = "이 앱이 아직 확인하지 않은 Claude Code 판이거나, 기기의 관리 설정이 앱의 도구를 막았을 수 있습니다. 설정을 관리하는 사람이 있으면 확인하세요."
+	return p
 }
 
 func died(s *session) *Problem {

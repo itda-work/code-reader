@@ -135,7 +135,7 @@ func TestModulesIndexFake(t *testing.T) {
 
 	// one file changes: only it is asked again
 	writeFiles(t, f.root, map[string]string{"b.rs": "use d\n"})
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	if got := modKeys(f.m.Modules(ctx, Rust, "d.rs", SideIn), SideIn); !slices.Equal(got, []string{"b.rs@1"}) {
 		t.Errorf("d.rs in after the change = %q", got)
 	}
@@ -169,7 +169,7 @@ func TestModulesIndexFake(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.root, "c.rs")); err != nil {
 		t.Fatal(err)
 	}
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	gone := f.m.Modules(ctx, Rust, "c.rs", SideIn)
 	if !gone.Gone || len(gone.Edges) != 0 {
 		t.Errorf("deleted c.rs: %+v", gone)
@@ -179,7 +179,7 @@ func TestModulesIndexFake(t *testing.T) {
 	}
 	// a created file: files with a name that did not resolve are asked again
 	writeFiles(t, f.root, map[string]string{"nothing.rs": "fn n\n"})
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	if got := modKeys(f.m.Modules(ctx, Rust, "nothing.rs", SideIn), SideIn); !slices.Equal(got, []string{"a.rs@4"}) {
 		t.Errorf("nothing.rs in after it was created = %q", got)
 	}
@@ -203,7 +203,7 @@ func TestModulesChangeWhileBuildingFake(t *testing.T) {
 		t.Fatalf("not in the middle: %+v", mid)
 	}
 	writeFiles(t, f.root, map[string]string{"10.rs": "use 21\n"})
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	a := builtFake(t, f, "21.rs")
 	if got := modKeys(a, SideIn); !slices.Equal(got, []string{"10.rs@1"}) {
 		t.Errorf("21.rs in = %q", got)
@@ -340,7 +340,7 @@ func TestModulesLinkOutFake(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.root, "gone.rs")); err != nil {
 		t.Fatal(err)
 	}
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	f.m.dropMods(Rust)
 	got := keys()
 	if !slices.Equal(got, []string{"b.rs@3", "outside:lnk@1"}) {

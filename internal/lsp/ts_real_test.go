@@ -566,7 +566,7 @@ func TestTSFollowsConfig(t *testing.T) {
 		at := f.at(t, file, "function shared", 0)
 		f.waitRefs(t, file, at, len(sharedUses)+1, 20*time.Second)
 		writeFiles(t, f.root, map[string]string{conf: strings.Replace(files[conf], `"include":["src"]`, `"include":["src/b.ts"]`, 1)})
-		f.m.CheckDisk() // at once: vtsls watches the disk itself and may not know yet
+		f.m.CheckDisk(context.Background()) // at once: vtsls watches the disk itself and may not know yet
 		waitFor(t, 20*time.Second, "the file to be kept open", kept)
 		f.waitRefs(t, file, at, len(sharedUses)+1, 20*time.Second)
 	})
@@ -605,7 +605,7 @@ func TestTSFollowsImports(t *testing.T) {
 				} else {
 					writeFiles(t, f.root, map[string]string{"src/main.ts": c.then})
 				}
-				f.m.CheckDisk() // at once: vtsls watches the disk itself and may not know yet
+				f.m.CheckDisk(context.Background()) // at once: vtsls watches the disk itself and may not know yet
 				waitFor(t, 5*time.Second, "the screen to be told", told.Load)
 				for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
 					a, n := f.m.References(ctx, "src/core.ts", at), f.m.UseCounts(ctx, "src/core.ts", []Position{at}).Counts[0]
@@ -731,7 +731,7 @@ func TestTSLongLook(t *testing.T) {
 		t.Helper()
 		n, t0 := told.Load(), time.Now()
 		writeFiles(t, f.root, files)
-		if f.m.CheckDisk(); time.Since(t0) > 500*time.Millisecond {
+		if f.m.CheckDisk(context.Background()); time.Since(t0) > 500*time.Millisecond {
 			t.Errorf("the follower waited %v", time.Since(t0))
 		}
 		waitFor(t, 800*time.Millisecond, "the screen to be told", func() bool { return told.Load() > n })
@@ -772,10 +772,10 @@ func TestTSChangedDuringTheFirstLook(t *testing.T) {
 	}
 	f := openWith(t, TypeScript, "CODE_READER_TEST_TSC", files)
 	f.m.Viewed("src/core.ts")
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	waitFor(t, 10*time.Second, "the look", func() bool { return asked.Load() > 2 })
 	writeFiles(t, f.root, map[string]string{"more/use.ts": "import { helper } from \"../src/core\";\nhelper(2);\n"})
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	f.settle(t, TypeScript, time.Minute)
 	if a := f.m.References(context.Background(), "src/core.ts", f.at(t, "src/core.ts", "function helper", 0)); len(a.Items) != 2 && a.State == AnswerFinal {
 		t.Errorf("%s %q %v", a.State, a.Reason, locKeys(a))

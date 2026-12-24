@@ -28,7 +28,7 @@ func renews(t *testing.T, mode string, files map[string]string, with ...func(*Op
 	ready(t, f, s)
 	time.Sleep(200 * time.Millisecond)
 	f.settle(t, Rust, 10*time.Second)
-	f.m.CheckDisk() // the follower's first look
+	f.m.CheckDisk(context.Background()) // the follower's first look
 	return f, func(method string) int { return strings.Count(readLog(log), "got "+method+"\n") }
 }
 
@@ -80,7 +80,7 @@ func TestRustReadsTheProjectAgain(t *testing.T) {
 	}
 	n := asked(readAgain)
 	writeFiles(t, f.root, map[string]string{"Cargo.toml": "c\n"}) // written, but the text it had
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	if time.Sleep(700 * time.Millisecond); asked(readAgain) != n {
 		t.Error("asked though the text is the same")
 	}
@@ -95,7 +95,7 @@ func TestRustBuildsMacrosAgain(t *testing.T) {
 	s := f.m.Servers()[Rust]
 	for i := range 4 { // each time after a change of a source
 		writeFiles(t, f.root, map[string]string{"x.rs": fmt.Sprintf("fn main() {} // %d\n", i)})
-		f.m.CheckDisk()
+		f.m.CheckDisk(context.Background())
 		s.conn.Notify("test/macro", nil)
 		waitFor(t, 5*time.Second, "it to be built", func() bool { return asked(buildAgain) == i+1 })
 		if st := f.settle(t, Rust, 5*time.Second); st.Message != "" {
@@ -119,7 +119,7 @@ func rustRenewsEnd(t *testing.T, ignore string) {
 	for i, rel := range []string{"Cargo.toml", "Cargo.toml", "x.rs"} {   // any source
 		n := asked(readAgain)
 		writeFiles(t, f.root, map[string]string{rel: fmt.Sprintf("// %d\n", i)})
-		f.m.CheckDisk()
+		f.m.CheckDisk(context.Background())
 		if st := f.m.Status(Rust); st.State != StateIndexing {
 			t.Errorf("after a change of %s: %+v", rel, st)
 		}
@@ -140,7 +140,7 @@ func TestRustCannotRenew(t *testing.T) {
 	f, asked := renews(t, "quiescent", map[string]string{"Cargo.toml": "a\n"})
 	s := f.m.Servers()[Rust]
 	writeFiles(t, f.root, map[string]string{"Cargo.toml": "b\n"})
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	waitFor(t, 5*time.Second, "it to be asked", func() bool { return asked(readAgain) == 1 })
 	if st := f.settle(t, Rust, 5*time.Second); st.Message != "" {
 		t.Errorf("%+v", st)
@@ -191,7 +191,7 @@ func TestRustAnalyzerSeesNewCrate(t *testing.T) {
 			f.settle(t, Rust, 2*time.Minute)
 			at := f.posOf(t, file, "helper", 0)
 			f.waitRefs(t, file, at, 1, 20*time.Second)
-			f.m.CheckDisk()
+			f.m.CheckDisk(context.Background())
 
 			more := map[string]string{"crates/b/Cargo.toml": crate("b", "[dependencies]\na = { path = \"../a\" }\n"), "crates/b/src/lib.rs": "pub fn m() -> u32 { a::helper() }\n",
 				"crates/b/build.rs": "fn main() { let v = |k| std::env::var(k).unwrap_or_default(); std::fs::write(r\"" + env + "\", format!(\"{}\\n{}\\n{}\", v(\"CARGO_NET_OFFLINE\"), v(\"CARGO_TARGET_DIR\"), v(\"OUT_DIR\"))).unwrap(); }\n"}
@@ -200,7 +200,7 @@ func TestRustAnalyzerSeesNewCrate(t *testing.T) {
 			}
 			writeFiles(t, f.root, more)
 			lockFile(t, f.root)
-			f.m.CheckDisk()
+			f.m.CheckDisk(context.Background())
 			if a := f.m.References(context.Background(), file, at); a.State == AnswerFinal && len(a.Items) != 2 {
 				t.Errorf("right after the change: %s %v", a.State, locKeys(a))
 			}
@@ -214,7 +214,7 @@ func TestRustAnalyzerSeesNewCrate(t *testing.T) {
 			// a crate that the lock file does not know
 			lock := readLog(filepath.Join(f.root, "Cargo.lock"))
 			writeFiles(t, f.root, map[string]string{"crates/b/Cargo.toml": crate("b", "[dependencies]\na = { path = \"../a\" }\nzz-not-there = \"1\"\n")})
-			f.m.CheckDisk()
+			f.m.CheckDisk(context.Background())
 			waitFor(t, time.Minute, "it to say what is wrong", func() bool { st := f.m.Status(Rust); return st.State == StateReady && st.Message != "" })
 			if st := f.m.Status(Rust); !strings.Contains(st.Message, "Cargo.lock") && !strings.Contains(st.Message, "네트워크") {
 				t.Errorf("%q", st.Message)
@@ -242,10 +242,10 @@ func TestRustAnalyzerBuildsMacros(t *testing.T) {
 	f.settle(t, Rust, 2*time.Minute)
 	at := f.posOf(t, file, "helper", 0)
 	f.waitRefs(t, file, at, 1, 20*time.Second)
-	f.m.CheckDisk()
+	f.m.CheckDisk(context.Background())
 	for _, text := range []string{"// a comment\n" + mac("1"), mac("1")} {
 		writeFiles(t, f.root, map[string]string{"mac/src/lib.rs": text})
-		f.m.CheckDisk()
+		f.m.CheckDisk(context.Background())
 		waitFor(t, 5*time.Second, "it to begin", func() bool { return f.m.Status(Rust).State == StateIndexing })
 		if st := f.settle(t, Rust, time.Minute); st.Message != "" {
 			t.Errorf("%+v", st)

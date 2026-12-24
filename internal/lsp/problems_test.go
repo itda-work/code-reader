@@ -429,7 +429,7 @@ func TestTyCleanFolder(t *testing.T) {
 		maxAskedFiles = files
 		for errors, text := range []string{"x = 1\n", "x = \"1\"\n"} {
 			writeFiles(t, f.root, map[string]string{"a.py": text})
-			f.m.CheckDisk()
+			f.m.CheckDisk(context.Background())
 			f.m.CheckNow(Python)
 			t0 := time.Now()
 			a := f.m.FolderProblems(ctx, Python)

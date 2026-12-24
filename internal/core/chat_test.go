@@ -100,7 +100,7 @@ func inGroup(pgid int) []string {
 	var m []string
 	for line := range strings.Lines(string(out)) {
 		f := strings.Fields(line)
-		if len(f) > 3 && f[0] == strconv.Itoa(pgid) && !strings.HasPrefix(f[2], "Z") {
+		if len(f) > 3 && f[0] == strconv.Itoa(pgid) && !strings.ContainsAny(f[2], "ZE") { // dead, or killed and on its way out
 			m = append(m, strings.Join(f[1:], " "))
 		}
 	}

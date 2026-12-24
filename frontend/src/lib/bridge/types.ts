@@ -394,7 +394,7 @@ export interface Places {
 /** Items of the 보기 menu. A key the page handles (preventDefault) does not reach the menu. */
 export type MenuCommand =
   | "settings" | "goto" | "recent" | "closeTab" | "nextTab" | "prevTab" | "bigger" | "smaller" | "resetSize" | "side"
-  | "hover" | "problems" | "nextProblem" | "prevProblem";
+  | "hover" | "problems" | "nextProblem" | "prevProblem" | "nextPlace" | "prevPlace";
 
 export interface SearchOptions {
   query: string;
@@ -555,6 +555,10 @@ export interface ToolCall {
   target: string;
   state: "running" | "done" | "denied" | "failed";
   note: string;
+  /** what a show that is done asks to have on screen */
+  place?: { path: string; from: number; to: number; hash: string };
+  /** of a lookup that is done: why the language server gave no answer; not there when it gave one */
+  unanswered?: "notRunning" | "notTrusted" | "noServer" | "failed";
 }
 
 export interface ChatProblem {
@@ -596,6 +600,8 @@ export interface CheckedPlace extends Place {
   /** the path to open it by */
   rel: string;
   reason: "" | "file" | "lines";
+  /** of the file as it is now, when ok */
+  hash: string;
 }
 
 export interface ChatPanelState {

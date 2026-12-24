@@ -109,6 +109,15 @@ type ChatPanel struct {
 	Noticed bool `json:"noticed"` // the user has seen where questions go
 }
 
+// panelFile is ChatPanel in the settings file. What the notice says changed when
+// the reader's tools came, so the file has a new key for having seen it, and who
+// saw the old one ("noticed") is shown the new one once.
+type panelFile struct {
+	Open    bool `json:"open"`
+	Width   int  `json:"width"`
+	Noticed bool `json:"noticedLookup"`
+}
+
 // The panel's width.
 const (
 	DefaultChatWidth = 400
@@ -125,7 +134,7 @@ const (
 // Settings is the whole file.
 type Settings struct {
 	Chat            Chat                      `json:"chat"`
-	ChatPanel       ChatPanel                 `json:"chatPanel"`
+	ChatPanel       panelFile                 `json:"chatPanel"`
 	Version         int                       `json:"version"`
 	Typography      Typography                `json:"typography"`
 	RecentRepos     []string                  `json:"recentRepos"`
@@ -148,7 +157,7 @@ func Default() Settings {
 		Inlays:    Inlays{UseCounts: true, InferredTypes: true, LastAuthor: true},
 		View:      View{Wrap: true, Minimap: true, DocTypeset: true, Hover: true, SameName: true, Problems: ProblemsAuto},
 		Chat:      Chat{Language: "한국어"},
-		ChatPanel: ChatPanel{Width: DefaultChatWidth}}
+		ChatPanel: panelFile{Width: DefaultChatWidth}}
 }
 
 // SetChatPanel saves how the conversation panel is left. A settings file that
@@ -161,7 +170,7 @@ func (s *Store) SetChatPanel(p ChatPanel) (ChatPanel, error) {
 	if err != nil {
 		return p, err
 	}
-	st.ChatPanel = p
+	st.ChatPanel = panelFile(p)
 	return p, s.saveLocked(st)
 }
 

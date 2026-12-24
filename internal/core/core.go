@@ -238,7 +238,7 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 		Interval: c.opts.TreeInterval, Problems: problems, OnProblems: c.emitProblems,
 	})
 	who := author.New(author.Options{Repo: r, Trust: c.trust, OnChange: c.emitGitChanged})
-	talk := c.newChat(r)
+	talk := c.newChat(r, m)
 	inbox := c.newInbox(r)
 
 	c.opens.Lock()

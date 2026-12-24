@@ -427,11 +427,9 @@ func (m *Manager) TreeStats() watch.TreeStats {
 	return t.Stats()
 }
 
-// CheckDisk runs one disk-change check now (for tests).
-func (m *Manager) CheckDisk() { m.checkDisk(context.Background()) }
-
-// checkDisk has what changed on disk until now told of.
-func (m *Manager) checkDisk(ctx context.Context) {
+// CheckDisk has what changed on disk until now told of. The follower would see it
+// within its interval; who asks right after a change does not wait for that.
+func (m *Manager) CheckDisk(ctx context.Context) {
 	m.mu.Lock()
 	t := m.tree
 	m.mu.Unlock()
