@@ -24,11 +24,12 @@
 - 커밋의 읽음 표시는 옛 해시와 새 해시의 짝이고, 옮긴 행에는 그 파일의 토큰도 넣는다. 작업 트리의 표시, 기준과 섞지 않는다. 고른 커밋은 모두 코어로 보낸다. 이력에 함께 들지 않는 것이 있으면 코어가 거절한다.
 - 읽은 글의 사본은 `internal/readmarks/texts.go`에서만 쓰고 읽고 지운다. 코어가 스스로 읽은 글만 남기고 `chat.Secret`에 걸리는 이름은 남기지 않는다. 이 앱이 만든 꼴의 이름만 지우고 링크를 따라가지 않는다. 사본이 없거나 쓰지 못해도 표시는 그대로다. 화면은 그 글에서 찾은 선언의 해시가 표시에 있고 표시의 기준이 지금 기준일 때만 쓴다. 되돌리기는 화면이 `undo`로 알리고, 돌아온 표시는 코어에서 다시 읽는다.
 - 언어 서버와 `cargo check`는 `internal/lsp/spawn.go`의 `spawnIn`에서만 띄우고, 그 함수가 신뢰(`internal/trust`)를 확인한다. 띄울 명령은 앱 설정에서만 정한다. 연 폴더의 프로그램을 실행하는 명령(`typescript-language-server`, `npx`, `bun` 따위)은 설정에 있어도 거절한다. 저장소가 고른 컴파일러는 `toolchain.go`에서 가려 쓰지 않는다.
+- "cargo check 통과"는 컴파일러가 읽은 글이 지금 디스크의 글일 때만 말한다. 이 판단은 `internal/lsp/far.go`의 `note`와 `differs`에서만 하고, 읽기 시작한 때와 파일의 ctime을 견준다. 누가 썼는지를 맞히거나 mtime을 믿지 않는다. 검사 중에 쓰인 것 때문에 저절로 다시 도는 검사와 다시 읽기는 이어서 다섯 번까지다(`check.go`의 `maxOwn`). 멈춘 동안의 답은 통과가 아니다. 빌드가 도는 때는 `renew.go`의 `builds` 하나로 알고, rust-analyzer에 다시 읽고 짓게 하는 것은 `renew.go`에서만 한다.
 - 화면에 "오류 없음"이라고 쓰지 않는다. 초록과 체크 표시도 쓰지 않는다. 오류의 말은 `frontend/src/lib/problems.ts`의 `verdict`에서만 정하고, 도구가 끝까지 본 것에만 "cargo check 통과"나 "ty가 알린 오류 0"을 쓴다. 모자랄 수 있는 답은 `provisional`과 까닭으로 낮추고, 사용처 수는 "사용처 3+"로 적는다. 찾은 것이 0이면 수를 적지 않는다.
 - Claude Code는 `internal/chat/spawn.go`의 `spawn`에서만 띄우고, 그 함수가 읽기만 하게 하는 옵션과 환경을 모두 붙인다. 질문은 초기화 이벤트가 기대와 맞을 때만 보낸다. 대화로 넘기지 않는 파일의 목록은 `internal/chat/secret.go` 하나다. 앱 데이터 폴더도 거기서 통째로 닫는다.
 - 앱 코드에서 다른 프로그램을 띄우는 곳은 `gitlist`, `lsp/spawn.go`, `chat/spawn.go` 셋뿐이다. cgo는 창을 옮기는 `drag_darwin.go`에만 쓴다(`guard_test.go`가 지킨다).
 - 웹뷰 안의 스크립트는 바인딩을 모두 부를 수 있다고 본다. 신뢰 켜기와 폴더 고르기는 코어가 웹뷰 밖의 시스템 창으로 묻고, `OpenRepo`는 사용자가 고른 폴더만 연다. 웹뷰가 부를 수 있는 바인딩의 목록은 `guard_test.go`의 `screenMay`다. 실행할 명령, 글꼴 파일, 최근 폴더를 바꾸는 바인딩은 만들지 않는다. 내용 보안 정책은 `internal/webpolicy`에만 적는다.
-- 저장소의 글과 AI의 답은 DOM 노드로만 그린다. 산문은 `lib/cm/docRender.ts`의 `write`로 넣어 보이지 않는 문자를 드러낸다. `innerHTML`류를 쓰지 않는다(`nohtml.test.ts`가 지킨다).
+- 저장소의 글과 AI의 답은 DOM 노드로만 그린다. 산문은 `lib/cm/docRender.ts`의 `write`로, 이름·경로·한 줄 글·`title`은 `lib/paint.ts`의 `dotted`나 `signed`로 넣어 보이지 않는 문자를 드러낸다. 드러낼 문자의 목록과 예외는 `paint.ts`에만 둔다. 글을 자를 때는 먼저 찾고 나중에 자른다(`cutAt`). `innerHTML`류를 쓰지 않는다(`nohtml.test.ts`가 지킨다).
 - 화면에서 저장소의 글 끝을 자를 때 `/[ \t]+$/` 같은 정규식을 쓰지 않는다. 긴 줄에서 화면이 멈춘다. `frontend/src/lib/trim.ts`를 쓴다.
 - 언어 서버의 답은 후보다. 답에 든 경로는 `repo.Locate`로 확인한 것과 `internal/outside`를 지나는 것만 열고, 나머지는 어디인지만 보인다.
 - `core.New`는 연 폴더의 디스크를 건드리지 않는다. 답하지 않는 디스크에서도 창은 떠야 한다. 스스로 여는 일은 사용자가 방금 고른 것을 밀어내지 않는다.
