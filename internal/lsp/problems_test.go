@@ -355,9 +355,10 @@ func TestPullFolderWhileBeingTold(t *testing.T) {
 	f.m.FolderProblems(ctx, Python)
 	time.Sleep(200 * time.Millisecond) // the follower's first look, and what the start has to say
 	s.telling.Lock()
-	gen := f.m.probs.state(Python).gen
+	disk := func() uint64 { f.m.probs.mu.Lock(); defer f.m.probs.mu.Unlock(); return f.m.probs.disk[Python] }
+	gen := disk()
 	writeFiles(t, f.root, map[string]string{"a.py": "x = 2\n"})
-	waitFor(t, 3*time.Second, "the change to be seen", func() bool { return f.m.probs.state(Python).gen != gen })
+	waitFor(t, 3*time.Second, "the change to be seen", func() bool { return disk() != gen })
 	f.m.FolderProblems(ctx, Python)
 	before, asked := f.events(), n()
 	s.telling.Unlock()

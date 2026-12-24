@@ -244,8 +244,13 @@ func TestRunnersRunTheFolder(t *testing.T) {
 		{"bun", []string{"run", "made-up-server"}, TypeScript, "repo-script"},
 		{"deno", []string{"task", "made-up-server"}, TypeScript, "repo-script"},
 		{"uv", []string{"run", "made-up-server"}, Python, "repo-build"},
+		{"uv", []string{"--cache-dir", "/made-up-cache", "run", "made-up-server"}, Python, "repo-build"},
+		{"uv", []string{"--color", "never", "run", "made-up-server"}, Python, "repo-build"},
 	} {
 		t.Run(c.program+" "+c.args[0], func(t *testing.T) {
+			if i := slices.Index(c.args, "/made-up-cache"); i >= 0 {
+				c.args[i] = t.TempDir()
+			}
 			finder := ownHome(t)
 			program, ok := finder.Look(c.program)
 			if !ok {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/itda-work/code-reader/internal/outside"
 	"github.com/itda-work/code-reader/internal/repo"
+	"github.com/itda-work/code-reader/internal/search"
 )
 
 func cacheKey(p string) string {
@@ -205,6 +206,7 @@ func (m *Manager) navigate(ctx context.Context, q question, name string, at Posi
 		params[k] = v
 	}
 	var raw json.RawMessage
+	unsure := s.unsure()
 	if err := s.call(ctx, q.method, params, &raw); err != nil {
 		if s.holds() { // the question waited for the project, longer than one may
 			return Answer{State: AnswerCounting, Server: s.Status(), Items: []Location{}}
@@ -232,7 +234,7 @@ func (m *Manager) navigate(ctx context.Context, q question, name string, at Posi
 		if q.method == "textDocument/implementation" {
 			what = implementations
 		}
-		if why := s.lacks(what, name); why != "" {
+		if why := cmp.Or(s.lacks(what, name), unsure); why != "" {
 			ans.State, ans.Reason = AnswerProvisional, why
 		}
 	}
@@ -427,8 +429,11 @@ func itoa(n int) string {
 
 func preview(s string) string {
 	s = strings.TrimRight(s, "\r")
-	if u := utf16.Encode([]rune(s)); len(u) > 300 {
-		s = string(utf16.Decode(u[:300])) + "…"
+	units := 0
+	for i, r := range s {
+		if units += max(1, utf16.RuneLen(r)); units > 300 {
+			return s[:search.WholeCut(s, i)] + "…"
+		}
 	}
 	return s
 }
@@ -804,6 +809,7 @@ func (m *Manager) Symbols(ctx context.Context, l Lang, query string) SymbolAnswe
 		return SymbolAnswer{State: AnswerUnavailable, Reason: "언어 서버(" + st.Server + ")는 심볼 찾기에 답하지 않습니다.", Server: st, Symbols: []Symbol{}}
 	}
 	var raw []lspSymbol
+	unsure := s.unsure()
 	if err := s.call(ctx, "workspace/symbol", map[string]any{"query": query}, &raw); err != nil {
 		_, reason := s.failure(err)
 		return SymbolAnswer{State: AnswerUnavailable, Reason: reason, Server: s.Status(), Symbols: []Symbol{}}
@@ -836,7 +842,7 @@ func (m *Manager) Symbols(ctx context.Context, l Lang, query string) SymbolAnswe
 	}
 	a := SymbolAnswer{State: stateFor(st), Server: st, Symbols: out}
 	if a.State == AnswerFinal {
-		if why := s.lacks(symbols, ""); why != "" {
+		if why := cmp.Or(s.lacks(symbols, ""), unsure); why != "" {
 			a.State, a.Reason = AnswerProvisional, why
 		}
 	}

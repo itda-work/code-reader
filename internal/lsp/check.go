@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/itda-work/code-reader/internal/settings"
@@ -30,7 +29,7 @@ const checkTool = "cargo check"
 // checkTimes say when a check begins by itself and when one is ended.
 type checkTimes struct {
 	quiet time.Duration // no file changed for this long
-	far   time.Duration // between two looks at the files that nothing else follows (far.go)
+	far   time.Duration // between two looks at the files it read (far.go)
 	gap   time.Duration // this long after the one before, or four times what that took
 	slow  time.Duration // a folder that took longer is checked only when the user asks
 	limit time.Duration // of one check
@@ -53,23 +52,44 @@ type checker struct {
 	tick   int                // names the timer that counts
 	again  bool               // the user asked while run was running
 	slow   bool
-	dirty  map[string]bool    // files changed since the last run began
-	during []watch.Change     // seen on disk while run runs
 	unlook context.CancelFunc // ends follow, nil when it is not running
+
+	// off has the files that are not as the last check read them (far.go), and
+	// whether nobody but the app had something built when they were written: a
+	// check may write them itself, with the build scripts, and would each time.
+	off  map[string]bool
+	seen time.Time // when it got the last one
+	own  int       // how many checks in a row, up to last, only such files asked for
+}
+
+// maxOwn is how many checks in a row only files that were written while something
+// was built may ask for. After them none begins by itself until something else
+// changes, or the user asks.
+const maxOwn = 5
+
+const writesAgain = "검사하는 동안마다 파일이 다시 쓰여 저절로 다시 검사하지 않습니다. 소스를 고치거나 '지금 검사'를 누르면 검사합니다."
+
+func (c *checker) byBuildsLocked() bool {
+	for _, by := range c.off {
+		if !by {
+			return false
+		}
+	}
+	return len(c.off) > 0
+}
+
+// heldLocked says that a check is due but does not begin by itself any more.
+func (c *checker) heldLocked() bool { return c.run == nil && c.own >= maxOwn && c.byBuildsLocked() }
+
+// dueLocked says that a check may begin by itself.
+func (c *checker) dueLocked() bool {
+	return !c.closed && !c.slow && c.run == nil && (c.last == nil || len(c.off) > 0 && !c.heldLocked())
 }
 
 func (c *checker) init(m *Manager) {
 	c.m, c.t = m, checkTimes{quiet: 2 * time.Second, far: 2 * time.Second, gap: 5 * time.Second, slow: time.Minute, limit: 10 * time.Minute}
-	c.dirty = map[string]bool{}
+	c.off = map[string]bool{}
 }
-
-func (c *checker) finished() *checkRun {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.last
-}
-
-func (c *checker) ran() bool { return c.finished() != nil }
 
 // tools finds cargo and rustc. The answer is given instead when there is
 // nothing to run or nothing to run it on.
@@ -98,16 +118,20 @@ func (c *checker) ask(rel string) ProblemAnswer {
 		return a
 	}
 	c.want()
-	mode, disk := c.m.problemsMode(), c.m.probs.state(Rust)
+	mode := c.m.problemsMode()
 	c.mu.Lock()
-	last, running, slow := c.last, c.run != nil, c.slow
+	last, running, slow, old, held := c.last, c.run != nil, c.slow, len(c.off) > 0, c.heldLocked()
 	c.mu.Unlock()
 	var a ProblemAnswer
 	switch {
 	case last != nil && len(last.jobs) > 0:
 		a = last.answer(c.m, rel)
-		a.Stale = a.Stale || last.moved || last.gen != disk.gen
-		if last.farMore && a.State == CheckDone {
+		if held {
+			a.unsettled()
+		} else {
+			a.Stale = a.Stale || old
+		}
+		if last.more && a.State == CheckDone {
 			a.Reason = strings.TrimPrefix(a.Reason+"\n"+farLeft, "\n")
 		}
 		if running {
@@ -126,6 +150,17 @@ func (c *checker) ask(rel string) ProblemAnswer {
 	return a
 }
 
+// unsettled makes a the answer of a check while which files were written, as in
+// those before. It is the last one, but what it compiled may not be what is there
+// now: nothing is said to have passed.
+func (a *ProblemAnswer) unsettled() {
+	a.Whole = false
+	if a.File == CoverChecked {
+		a.File = CoverPartial
+	}
+	a.FileReason = strings.TrimPrefix(a.FileReason+"\n"+writesAgain, "\n")
+}
+
 // indexing says whether rust-analyzer is at the work a check would compete with.
 func (m *Manager) indexing() bool {
 	st := m.Status(Rust).State
@@ -137,16 +172,13 @@ func (c *checker) want() {
 	if c.m.problemsMode() != settings.ProblemsAuto {
 		return
 	}
-	disk, indexing := c.m.probs.state(Rust), c.m.indexing()
+	indexing := c.m.indexing()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	switch {
-	case c.closed, c.slow, c.run != nil, c.timer != nil, c.last == nil && indexing:
-		return
-	case c.last != nil && c.last.gen == disk.gen && !c.last.moved: // also when it failed: nothing is different
+	if !c.dueLocked() || c.timer != nil || c.last == nil && indexing {
 		return
 	}
-	at := disk.last.Add(c.t.quiet)
+	at := c.seen.Add(c.t.quiet)
 	if c.last != nil {
 		if next := c.last.ended.Add(max(c.t.gap, 4*c.last.took)); next.After(at) {
 			at = next
@@ -158,16 +190,15 @@ func (c *checker) want() {
 }
 
 func (c *checker) due(n int) {
-	disk := c.m.probs.state(Rust)
 	c.mu.Lock()
 	if c.tick != n || c.timer == nil {
 		c.mu.Unlock()
 		return
 	}
 	c.timer = nil
-	quiet := time.Since(disk.last) >= c.t.quiet
-	if quiet {
-		c.beginLocked(disk.gen)
+	quiet := time.Since(c.seen) >= c.t.quiet
+	if quiet && c.dueLocked() {
+		c.beginLocked(false)
 	}
 	c.mu.Unlock()
 	if !quiet {
@@ -191,55 +222,80 @@ func (c *checker) now() error {
 		c.again = true
 		return nil
 	}
-	c.beginLocked(c.m.probs.state(Rust).gen)
+	c.beginLocked(true)
 	return nil
 }
 
-func (c *checker) beginLocked(gen uint64) {
+func (c *checker) beginLocked(byUser bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.t.limit)
-	r, prev, done := &checkRun{gen: gen, began: time.Now(), dirty: c.dirty}, c.last, make(chan struct{})
-	c.run, c.stop, c.done, c.again, c.dirty = r, cancel, done, false, map[string]bool{}
+	r, prev, done := &checkRun{}, c.last, make(chan struct{})
+	c.run, c.stop, c.done, c.again = r, cancel, done, false
+	if c.own++; byUser || !c.byBuildsLocked() {
+		c.own = 0
+	}
+	built := c.m.builds.begin()
 	go func() {
 		defer close(done)
 		defer cancel()
+		defer built()
 		c.m.mu.Lock()
 		c.m.followLocked() // there may be no server for which the disk is followed
 		c.m.mu.Unlock()
 		c.m.problemsMoved(Rust)
-		// A file that was written but has the text of the check before is not
-		// another one: a build script would have it checked for ever.
-		dirty := map[string]bool{}
-		for rel := range r.dirty {
-			if prev == nil || !prev.saw(c.m, rel) {
-				dirty[rel] = true
-			}
-		}
-		c.mu.Lock()
-		r.dirty = dirty
-		c.mu.Unlock()
+		c.m.checkDisk(ctx) // what comes from now on is told of
 		r.make(ctx, c.m, prev)
-		c.finish(r)
+		c.m.checkDisk(ctx) // what came is known, also what the follower would see later
+		c.finish(r, prev)
 	}()
 }
 
-func (c *checker) finish(r *checkRun) {
+func (c *checker) finish(r, prev *checkRun) {
+	off, at := map[string]bool{}, touches{}
+	look := func(p string) {
+		if _, had := off[p]; !had && r.differs(c.m, p, at) {
+			off[p] = c.m.builds.during(at.of(p), c.t.quiet)
+		}
+	}
 	c.mu.Lock()
-	if c.run != r { // halted: what it found is of no use
+	halted := c.run != r // what it found is of no use
+	c.mu.Unlock()
+	if halted {
+		return
+	}
+	for p := range r.read {
+		look(p)
+	}
+	if prev != nil { // of these it is known that they mattered
+		for p := range prev.read {
+			look(p)
+		}
+	}
+	// a source that nobody read may have been away just when cargo looked
+	for rel := range c.m.crateFiles(context.Background()).listed {
+		if p := filepath.Join(c.m.o.Repo.Path(), rel); filepath.Ext(p) == ".rs" {
+			if _, had := r.read[p]; !had {
+				look(p)
+			}
+		}
+	}
+	c.mu.Lock()
+	if c.run != r {
 		c.mu.Unlock()
 		return
 	}
-	if c.countLocked(r, c.last, r.dirty, c.during) {
-		c.m.probs.bump(Rust)
+	at = touches{}
+	for p := range c.off { // these came to be known since the run before
+		look(p)
 	}
-	c.run, c.last, c.during = nil, r, nil
+	c.run, c.last, c.off = nil, r, off
 	c.slow = c.slow || r.took > c.t.slow
-	if len(r.far) > 0 && c.unlook == nil {
+	if c.unlook == nil {
 		var ctx context.Context
 		ctx, c.unlook = context.WithCancel(context.Background())
 		go c.follow(ctx)
 	}
-	if gen := c.m.probs.state(Rust).gen; c.again && (gen != r.gen || r.moved) {
-		c.beginLocked(gen)
+	if c.again && len(off) > 0 {
+		c.beginLocked(true)
 	}
 	c.again = false
 	c.mu.Unlock()
@@ -267,15 +323,8 @@ func (c *checker) halt(forget bool) {
 	c.unscheduleLocked()
 	run, stop, done := c.run, c.stop, c.done
 	c.run, c.again = nil, false
-	if run != nil {
-		maps.Copy(c.dirty, run.dirty)
-	}
-	if c.countLocked(nil, nil, nil, c.during) {
-		c.m.probs.bump(Rust)
-	}
-	c.during = nil
 	if forget {
-		c.last, c.slow = nil, false
+		c.last, c.slow, c.off = nil, false, map[string]bool{}
 		if c.unlook != nil {
 			c.unlook()
 			c.unlook = nil
@@ -288,107 +337,59 @@ func (c *checker) halt(forget bool) {
 	}
 }
 
+// recount lets what is written while a check runs ask for others again: the
+// setting changed.
+func (c *checker) recount() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.own = 0
+}
+
 func (c *checker) close() {
 	c.mu.Lock()
 	c.closed = true
 	c.mu.Unlock()
 }
 
-// changed says whether changes on disk ask for another check. Those that come
-// while one runs are looked at when it has ended (finish).
+// changed takes note of changes on disk, and says whether the screen has to be told.
 func (c *checker) changed(changes []watch.Change) bool {
+	var files []string
+	for _, ch := range changes {
+		if Rust.relevant(ch.Path) {
+			files = append(files, filepath.Join(c.m.o.Repo.Path(), ch.Path))
+		}
+	}
+	return c.outdate(files)
+}
+
+// outdate looks whether files, to which something happened, are as the last check
+// read them, and says whether the screen has to be told.
+func (c *checker) outdate(files []string) (tell bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.run != nil {
-		c.during = append(c.during, changes...)
-		return false
-	}
-	return c.countLocked(c.last, c.last, c.dirty, changes)
-}
-
-// countLocked notes the changes that run r did not see and says whether there are
-// any. A file that has the text of the check prev is not one, unless it is in
-// dirty, that is had another text in between.
-func (c *checker) countLocked(r, prev *checkRun, dirty map[string]bool, changes []watch.Change) bool {
-	moved := false
-	touched := touchTimes{root: c.m.o.Repo.Path(), dirs: map[string]time.Time{}}
-	for _, ch := range changes {
-		if !Rust.relevant(ch.Path) {
+	at := touches{}
+	for _, p := range files {
+		was, had := c.off[p]
+		if c.last != nil && !c.last.differs(c.m, p, at) {
+			delete(c.off, p)
+			tell = tell || had
 			continue
 		}
-		if !moved && r != nil &&
-			(touched.of(ch.Path).Before(r.began) || !dirty[ch.Path] && prev != nil && prev.saw(c.m, ch.Path)) {
-			continue
-		}
-		moved, c.dirty[ch.Path] = true, true
+		by := c.m.builds.during(at.of(p), c.t.quiet)
+		tell = tell || !had || was && !by
+		c.off[p], c.seen = by && (was || !had), time.Now()
 	}
-	return moved
-}
-
-// touchTimes tells when something last happened to a file: it was written, given
-// other times, put there under its name or taken away, also with a folder it is
-// in. Of what is gone the folder it was in tells. Only
-// the system sets this time (ctime); a program that moves a file or sets its
-// modification time cannot hide that it did.
-type touchTimes struct {
-	root string
-	dirs map[string]time.Time
-}
-
-func (t *touchTimes) of(rel string) time.Time {
-	at := changeTime(filepath.Join(t.root, rel))
-	for d := path.Dir(rel); ; d = path.Dir(d) {
-		when, ok := t.dirs[d]
-		if !ok {
-			when = changeTime(filepath.Join(t.root, d))
-			t.dirs[d] = when
-		}
-		if when.After(at) {
-			at = when
-		}
-		if d == "." {
-			return at
-		}
-	}
-}
-
-func changeTime(p string) time.Time {
-	fi, err := os.Stat(p)
-	if errors.Is(err, os.ErrNotExist) {
-		return time.Time{}
-	}
-	if err == nil {
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-			return time.Unix(st.Ctimespec.Unix())
-		}
-	}
-	return time.Now()
-}
-
-// fileStamp is what tells a file from the same one before, zero when it is gone.
-type fileStamp struct{ Size, Mod int64 }
-
-func stampOf(p string) fileStamp {
-	fi, err := os.Stat(p)
-	if err != nil {
-		return fileStamp{}
-	}
-	return fileStamp{fi.Size(), fi.ModTime().UnixNano()}
+	return tell && c.last != nil && c.run == nil // else it is told at the end
 }
 
 // checkRun is one look at the folder. It does not change once finished.
 type checkRun struct {
-	gen          uint64 // of the disk when it began
 	began, ended time.Time
 	took         time.Duration
-	jobs         []*cargoJob     // one for each workspace
-	left         []string        // folders of crates that no job had
-	moved        bool            // a file changed while it ran: what was compiled is not known
-	dirty        map[string]bool // files that had another text when it began than in the run before
-
-	far     map[string]fileStamp // what else it depends on (far.go)
-	farLate map[string]bool      // of these, written while it ran
-	farMore bool                 // some are not looked at
+	jobs         []*cargoJob        // one for each workspace
+	left         []string           // folders of crates that no job had
+	read         map[string]reading // by absolute name (far.go)
+	more         bool               // it read others that are not in read
 }
 
 // cargoJob is cargo check of one workspace, or of those members of a larger one
@@ -406,17 +407,6 @@ type cargoJob struct {
 	text    map[string]bool      // of these, perhaps read as text only (include_str!)
 	unknown []string             // folders of crates of which it is not known what files they have
 	items   map[string][]Problem // by file, in the order of the text
-	hash    map[string]string    // the text of each file then
-}
-
-// saw says whether rel has the text now that it had for the run.
-func (r *checkRun) saw(m *Manager, rel string) bool {
-	h := r.hashOf(rel)
-	if h == "" {
-		return false
-	}
-	f, err := m.o.Repo.Read(rel)
-	return err == nil && f.Hash == h
 }
 
 // cargoDirs are the folders to run cargo check in: the opened one if it has a
@@ -458,6 +448,7 @@ func checkEnv(cacheDir string, tools map[string]string) []string {
 
 // make runs cargo check in every workspace, one after the other.
 func (r *checkRun) make(ctx context.Context, m *Manager, prev *checkRun) {
+	r.began, r.read = time.Now(), map[string]reading{}
 	defer func() { r.ended, r.took = time.Now(), time.Since(r.began) }()
 	tools, _, ok := m.probs.check.tools()
 	if !ok {
@@ -465,22 +456,10 @@ func (r *checkRun) make(ctx context.Context, m *Manager, prev *checkRun) {
 	}
 	cache := m.checkCache()
 	os.MkdirAll(cache, 0o700)
-	listed := map[string]bool{}
-	files, _ := m.o.Repo.Files(ctx)
-	for _, rel := range files.Files {
-		listed[rel] = true
+	run := cargoRunner{m: m, tools: tools, target: filepath.Join(cache, "target"), env: checkEnv(cache, tools), crateFiles: m.crateFiles(ctx), of: r}
+	if prev != nil {
+		run.prev = prev.read
 	}
-	maps.DeleteFunc(listed, func(rel string, _ bool) bool { // cargo's own output, in a folder that is not in git
-		for d := path.Dir(rel); d != "."; d = path.Dir(d) {
-			if listed[path.Join(d, "CACHEDIR.TAG")] && path.Base(rel) != "CACHEDIR.TAG" {
-				return true
-			}
-		}
-		return false
-	})
-	root := m.o.Repo.Path()
-	far := &farFiles{root: root, listed: listed, began: r.began, stamps: map[string]fileStamp{}, late: map[string]bool{}}
-	run := cargoRunner{m: m, tools: tools, target: filepath.Join(cache, "target"), env: checkEnv(cache, tools), listed: listed, far: far}
 	taken := map[string]bool{} // folders whose crate a job has checked
 	var dark []string          // folders of which it is not known what crates they have
 	todo, left := m.cargoDirs()
@@ -497,26 +476,17 @@ func (r *checkRun) make(ctx context.Context, m *Manager, prev *checkRun) {
 			dark = append(dark, dir)
 		}
 	}
-	whole := true
-	for _, j := range r.jobs {
-		r.moved = j.settle(m, r, prev) || r.moved
-		whole = whole && j.whole
-	}
-	if prev != nil && !whole { // what a crate that failed would have read is not known: at least what it read before
-		for p := range prev.far {
-			far.add(p)
+	if slices.ContainsFunc(r.jobs, func(j *cargoJob) bool { return !j.whole }) {
+		// what a crate would read that was not compiled now: what it read before
+		for p, was := range run.prev {
+			if _, had := r.read[p]; !had {
+				is, _ := m.look(p, was)
+				is.Sure = true
+				r.read[p] = is
+			}
 		}
 	}
-	r.far, r.farLate, r.farMore = far.stamps, far.late, far.more
-	for p := range far.late {
-		if rel, ok := relUnder(root, p); ok && r.hashOf(rel) != "" {
-			continue // settle knows better
-		}
-		if prev == nil || !prev.farLate[p] { // else the build writes it each time
-			r.moved = true
-		}
-	}
-	r.left = m.crates(listed, left, func(dir string) bool {
+	r.left = m.crates(run.listed, left, func(dir string) bool {
 		return taken[dir] || slices.ContainsFunc(dark, func(d string) bool { return dir == d || inDir(dir, d) })
 	})
 }
@@ -543,48 +513,6 @@ func (m *Manager) crates(listed map[string]bool, more []string, known func(dir s
 		f, err := m.o.Repo.Read(path.Join(dir, "Cargo.toml"))
 		return err != nil || !packageTable.MatchString(f.Content)
 	})
-}
-
-// settle reads the files the job saw: for their hashes, to find out which were
-// written while cargo ran, and which may have been read as text only.
-func (j *cargoJob) settle(m *Manager, r *checkRun, prev *checkRun) (moved bool) {
-	all := map[string]bool{}
-	for rel := range j.files {
-		all[rel] = true
-	}
-	for rel := range j.hash { // with a problem in it; not in files when the crate does not even parse
-		all[rel] = true
-	}
-	named := map[string]bool{}
-	touched := touchTimes{root: m.o.Repo.Path(), dirs: map[string]time.Time{}}
-	for rel := range all {
-		f, err := m.o.Repo.Read(rel)
-		if err != nil {
-			moved = true
-			continue
-		}
-		was, had := j.hash[rel]
-		j.hash[rel] = f.Hash
-		written := !touched.of(rel).Before(r.began)
-		again := !r.dirty[rel] && prev != nil && prev.hashOf(rel) == f.Hash // as it was
-		if had && was != f.Hash || written && !again {
-			moved = true
-		}
-		textOnly(rel, f.Content, named)
-	}
-	for rel := range j.files {
-		j.text[rel] = !j.roots[rel] && (named[rel] || named["*/"+path.Base(rel)])
-	}
-	return moved
-}
-
-func (r *checkRun) hashOf(rel string) string {
-	for _, j := range r.jobs {
-		if h := j.hash[rel]; h != "" {
-			return h
-		}
-	}
-	return ""
 }
 
 var (
@@ -626,7 +554,7 @@ func (r *checkRun) answer(m *Manager, rel string) ProblemAnswer {
 		a.FileReason = notInCrate
 		return a
 	}
-	if h := j.hash[rel]; h != "" {
+	if h := r.read[filepath.Join(m.o.Repo.Path(), rel)].Text; h != "" {
 		a.Hash, a.Stale = h, a.Hash != h
 	}
 	a.File, a.FileReason = j.cover(rel)
@@ -760,12 +688,49 @@ func (j *cargoJob) cover(rel string) (Coverage, string) {
 
 // cargoRunner is what every cargo process of one run has in common.
 type cargoRunner struct {
-	m      *Manager
-	tools  map[string]string
-	target string
-	env    []string
-	listed map[string]bool // the files of the folder that git does not ignore
-	far    *farFiles
+	m          *Manager
+	tools      map[string]string
+	target     string
+	env        []string
+	crateFiles // when the check began
+	of         *checkRun
+	prev       map[string]reading // of the run before
+}
+
+type crateFiles struct {
+	listed map[string]bool     // the files of the folder that git does not ignore
+	crates map[string][]string // of these, by crateOf
+}
+
+func (m *Manager) crateFiles(ctx context.Context) crateFiles {
+	c := crateFiles{map[string]bool{}, map[string][]string{}}
+	files, _ := m.o.Repo.Files(ctx)
+	for _, rel := range files.Files {
+		c.listed[rel] = true
+	}
+	maps.DeleteFunc(c.listed, func(rel string, _ bool) bool { // cargo's own output, in a folder that is not in git
+		for d := path.Dir(rel); d != "."; d = path.Dir(d) {
+			if c.listed[path.Join(d, "CACHEDIR.TAG")] && path.Base(rel) != "CACHEDIR.TAG" {
+				return true
+			}
+		}
+		return false
+	})
+	for _, rel := range slices.Sorted(maps.Keys(c.listed)) {
+		dir := c.crateOf(rel)
+		c.crates[dir] = append(c.crates[dir], rel)
+	}
+	return c
+}
+
+// crateOf is the folder of the crate that rel is a part of, as for cargo: the
+// nearest with a Cargo.toml.
+func (c crateFiles) crateOf(rel string) string {
+	dir := path.Dir(rel)
+	for dir != "." && !c.listed[path.Join(dir, "Cargo.toml")] {
+		dir = path.Dir(dir)
+	}
+	return dir
 }
 
 // cargoEnd is how a cargo process ended.

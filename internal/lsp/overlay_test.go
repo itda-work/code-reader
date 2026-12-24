@@ -16,7 +16,7 @@ import (
 // quiescentFake starts the fake server as if it were a server with a
 // readiness signal (like rust-analyzer): indexing until the test sends
 // "test/ready". x.rs has an import on its first line.
-func quiescentFake(t *testing.T, mode string) (*fixture, string, *Server) {
+func quiescentFake(t *testing.T, mode string, with ...func(*Options)) (*fixture, string, *Server) {
 	t.Helper()
 	f := newFixture(t, map[string]string{
 		"x.rs": "use crate::thing;\nfn main() { thing(); }\nlet mut x = y += 1;\n    self.a = x;\n",
@@ -27,9 +27,13 @@ func quiescentFake(t *testing.T, mode string) (*fixture, string, *Server) {
 	Builtin[Rust] = []Spec{{Name: "fake-ra", Lang: Rust, Command: filepath.Base(os.Args[0]), Readiness: ReadyQuiescent, Config: noConfig}}
 	t.Cleanup(func() { Builtin[Rust] = old })
 	f.m.Close()
-	f.m = NewManager(Options{Repo: f.repo, Trust: f.trust, CacheDir: filepath.Join(f.data, "cache"),
+	o := Options{Repo: f.repo, Trust: f.trust, CacheDir: filepath.Join(f.data, "cache"),
 		Servers:  map[string]settings.LanguageServer{"rust": {Command: os.Args[0], Args: []string{"fake-lsp", mode, logPath}}},
-		Interval: 100 * time.Millisecond})
+		Interval: 100 * time.Millisecond}
+	for _, w := range with {
+		w(&o)
+	}
+	f.m = NewManager(o)
 	t.Cleanup(f.m.Close)
 	s, st := f.m.Ensure(Rust)
 	if s == nil {
@@ -275,6 +279,22 @@ func TestIsImportLine(t *testing.T) {
 			if isImportLine(l, s) {
 				t.Errorf("%s %q is not an import", l, s)
 			}
+		}
+	}
+}
+
+// The line of a use is cut at 300 units, and not within one picture.
+func TestPreviewOfALongLine(t *testing.T) {
+	for s, want := range map[string]string{
+		"a\r":                           "a",
+		strings.Repeat("a", 300):        strings.Repeat("a", 300),
+		strings.Repeat("a", 301):        strings.Repeat("a", 300) + "…",
+		strings.Repeat("a", 299) + "🦀b": strings.Repeat("a", 299) + "…",
+		strings.Repeat("a", 296) + "👩\u200d💻👩":     strings.Repeat("a", 296) + "…",
+		strings.Repeat("a", 295) + "👩\u200d💻 more": strings.Repeat("a", 295) + "👩\u200d💻…",
+	} {
+		if got := preview(s); got != want {
+			t.Errorf("%q, want %q", got[max(0, len(got)-30):], want[max(0, len(want)-30):])
 		}
 	}
 }

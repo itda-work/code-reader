@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itda-work/code-reader/internal/repo"
 	"github.com/itda-work/code-reader/internal/watch"
 )
 
@@ -76,14 +77,28 @@ func tsserverProjectInfo(ctx context.Context, s *Server, rel string) project {
 	return p
 }
 
-// survey is what is known of the projects of the opened folder. The server's mu
-// guards it.
+// survey is what is known of the projects of the opened folder. Nothing changes
+// it once the server has it.
 type survey struct {
 	configs map[string]bool // projects with a file kept open
 	in      map[string]bool // files (absolute) a server listed in one of them
 	loose   int
+	full    bool   // there are more than are kept open: no further file is asked about
 	lack    string // why answers may be short
 	folders int    // Svelte: how many folders with a tsconfig.json have files
+}
+
+// firstLook looks before the server counts as ready, again when files changed
+// meanwhile.
+func (s *Server) firstLook(look func()) {
+	for again := true; again; {
+		look()
+		s.mu.Lock()
+		if again = s.more && s.looks == nil; again { // else lookAgain is at it
+			s.more = false
+		}
+		s.mu.Unlock()
+	}
 }
 
 // surveys reports whether the folder's projects are looked at before the server
@@ -154,7 +169,7 @@ func (s *Server) look(ctx context.Context) {
 		}
 	}
 	keep, used := map[string]bool{}, map[string]bool{}
-	for _, f := range files {
+	for _, f := range inTurn(files) {
 		if s.spec.Projects == nil {
 			// svelteserver answers from the project of the asked file alone,
 			// whatever is open. Files in no project are not counted: they are
@@ -181,6 +196,20 @@ func (s *Server) look(ctx context.Context) {
 	}
 }
 
+// inTurn puts the first file of every folder before the second of any: most
+// projects are known then before the files in none of them reach their limit.
+func inTurn(files []string) []string {
+	nth, seen := make(map[string]int, len(files)), map[string]int{}
+	for _, f := range files {
+		d := path.Dir(f)
+		nth[f] = seen[d]
+		seen[d]++
+	}
+	out := slices.Clone(files)
+	slices.SortStableFunc(out, func(a, b string) int { return nth[a] - nth[b] })
+	return out
+}
+
 func inNodeModules(rel string) bool { return strings.Contains("/"+rel, "/node_modules/") }
 
 // nearest gives the closest folder over file that is in dirs, "" for none.
@@ -198,23 +227,18 @@ func nearest(dirs map[string]bool, file string) string {
 // cover makes sure the server sees the file: through its project, or the file
 // itself. It reports whether the file is kept open for that.
 func (s *Server) cover(ctx context.Context, v *survey, f string) bool {
-	s.mu.Lock()
-	seen := v.in[filepath.Join(s.repo.Path(), f)]
-	s.mu.Unlock()
-	if seen || ctx.Err() != nil {
+	if v.full || v.in[filepath.Join(s.repo.Path(), f)] || ctx.Err() != nil {
 		return false
 	}
 	p := s.spec.Projects(ctx, s, f)
-	if ctx.Err() != nil || !v.add(s, f, p) {
+	if ctx.Err() != nil || !v.add(f, p) {
 		return false
 	}
 	return s.open(f, true) == nil
 }
 
 // add counts the project of f, and reports whether f is to be kept open.
-func (v *survey) add(s *Server, f string, p project) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (v *survey) add(f string, p project) bool {
 	switch {
 	case !p.known:
 		if v.lack == "" {
@@ -223,7 +247,7 @@ func (v *survey) add(s *Server, f string, p project) bool {
 		return false
 	case p.config == "":
 		if v.loose >= maxLoose {
-			v.lack = "tsconfig에 들지 않은 파일이 많아 " + itoa(maxLoose) + "개까지만 봅니다"
+			v.full, v.lack = true, "tsconfig에 들지 않은 파일이 많아 "+itoa(maxLoose)+"개까지만 봅니다"
 			return false
 		}
 		v.loose++
@@ -231,7 +255,7 @@ func (v *survey) add(s *Server, f string, p project) bool {
 		return false
 	default:
 		if len(v.configs) >= maxProjects {
-			v.lack = "프로젝트(tsconfig)가 많아 " + itoa(maxProjects) + "개까지만 봅니다"
+			v.full, v.lack = true, "프로젝트(tsconfig)가 많아 "+itoa(maxProjects)+"개까지만 봅니다"
 			return false
 		}
 		v.configs[p.config] = true
@@ -245,41 +269,67 @@ func (v *survey) add(s *Server, f string, p project) bool {
 // lookAgain keeps the survey up with the disk, after the server was told of the
 // changes. Any change of a TypeScript file can take others out of their project:
 // those that only its imports brought in. So all projects are looked at again,
-// once for all changes that were seen together.
-func (s *Server) lookAgain(changes []watch.Change) {
-	s.mu.Lock()
-	v, running := s.seen, s.running
-	s.mu.Unlock()
-	if v == nil { // the first look is not over: the server is not ready
-		return
-	}
-	if s.spec.Lang == Go {
-		if slices.ContainsFunc(changes, func(c watch.Change) bool { return path.Ext(c.Path) != ".go" }) {
-			s.lookGo(running)
+// once for all changes that were seen together. That can take seconds, and
+// nothing waits for it: what is returned is closed when it is over, nil when
+// there is nothing to look at. Until then no answer is final (lacks).
+func (s *Server) lookAgain(changes []watch.Change) <-chan struct{} {
+	switch {
+	case s.spec.Lang == Go:
+		if !slices.ContainsFunc(changes, func(c watch.Change) bool { return path.Ext(c.Path) != ".go" }) {
+			return nil
 		}
-		return
+	case s.spec.Projects == nil && !slices.ContainsFunc(changes, func(c watch.Change) bool { return c.Kind != watch.Changed || tsConfigLike(path.Base(c.Path)) }):
+		return nil // of a Svelte folder only where files are is known
 	}
-	if s.spec.Projects == nil && !slices.ContainsFunc(changes, func(c watch.Change) bool { return c.Kind != watch.Changed || tsConfigLike(path.Base(c.Path)) }) {
-		return // of a Svelte folder only where files are is known
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil { // the first look is not over: the server is not ready
+		s.more = true
+		return nil
 	}
-	// The follower of the disk waits for this, and who stops the server waits
-	// for the follower: it ends when the manager has let go of the server.
-	ctx, cancel := context.WithTimeout(running, 10*time.Second)
-	defer cancel()
+	if s.looks != nil {
+		s.more = true
+		return s.looks
+	}
+	done, running := make(chan struct{}), s.running
+	s.looks = done
 	go func() {
-		for tick := time.NewTicker(50 * time.Millisecond); ; {
-			select {
-			case <-ctx.Done():
-				tick.Stop()
-				return
-			case <-tick.C:
-				if s.dropped != nil && s.dropped() {
-					cancel()
+		defer close(done)
+		for {
+			if s.spec.Lang == Go {
+				s.lookGo(running)
+			} else {
+				ctx, cancel := context.WithTimeout(running, 10*time.Second)
+				s.look(ctx)
+				cancel()
+			}
+			s.mu.Lock()
+			again := false
+			if s.looks == done { // else another process runs by now
+				if again, s.more = s.more, false; !again {
+					s.looks = nil
 				}
+			}
+			s.mu.Unlock()
+			if !again {
+				return
 			}
 		}
 	}()
-	s.look(ctx)
+	return done
+}
+
+// looking says that the projects are being looked at after a change.
+const looking = "바뀐 파일이 있어 프로젝트를 다시 살피는 중입니다"
+
+// unsure says, before a question is asked, why its answer cannot be final.
+func (s *Server) unsure() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.looks != nil {
+		return looking
+	}
+	return ""
 }
 
 // configProblem reads the errors a TypeScript server found in a tsconfig: "" or
@@ -338,7 +388,10 @@ func (s *Server) configChecked(params json.RawMessage) {
 // file name ("" for the folder) comes through (mu held), always the same one:
 // those in the folder and above it, and for a library's file those of the
 // library. What is wrong in a library takes nothing away from the folder.
-func (s *Server) configNote(name string) string {
+func (s *Server) configNote(name string) string { return s.noteOf(name, nil) }
+
+// noteOf is configNote; with of only for those files of the folder.
+func (s *Server) noteOf(name string, of map[string]bool) string {
 	root, first := s.repo.Path(), ""
 	if name != "" && !filepath.IsAbs(name) {
 		name = filepath.Join(root, name)
@@ -346,7 +399,11 @@ func (s *Server) configNote(name string) string {
 	for f := range s.badConfigs {
 		over := filepath.Dir(f) + "/"
 		rel, in := strings.CutPrefix(f, root+"/")
-		if own := in && !inNodeModules(rel) || strings.HasPrefix(root+"/", over); !own && !strings.HasPrefix(name, over) {
+		counts := strings.HasPrefix(root+"/", over) || strings.HasPrefix(name, over) // above the folder, or of a library
+		if in && !inNodeModules(rel) {
+			counts = of == nil || of[rel]
+		}
+		if !counts {
 			continue
 		}
 		if first == "" || f < first {
@@ -356,12 +413,125 @@ func (s *Server) configNote(name string) string {
 	return s.badConfigs[first]
 }
 
-// noOptions says, for an answer about errors, that a tsconfig with options for
-// the check may not have been read.
-func (s *Server) noOptions(name string) []string {
+// configsOf gives the tsconfigs that decide the options for rel: the nearest one,
+// that of the project the server names, and what they build on. nil: that cannot
+// be told, all of the folder's may.
+func (s *Server) configsOf(ctx context.Context, rel string) map[string]bool {
+	of := map[string]bool{}
+	var todo []string
+	for d := path.Dir(rel); len(todo) == 0; d = path.Dir(d) {
+		for _, base := range []string{"tsconfig.json", "jsconfig.json"} {
+			if f := path.Join(d, base); len(todo) == 0 {
+				if got, err := s.repo.Read(f); err == nil && got.Kind != repo.KindMissing {
+					todo = append(todo, f)
+				}
+			}
+		}
+		if d == "." {
+			break
+		}
+	}
+	if s.spec.Projects != nil {
+		if f, in := s.repo.Locate(s.spec.Projects(ctx, s, rel).config); in {
+			todo = append(todo, f)
+		}
+	}
+	for len(todo) > 0 {
+		f := todo[0]
+		if todo = todo[1:]; of[f] {
+			continue
+		}
+		of[f] = true
+		got, err := s.repo.Read(f)
+		if err != nil {
+			return nil
+		}
+		for _, m := range extends.FindAllStringSubmatch(got.Content, -1) {
+			for _, q := range quoted.FindAllString(m[1], -1) {
+				bases, ok := s.baseConfig(path.Dir(f), strings.Trim(q, `"`))
+				if !ok {
+					return nil
+				}
+				todo = append(todo, bases...)
+			}
+		}
+	}
+	return of
+}
+
+var (
+	extends = regexp.MustCompile(`"extends"\s*:\s*("[^"]*"|\[[^\]]*\])`)
+	quoted  = regexp.MustCompile(`"[^"]*"`)
+)
+
+// baseConfig finds what a tsconfig in dir names under extends, when it is a file of
+// the folder; one that is missing, outside the folder or of a library is left
+// out, and nothing outside is touched. Not ok: a package of the folder that says
+// itself which file that is.
+func (s *Server) baseConfig(dir, name string) (files []string, ok bool) {
+	root := s.repo.Path()
+	// where p really is in the folder: a workspace has links to its packages
+	find := func(p string) (rel string, in bool) {
+		if !strings.HasPrefix(p, root+"/") {
+			return "", false
+		}
+		if _, in = s.repo.Locate(p); !in { // not there, or a link leads out
+			return "", false
+		}
+		real, _ := filepath.EvalSymlinks(p)
+		return strings.CutPrefix(real, root+"/")
+	}
+	add := func(p string) bool {
+		rel, in := find(p)
+		if !in {
+			return false
+		}
+		if f, err := s.repo.Read(rel); err != nil || f.Kind == repo.KindNotFile {
+			return false
+		}
+		if !inNodeModules(rel) {
+			files = append(files, rel)
+		}
+		return true
+	}
+	if filepath.IsAbs(name) || strings.HasPrefix(name, ".") {
+		p := filepath.Clean(name)
+		if !filepath.IsAbs(name) {
+			p = filepath.Join(root, dir, name)
+		}
+		_ = add(p) || add(p+".json")
+		return files, true
+	}
+	for d := dir; ; d = path.Dir(d) {
+		p := filepath.Join(root, d, "node_modules", name)
+		if add(p) || add(p+".json") || add(filepath.Join(p, "tsconfig.json")) {
+			return files, true
+		}
+		if rel, in := find(p); in {
+			return nil, inNodeModules(rel)
+		}
+		if d == "." {
+			return nil, true
+		}
+	}
+}
+
+// noOptions says, for an answer about errors in the file rel ("" for the folder),
+// that a tsconfig with options for the check may not have been read.
+func (s *Server) noOptions(ctx context.Context, rel string) []string {
+	s.mu.Lock()
+	wrong := len(s.badConfigs) > 0
+	s.mu.Unlock()
+	if !wrong {
+		return nil
+	}
+	var of map[string]bool
+	if rel != "" {
+		of = s.configsOf(ctx, rel)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if note := s.configNote(name); note != "" {
+	if note := s.noteOf(rel, of); note != "" {
 		return []string{note + ". 검사 옵션도 빠졌을 수 있습니다."}
 	}
 	return nil
@@ -392,6 +562,8 @@ func (s *Server) lacks(what sought, name string) string {
 	inUses := what == uses || what == callers
 	ofOne := s.spec.Lang == Svelte || s.spec.Tsserver && (what == callers || what == implementations)
 	switch {
+	case s.looks != nil:
+		return looking
 	case v.lack != "" && (s.spec.Lang != Go || what != symbols):
 		return v.lack
 	case ofOne && what != symbols && v.folders+len(v.configs)+min(v.loose, 1) > 1:

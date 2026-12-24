@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -416,6 +417,55 @@ func TestTSErrorsWithoutBase(t *testing.T) {
 	})
 }
 
+// What is wrong in the tsconfig of another project of the folder says nothing of
+// the errors in a file. What the file's own project is made of does: the nearest
+// tsconfig, what it builds on, also through a package of the folder, and the
+// project that the server names. The folder's list has them all.
+func TestTSErrorsOfOneProject(t *testing.T) {
+	const opts = `{"compilerOptions":{` + tsOptions + `,"noEmit":true},"include":["src"]}`
+	const broken = `{"extends":"./gone.json","include":["src"]}`
+	base := map[string]string{"package.json": `{"name":"m","private":true}`, "good/tsconfig.json": opts, "good/src/a.ts": "export const x = 1;\n", "other/tsconfig.json": broken, "other/src/b.ts": "export const q = 1;\n"}
+	for _, c := range []struct {
+		name string
+		more map[string]string
+		link string // node_modules/@m/conf leads to it
+		file string
+		says bool
+	}{
+		{"another project's", nil, "", "good/src/a.ts", false},
+		{"its own", nil, "", "other/src/b.ts", true},
+		{"what its own builds on", map[string]string{"good/tsconfig.json": `{"extends":["./more"],"include":["src"]}`, "good/more.json": `{"extends":"../conf/base.json"}`, "conf/base.json": `{"extends":"./gone.json"}`}, "", "good/src/a.ts", true},
+		{"what its own builds on, in a package of the folder", map[string]string{"good/tsconfig.json": `{"extends":"@m/conf/base.json","include":["src"]}`, "conf/base.json": `{"extends":"./gone.json"}`}, "conf", "good/src/a.ts", true},
+		{"a sound one in a package of the folder", map[string]string{"good/tsconfig.json": `{"extends":"@m/conf/base.json","include":["src"]}`, "conf/base.json": `{"compilerOptions":{` + tsOptions + `}}`}, "conf", "good/src/a.ts", false},
+		{"another one that the root's refers to", map[string]string{"tsconfig.json": `{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.node.json"}]}`, "tsconfig.app.json": `{"compilerOptions":{` + tsOptions + `,"composite":true},"include":["src"]}`,
+			"tsconfig.node.json": `{"extends":"./gone.json","compilerOptions":{"composite":true},"include":["node"]}`, "src/m.ts": "export {};\n", "node/n.ts": "export {};\n"}, "", "src/m.ts", false},
+		{"the root's, of which it is no part", map[string]string{"tsconfig.json": `{"extends":"./gone.json","include":["scripts"]}`, "scripts/s.ts": "export {};\n"}, "", "good/src/a.ts", false},
+		{"the one that the nearest refers to", map[string]string{"good/tsconfig.json": `{"files":[],"references":[{"path":"./tsconfig.app.json"}]}`, "good/tsconfig.app.json": `{"extends":"./gone.json","compilerOptions":{"composite":true},"include":["src"]}`}, "", "good/src/a.ts", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := map[string]string{}
+			maps.Copy(files, base)
+			maps.Copy(files, c.more)
+			f := tscServer.open(t, files)
+			if c.link != "" {
+				os.MkdirAll(filepath.Join(f.root, "node_modules/@m"), 0o755)
+				if err := os.Symlink("../../"+c.link, filepath.Join(f.root, "node_modules/@m/conf")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := context.Background()
+			f.m.Viewed(c.file)
+			f.settle(t, TypeScript, time.Minute)
+			waitFor(t, 5*time.Second, "the broken one to be told of", func() bool { return f.m.FolderProblems(ctx, TypeScript).File == CoverPartial })
+			time.Sleep(300 * time.Millisecond)
+			a := f.m.Problems(ctx, c.file)
+			if says := strings.Contains(a.FileReason, "검사 옵션"); a.State != CheckDone || says != c.says || (a.File == CoverPartial) != c.says {
+				t.Errorf("%s", brief(a))
+			}
+		})
+	}
+}
+
 // A library with a broken tsconfig of its own takes nothing away from what is
 // asked in the folder's files, only from what is asked in the library's. A
 // tsconfig above the folder is the folder's own.
@@ -632,6 +682,165 @@ func TestTSStopsWhileLooking(t *testing.T) {
 	}
 	if took := time.Since(start); took > 3*time.Second || len(groupMembers(pid)) != 0 {
 		t.Errorf("stopping took %v; left: %q", took, groupMembers(pid))
+	}
+}
+
+// slowProjects has tsc take its time to say which project a file is in, as long as
+// what is returned is set, and counts the questions.
+func slowProjects(t *testing.T, each time.Duration) (slow *atomic.Bool, asked *atomic.Int64) {
+	slow, asked = new(atomic.Bool), new(atomic.Int64)
+	was := Builtin[TypeScript]
+	t.Cleanup(func() { Builtin[TypeScript] = was })
+	b := slices.Clone(was)
+	b[0].Projects = func(ctx context.Context, s *Server, rel string) project {
+		asked.Add(1)
+		if slow.Load() {
+			select {
+			case <-ctx.Done():
+			case <-time.After(each):
+			}
+		}
+		return projectInfo(ctx, s, rel)
+	}
+	Builtin[TypeScript] = b
+	return slow, asked
+}
+
+// A long look at the projects after a change holds nothing up: the follower of the
+// disk goes on, and the screen is told at once and again when it is over. No
+// answer is final until then, also when more files change meanwhile.
+func TestTSLongLook(t *testing.T) {
+	slow, _ := slowProjects(t, 100*time.Millisecond)
+	const use = "import { helper } from \"../src/core\";\nexport function run() { return helper(1); }\n"
+	files := map[string]string{"tsconfig.json": `{"compilerOptions":{` + tsOptions + `,"noEmit":true},"include":["src"]}`,
+		"src/core.ts": "export function helper(n: number) { return n; }\n", "src/main.ts": "import { run } from \"../tools/run\";\nrun();\n", "tools/run.ts": use}
+	for i := range 12 {
+		files["other/o"+itoa(i)+".ts"] = "export {};\n"
+	}
+	f := openWith(t, TypeScript, "CODE_READER_TEST_TSC", files)
+	var told atomic.Int64
+	f.m.o.OnChanged = func(Changed) { told.Add(1) }
+	ctx := context.Background()
+	f.m.Viewed("src/core.ts")
+	f.settle(t, TypeScript, time.Minute)
+	at := f.at(t, "src/core.ts", "function helper", 0)
+	f.waitRefs(t, "src/core.ts", at, 1, 20*time.Second)
+	time.Sleep(500 * time.Millisecond) // the follower's first look
+	slow.Store(true)
+	change := func(files map[string]string) {
+		t.Helper()
+		n, t0 := told.Load(), time.Now()
+		writeFiles(t, f.root, files)
+		if f.m.CheckDisk(); time.Since(t0) > 500*time.Millisecond {
+			t.Errorf("the follower waited %v", time.Since(t0))
+		}
+		waitFor(t, 800*time.Millisecond, "the screen to be told", func() bool { return told.Load() > n })
+		a, c, y := f.m.References(ctx, "src/core.ts", at), f.m.UseCounts(ctx, "src/core.ts", []Position{at}).Counts[0], f.m.Symbols(ctx, TypeScript, "helper")
+		if a.State != AnswerProvisional || a.Reason != looking || c.State != AnswerProvisional || c.Reason != looking || y.State != AnswerProvisional || y.Reason != looking {
+			t.Errorf("while it looks: %s %q, count %+v, symbols %s %q", a.State, a.Reason, c, y.State, y.Reason)
+		}
+	}
+	change(map[string]string{"src/main.ts": "export const nothing = 1;\n"}) // tools/run.ts is in no project now
+	change(map[string]string{"tools/more.ts": use})
+	n := told.Load()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		seen := told.Load()
+		a, c := f.m.References(ctx, "src/core.ts", at), f.m.UseCounts(ctx, "src/core.ts", []Position{at}).Counts[0]
+		if a.State == AnswerFinal && len(a.Items) != 2 || c.State == AnswerFinal && c.Count != 2 {
+			t.Fatalf("%s %v, count %+v", a.State, locKeys(a), c)
+		}
+		if a.State == AnswerFinal && c.State == AnswerFinal { // the look may end between the two
+			if waitFor(t, time.Second, "the screen to be told again", func() bool { return told.Load() > n }); seen > n+1 {
+				t.Errorf("told %d times that it is over", seen-n)
+			}
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("no final answer")
+		}
+	}
+}
+
+// A file that comes while the first look goes on is not forgotten when it is over.
+func TestTSChangedDuringTheFirstLook(t *testing.T) {
+	slow, asked := slowProjects(t, 100*time.Millisecond)
+	slow.Store(true)
+	files := map[string]string{"tsconfig.json": `{"compilerOptions":{` + tsOptions + `,"noEmit":true},"include":["src"]}`,
+		"src/core.ts": "export function helper(n: number) { return n; }\nhelper(1);\n"}
+	for i := range 12 {
+		files["other/o"+itoa(i)+".ts"] = "export {};\n"
+	}
+	f := openWith(t, TypeScript, "CODE_READER_TEST_TSC", files)
+	f.m.Viewed("src/core.ts")
+	f.m.CheckDisk()
+	waitFor(t, 10*time.Second, "the look", func() bool { return asked.Load() > 2 })
+	writeFiles(t, f.root, map[string]string{"more/use.ts": "import { helper } from \"../src/core\";\nhelper(2);\n"})
+	f.m.CheckDisk()
+	f.settle(t, TypeScript, time.Minute)
+	if a := f.m.References(context.Background(), "src/core.ts", f.at(t, "src/core.ts", "function helper", 0)); len(a.Items) != 2 && a.State == AnswerFinal {
+		t.Errorf("%s %q %v", a.State, a.Reason, locKeys(a))
+	}
+}
+
+// What a tsconfig names under extends is looked for in the folder alone.
+func TestBaseConfigStaysInTheFolder(t *testing.T) {
+	const conf = `{"compilerOptions":{}}`
+	f := newFixture(t, map[string]string{"a/tsconfig.json": conf, "a/base.json": conf, "packages/conf/base.json": conf, "node_modules/lib/tsconfig.json": conf}, true)
+	base := filepath.Dir(f.root)
+	writeFiles(t, base, map[string]string{"outside/base.json": conf})
+	os.MkdirAll(filepath.Join(f.root, "node_modules/@m"), 0o755)
+	for name, to := range map[string]string{"node_modules/@m/conf": "../../packages/conf", "node_modules/@m/out": filepath.Join(base, "outside"), "a/out.json": "../../outside/base.json"} {
+		if err := os.Symlink(to, filepath.Join(f.root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{repo: f.repo}
+	for name, want := range map[string][]string{
+		"./base": {"a/base.json"}, "./base.json": {"a/base.json"}, f.root + "/a/base.json": {"a/base.json"}, "@m/conf/base.json": {"packages/conf/base.json"}, "@m/conf/base": {"packages/conf/base.json"},
+		"lib": nil, "gone": nil, "./gone": nil, "../../outside/base.json": nil, base + "/outside/base.json": nil, "./out.json": nil, "@m/out/base.json": nil, "x/../../../../outside/base.json": nil,
+	} {
+		if got, ok := s.baseConfig("a", name); !ok || !slices.Equal(got, want) {
+			t.Errorf("%s: %v %v, want %v", name, got, ok, want)
+		}
+	}
+	if _, ok := s.baseConfig("a", "@m/conf"); ok {
+		t.Error("a package that says itself which file it is: known")
+	}
+}
+
+// At a limit no further file is asked about, and the projects are known by then
+// although the files in none of them are listed first.
+func TestTSLimitEndsTheLook(t *testing.T) {
+	was := maxLoose
+	defer func() { maxLoose = was }()
+	maxLoose = 10
+	_, asked := slowProjects(t, 0)
+	files := tsMulti(true)
+	for i := range 200 {
+		files["a/"+itoa(i%4)+"/o"+itoa(i)+".ts"] = "export {};\n"
+	}
+	f := openWith(t, TypeScript, "CODE_READER_TEST_TSC", files)
+	const file = "packages/core/src/index.ts"
+	f.m.Viewed(file)
+	f.settle(t, TypeScript, time.Minute)
+	if n := asked.Load(); n > 40 {
+		t.Errorf("%d questions", n)
+	}
+	a := f.m.References(context.Background(), file, f.at(t, file, "function shared", 0))
+	var in []string
+	for _, k := range locKeys(a) {
+		if strings.HasPrefix(k, "packages/") && !strings.Contains(k, "/test") {
+			in = append(in, k)
+		}
+	}
+	var want []string
+	for _, k := range sharedUses {
+		if strings.HasPrefix(k, "packages/") && !strings.Contains(k, "/test") {
+			want = append(want, k)
+		}
+	}
+	if slices.Sort(in); !slices.Equal(in, want) || a.State != AnswerProvisional || !strings.Contains(a.Reason, "10개까지만") {
+		t.Errorf("%s %q %v, want %v", a.State, a.Reason, in, want)
 	}
 }
 

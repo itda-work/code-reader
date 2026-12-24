@@ -352,18 +352,20 @@ func TestModulesLinkOutFake(t *testing.T) {
 			t.Errorf("outside node is not the link's place: %+v", e.To)
 		}
 	}
+	// the rules are read by an index that is being built: change them after it
+	rule := func(which *bool, on bool) { builtFake(t, f, "b.rs"); *which = on }
 	// without leaving out where nothing is, the deleted file comes back outside
-	modDropMissing = false
+	rule(&modDropMissing, false)
 	f.m.dropMods(Rust)
 	if got := keys(); !slices.Contains(got, "outside:gone@2") {
 		t.Errorf("control of the deleted file: %q", got)
 	}
-	modDropMissing = true
+	rule(&modDropMissing, true)
 	// control: review 1's rule
-	modMissingWide = true
+	rule(&modMissingWide, true)
 	f.m.dropMods(Rust)
 	ctrl := keys()
-	modMissingWide = false
+	rule(&modMissingWide, false)
 	if !slices.Equal(ctrl, []string{"b.rs@3"}) {
 		t.Errorf("control: with review 1's rule the link's import should vanish, got %q", ctrl)
 	}

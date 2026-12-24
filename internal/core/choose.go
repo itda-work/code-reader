@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,29 @@ type PickFolder func() (string, error)
 // ErrNotChosen: the screen may open only folders the user chose. It says
 // nothing about the path, not even whether it exists.
 var ErrNotChosen = errors.New("고른 적이 없는 폴더입니다. 「폴더 열기」로 골라 주세요")
+
+// ErrGone: the folder is not there. The screen knows the last folder by these
+// words (App.svelte), for it says less of one that nobody asked for just now.
+var ErrGone = errors.New("폴더가 없습니다")
+
+var errNoRight = errors.New("읽을 권한이 없습니다")
+
+// whyShut says in the reader's words why a folder cannot be opened; the system's
+// own are English and have the path once more.
+func whyShut(err error) error {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return shut{ErrGone, err}
+	case errors.Is(err, fs.ErrPermission):
+		return shut{errNoRight, err}
+	}
+	return err
+}
+
+type shut struct{ why, err error }
+
+func (s shut) Error() string   { return s.why.Error() }
+func (s shut) Unwrap() []error { return []error{s.why, s.err} }
 
 // absolute gives the absolute path the user meant, "~/" included.
 func absolute(dir string) (string, error) {

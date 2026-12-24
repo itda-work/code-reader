@@ -93,6 +93,11 @@ func preview(line string, a, startCol int) (string, int) {
 		s -= n
 		col -= utf16.RuneLen(r)
 	}
+	for i := 0; i < joinMax && joined(line, s); i++ {
+		r, n := utf8.DecodeLastRuneInString(line[:s])
+		s -= n
+		col -= utf16.RuneLen(r)
+	}
 	e, units := s, 0
 	for e < len(line) {
 		r, n := utf8.DecodeRuneInString(line[e:])
@@ -106,7 +111,7 @@ func preview(line string, a, startCol int) (string, int) {
 		units += u
 		e += n
 	}
-	p := line[s:e]
+	p := line[s:max(a, WholeCut(line, e))]
 	if s > 0 {
 		p = "…" + p
 	}
@@ -114,6 +119,36 @@ func preview(line string, a, startCol int) (string, int) {
 		p += "…"
 	}
 	return p, col
+}
+
+// joinMax is how many runes a cut moves at most to leave a picture whole.
+const joinMax = 16
+
+// WholeCut is at, a place between two runes of s, or one a little before it where a
+// cut leaves a picture whole.
+func WholeCut(s string, at int) int {
+	for i, p := 0, at; i < joinMax && p > 0; i++ {
+		if !joined(s, p) {
+			return p
+		}
+		_, n := utf8.DecodeLastRuneInString(s[:p])
+		p -= n
+	}
+	return at
+}
+
+// joined says whether what is before s[at:] and what follows are drawn as one:
+// an emoji of several, or a word that a joiner holds together. Cut there, the
+// screen would show half of it, and the joiner as a letter that hides.
+func joined(s string, at int) bool {
+	if at <= 0 || at >= len(s) {
+		return false
+	}
+	joiner := func(r rune) bool { return r == 0x200c || r == 0x200d }
+	r, _ := utf8.DecodeRuneInString(s[at:])
+	before, _ := utf8.DecodeLastRuneInString(s[:at])
+	return joiner(before) || joiner(r) || r == 0x20e3 || r >= 0xfe00 && r <= 0xfe0f ||
+		r >= 0x1f3fb && r <= 0x1f3ff || r >= 0xe0020 && r <= 0xe007f
 }
 
 func fnv32a(s string) uint32 {

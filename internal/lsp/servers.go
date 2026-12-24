@@ -517,30 +517,42 @@ func refused(sp Spec, cmd string) string {
 }
 
 // runner says what of the opened folder a command runs in place of a language
-// server, "" for one that does not. A file that deno is given by an absolute path
-// is what the user chose. bun runs what the folder's bunfig.toml has under preload
+// server, "" for one that does not. The words are not read as each program would
+// read its options: which of them take a value changes. bun runs what the folder's bunfig.toml has under preload
 // even then, whatever --config says.
 func runner(name string, args []string) string {
-	valued := []string{"--cwd", "--config", "-c", "--preload", "--require", "--import", "--import-map", "--env-file", "--filter", "-F", "--directory", "--project"}
-	var words []string // without options and their values
-	for i, a := range args {
-		if !strings.HasPrefix(a, "-") && (i == 0 || !slices.Contains(valued, args[i-1])) {
-			words = append(words, a)
-		}
-	}
-	words = append(words, "")
-	file := filepath.IsAbs(words[0]) || words[0] == "run" && filepath.IsAbs(words[1])
 	switch {
 	case slices.Contains([]string{"npx", "npm", "pnpx", "pnpm", "yarn", "bunx", "corepack"}, name):
 		return "연 폴더의 node_modules에 있는 프로그램을 먼저 실행하므로"
 	case name == "bun":
 		return "연 폴더의 bunfig.toml이나 package.json에 적힌 것을 실행할 수 있으므로"
-	case name == "deno" && !file && words[0] != "lsp":
+	case name == "deno" && !denoOwn(args):
 		return "연 폴더의 deno.json이나 package.json에 적힌 명령을 실행할 수 있으므로"
-	case name == "uv" && words[0] == "run":
-		return "연 폴더의 프로젝트를 빌드하고 그 안에 .venv를 만들므로"
+	case name == "uv" && slices.Contains(args, "run"):
+		return "연 폴더의 프로젝트를 빌드하고 그 안에 .venv를 만들 수 있으므로"
 	}
 	return ""
+}
+
+// denoOwn says that deno runs its own server or one file given by an absolute
+// path. Only options that never take the word after them for a value come before
+// it: the others would hide what is run.
+func denoOwn(args []string) bool {
+	if len(args) > 0 && args[0] == "lsp" {
+		return true
+	}
+	if len(args) > 0 && args[0] == "run" {
+		args = args[1:]
+	}
+	for _, a := range args {
+		if filepath.IsAbs(a) {
+			return true
+		}
+		if a != "-A" && !strings.HasPrefix(a, "--allow-") && !strings.HasPrefix(a, "--no-") {
+			return false
+		}
+	}
+	return false
 }
 
 // script gives the beginning of a file that is a script, "" for other programs.

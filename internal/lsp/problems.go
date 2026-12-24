@@ -115,7 +115,7 @@ type probs struct {
 	check checker // Rust (check.go)
 
 	mu    sync.Mutex
-	disk  map[Lang]diskState
+	disk  map[Lang]uint64       // how often files changed, but for Rust (check.go)
 	asked map[Lang]uint64       // manual: the disk generation (+1) the user asked at
 	kept  map[string]keptAnswer // of language servers: key lang + "\x00" + rel, rel "" for the folder
 
@@ -130,15 +130,9 @@ type keptAnswer struct {
 	server int
 }
 
-// diskState says how often files of a language changed on disk, and when last.
-type diskState struct {
-	gen  uint64
-	last time.Time
-}
-
 func (p *probs) init(m *Manager) {
 	p.m = m
-	p.disk, p.asked, p.kept = map[Lang]diskState{}, map[Lang]uint64{}, map[string]keptAnswer{}
+	p.disk, p.asked, p.kept = map[Lang]uint64{}, map[Lang]uint64{}, map[string]keptAnswer{}
 	p.folder = map[Lang]*sync.Mutex{}
 	for _, l := range Langs {
 		p.folder[l] = new(sync.Mutex)
@@ -146,32 +140,21 @@ func (p *probs) init(m *Manager) {
 	p.check.init(m)
 }
 
-func (p *probs) state(l Lang) diskState {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.disk[l]
-}
-
 func (p *probs) bump(l Lang) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.disk[l] = diskState{p.disk[l].gen + 1, time.Now()}
+	p.disk[l]++
 }
 
 // changed is told of changes on disk before the servers and the screen are.
 func (p *probs) changed(changes []watch.Change) {
 	for _, l := range Langs {
-		moved := false
 		if l == Rust {
-			moved = p.check.changed(changes)
-		} else {
-			moved = slices.ContainsFunc(changes, func(c watch.Change) bool { return l.relevant(c.Path) })
-		}
-		if moved {
-			p.bump(l)
-			if l == Rust && p.check.ran() { // there may be no server whose lsp:changed says so
+			if p.check.changed(changes) { // there may be no server whose lsp:changed says so
 				p.m.problemsMoved(l)
 			}
+		} else if slices.ContainsFunc(changes, func(c watch.Change) bool { return l.relevant(c.Path) }) {
+			p.bump(l)
 		}
 	}
 }
@@ -271,7 +254,7 @@ func (m *Manager) CheckNow(l Lang) error {
 		return errors.New(strings.TrimSuffix(miss.Message, "."))
 	}
 	m.probs.mu.Lock()
-	m.probs.asked[l] = m.probs.disk[l].gen + 1
+	m.probs.asked[l] = m.probs.disk[l] + 1
 	delete(m.probs.kept, string(l)+"\x00")
 	m.probs.mu.Unlock()
 	m.problemsMoved(l)
@@ -288,6 +271,7 @@ func (m *Manager) SetProblems(mode string) {
 	if same {
 		return
 	}
+	m.probs.check.recount()
 	switch mode {
 	case settings.ProblemsOff:
 		m.probs.check.halt(false)
@@ -339,7 +323,7 @@ func (m *Manager) pull(ctx context.Context, l Lang, rel string) ProblemAnswer {
 	}
 	st := m.Status(l)
 	p.mu.Lock()
-	gen, may := p.disk[l].gen, !manual || p.asked[l] == p.disk[l].gen+1
+	gen, may := p.disk[l], !manual || p.asked[l] == p.disk[l]+1
 	last, had := p.kept[key]
 	p.mu.Unlock()
 	switch {
@@ -366,7 +350,7 @@ func (m *Manager) pull(ctx context.Context, l Lang, rel string) ProblemAnswer {
 	if a.State != CheckDone {
 		return a
 	}
-	a.Stale = p.disk[l].gen != gen // a file changed while the server was looking
+	a.Stale = p.disk[l] != gen // a file changed while the server was looking
 	if manual || rel == "" {
 		if len(p.kept) > 64 {
 			clear(p.kept)
@@ -453,7 +437,7 @@ func (m *Manager) pullFile(ctx context.Context, l Lang, rel string) ProblemAnswe
 			return answerless(a, err)
 		}
 		items := m.problemsFrom(l, rel, rep.Items)
-		why := s.noOptions(rel)
+		why := s.noOptions(ctx, rel)
 		switch strings.ToLower(path.Ext(rel)) {
 		case ".js", ".jsx", ".mjs", ".cjs":
 			why = append(why, "JavaScript 파일입니다. 프로젝트가 checkJs를 켜지 않았으면 타입은 검사하지 않습니다.")
@@ -709,7 +693,7 @@ func (m *Manager) pullFolder(ctx context.Context, l Lang) ProblemAnswer {
 		return answerless(a, err)
 	}
 	sortProblems(items)
-	a.put(st, items, maxFolderProblems, append(s.noOptions(""), why...))
+	a.put(st, items, maxFolderProblems, append(s.noOptions(ctx, ""), why...))
 	return a
 }
 

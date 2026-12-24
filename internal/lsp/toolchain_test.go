@@ -110,7 +110,7 @@ func TestRustAnalyzerToolchainFile(t *testing.T) {
 
 			// controls: rust-analyzer started past the check, with the file there,
 			// and with the file coming later
-			s := newServer(Builtin[Rust][0], ra, tools, f.repo, f.trust, filepath.Join(f.data, "control"), nil, func(Status) {})
+			s := newServer(Builtin[Rust][0], ra, tools, f.repo, f.trust, filepath.Join(f.data, "control"), nil, new(builds), func(Status) {})
 			if st := s.WaitSettled(ctx); st.State != StateReady || st.Message != "" {
 				t.Fatalf("with the user's own toolchain: %+v", st)
 			}
@@ -123,7 +123,7 @@ func TestRustAnalyzerToolchainFile(t *testing.T) {
 			waitFor(t, time.Minute, "control: rust-analyzer to run the repository's compiler after a change", func() bool { return len(ranIn(canary)) > 0 })
 			s.Stop()
 			forget()
-			s = newServer(Builtin[Rust][0], ra, tools, f.repo, f.trust, filepath.Join(f.data, "control2"), nil, func(Status) {})
+			s = newServer(Builtin[Rust][0], ra, tools, f.repo, f.trust, filepath.Join(f.data, "control2"), nil, new(builds), func(Status) {})
 			s.WaitSettled(ctx)
 			s.Stop()
 			if got := ranIn(canary); len(got) == 0 {

@@ -201,7 +201,7 @@ func TestCheckBuildScriptInputs(t *testing.T) {
 			if a := c.next(t, "src/user.rs"); !saysNothingWrong(a) {
 				t.Fatal(brief(a))
 			}
-			if n := len(c.m.probs.check.finished().far); n > 30 { // links that lead back
+			if n := c.m.probs.check.finished().there(); n > 40 { // links that lead back
 				t.Errorf("%d are looked at", n)
 			}
 			n := runs()
@@ -343,15 +343,9 @@ func TestCheckOnceForOneChange(t *testing.T) {
 			c.interval = tree
 			runs := c.countRuns(t)
 			c.next(t, "one/src/lib.rs")
-			k, p := &c.m.probs.check, filepath.Join(c.root, "one/src/lib.rs")
 			for i := range 4 {
 				c.next(t, "one/src/lib.rs")
 				time.Sleep(tree + 200*time.Millisecond)
-				k.mu.Lock()
-				r := *k.last
-				r.far = map[string]fileStamp{p: stampOf(p)}
-				k.last = &r
-				k.mu.Unlock()
 				n := runs()
 				writeFiles(t, c.root, map[string]string{"one/src/lib.rs": fmt.Sprintf("pub fn f() -> u32 { %d }\n", 100+i)})
 				for range 30 {
@@ -382,7 +376,7 @@ func TestCheckTooManyToFollow(t *testing.T) {
 			t.Errorf("%s", brief(a))
 		}
 	}
-	if n := len(c.m.probs.check.finished().far); n > maxFar || n < maxFar/2 {
+	if n := c.m.probs.check.finished().there(); n > maxFar+10 || n < maxFar {
 		t.Errorf("%d are looked at", n)
 	}
 	maxFar = old // control

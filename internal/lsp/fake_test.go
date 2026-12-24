@@ -51,6 +51,10 @@ func fakeServer(mode, logPath string) {
 		fmt.Fprintf(os.Stdout, "Content-Length: %d\r\n\r\n%s", len(b), b)
 		wmu.Unlock()
 	}
+	said := func(quiescent bool, message string) {
+		health := map[bool]string{true: "ok", false: "warning"}[message == ""]
+		send(map[string]any{"jsonrpc": "2.0", "method": "experimental/serverStatus", "params": map[string]any{"health": health, "quiescent": quiescent, "message": message}})
+	}
 	var root string
 	var held []any // mode "holds": requests that wait for the project
 	for {
@@ -203,6 +207,23 @@ func fakeServer(mode, logPath string) {
 			})
 		case "textDocument/prepareCallHierarchy", "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls", "textDocument/documentSymbol":
 			reply(fakeCalls(root, msg.Method, msg.Params))
+		case readAgain, buildAgain:
+			if mode != "renews" {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": codeMethodNotFound, "message": "unknown request"}})
+				continue
+			}
+			reply(nil)
+			said(false, "")
+			go func() { // a build script that writes, when there is one
+				n, _ := os.ReadFile(filepath.Join(root, "writes"))
+				for _, rel := range strings.Fields(string(n)) {
+					os.WriteFile(filepath.Join(root, rel), []byte("# "+time.Now().String()+"\n"), 0o644)
+				}
+				time.Sleep(200 * time.Millisecond)
+				said(true, "")
+			}()
+		case "test/macro":
+			said(true, "Proc-macros and/or build scripts have changed and need to be rebuilt.")
 		case "shutdown":
 			reply(nil)
 		case "exit":

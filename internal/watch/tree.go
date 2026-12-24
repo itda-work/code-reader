@@ -76,6 +76,8 @@ type Tree struct {
 	onChange func([]Change)
 	interval time.Duration
 
+	one chan struct{} // holds one while there is a check: one at a time. Before mu.
+
 	mu    sync.Mutex
 	list  []string                   // the last listing
 	files map[string]repo.Stamp      // followed files
@@ -98,7 +100,7 @@ func NewTree(r *repo.Repo, interval time.Duration, relevant func(string) bool, o
 		l, err := r.Files(ctx)
 		return l.Files, err
 	}
-	return &Tree{Files: files, Relist: RelistInterval, repo: r, relevant: relevant, onChange: onChange, interval: interval}
+	return &Tree{Files: files, Relist: RelistInterval, repo: r, relevant: relevant, onChange: onChange, interval: interval, one: make(chan struct{}, 1)}
 }
 
 // List takes the first listing now. A change after List returns is seen by the
@@ -125,7 +127,7 @@ func (t *Tree) Start() {
 	go func() {
 		defer close(done)
 		if !t.listed() {
-			t.relist(ctx, false)
+			t.Check(ctx)
 		}
 		tick := time.NewTicker(t.interval)
 		defer tick.Stop()
@@ -134,7 +136,7 @@ func (t *Tree) Start() {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				t.check(ctx)
+				t.Check(ctx)
 			}
 		}
 	}()
@@ -160,7 +162,7 @@ func (t *Tree) Stats() TreeStats {
 }
 
 // CheckNow runs one check (tests use it instead of waiting).
-func (t *Tree) CheckNow() { t.check(context.Background()) }
+func (t *Tree) CheckNow() { t.Check(context.Background()) }
 
 func nameSet(m map[string]repo.Stamp) map[string]bool {
 	s := make(map[string]bool, len(m))
@@ -171,11 +173,14 @@ func nameSet(m map[string]repo.Stamp) map[string]bool {
 }
 
 // relist takes the listing again and the stamps of every followed file.
-func (t *Tree) relist(ctx context.Context, report bool) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+func (t *Tree) relist(asked context.Context, report bool) {
+	ctx, cancel := context.WithTimeout(asked, time.Minute)
 	defer cancel()
 	t0 := time.Now()
 	defer func() {
+		if asked.Err() != nil {
+			return // whoever asks next need not wait
+		}
 		t.mu.Lock()
 		t.next = time.Now().Add(max(t.Relist, relistPause*time.Since(t0)))
 		t.mu.Unlock()
@@ -331,13 +336,28 @@ func apart(ents map[string]repo.Stamp) bool {
 	return false
 }
 
-func (t *Tree) check(ctx context.Context) {
+// Check looks at the disk once: what changed until now is told of before it
+// returns. The first time it only takes the listing, or waits for that of Start.
+// It does nothing more when ctx ends.
+func (t *Tree) Check(ctx context.Context) {
+	select {
+	case t.one <- struct{}{}:
+	case <-ctx.Done():
+		return
+	}
+	defer func() { <-t.one }()
 	t0 := time.Now()
 	t.mu.Lock()
 	moved := !t0.Before(t.next)
 	names, stray := t.names, t.stray
 	files, list := t.files, t.list
 	t.mu.Unlock()
+	if names == nil {
+		if moved {
+			t.relist(ctx, false)
+		}
+		return
+	}
 	strayed := false // moved, but nothing that git lists
 	byDir := map[string][]string{}
 	for f := range files {

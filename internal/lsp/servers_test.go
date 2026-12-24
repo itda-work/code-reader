@@ -307,9 +307,10 @@ func TestRunnersRefused(t *testing.T) {
 		"npx vtsls --stdio": "node_modules", "/opt/bin/pnpm exec vtsls": "node_modules", "bunx vtsls": "node_modules",
 		"bun x vtsls --stdio": "package.json", "/opt/bin/bun run vtsls": "package.json", "bun --bun vtsls": "package.json", "bun vtsls": "package.json", "bun": "package.json", "bun x /opt/x": "package.json",
 		"deno task vtsls": "deno.json", "deno run -A npm:vtsls": "deno.json", "deno -A server.ts": "deno.json", "deno x vtsls": "deno.json",
+		"deno run --v8-flags /opt/x task vtsls": "deno.json", "deno --log-level debug task vtsls": "deno.json", "deno run -c /opt/deno.json vtsls.ts": "deno.json", "deno run -L debug -A /opt/server.ts": "deno.json", "deno": "deno.json", "deno run": "deno.json",
 		"uv run ty server": ".venv", "/opt/bin/uv --quiet run ty server": ".venv", "uv run /opt/bin/ty server": ".venv",
-		"bun --cwd /opt vtsls": "package.json", "uv --directory /opt run ty": ".venv",
-		"bun /opt/vtsls/bin/vtsls.js --stdio": "bunfig.toml", "bun --smol run /opt/vtsls/bin/vtsls.js": "bunfig.toml", "deno lsp": "", "deno run -A /opt/server.ts": "", "uv tool run ty server": "",
+		"bun --cwd /opt vtsls": "package.json", "uv --directory /opt run ty": ".venv", "uv --cache-dir /opt run ty server": ".venv", "uv --color never run ty server": ".venv", "uv --made-up-later x run ty server": ".venv", "uv tool run ty server": ".venv",
+		"bun /opt/vtsls/bin/vtsls.js --stdio": "bunfig.toml", "bun --smol run /opt/vtsls/bin/vtsls.js": "bunfig.toml", "deno lsp": "", "deno run -A /opt/server.ts": "", "deno /opt/server.ts --stdio": "", "deno run --allow-read=/opt --no-lock /opt/server.ts run": "", "uv tool list": "",
 		"node /opt/vtsls/bin/vtsls.js --stdio": "", "/opt/bin/some-server run": "",
 	} {
 		words := strings.Fields(line)

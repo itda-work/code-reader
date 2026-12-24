@@ -285,23 +285,30 @@ func TestReopen(t *testing.T) {
 	// gone, or a link to elsewhere now: that is seen when it is opened, for the
 	// disk is not asked before; nothing is opened in its place, also when the
 	// link leads to a folder that was chosen, too
-	refuse := func(why error) {
+	refuse := func(why error, says string) {
 		t.Helper()
 		c := start()
 		want(c, at("last"))
-		if _, err := c.OpenRepo(at("last")); !errors.Is(err, why) || c.CurrentRepo() != nil {
-			t.Errorf("%v, open %v, want %v", err, c.CurrentRepo(), why)
+		if _, err := c.OpenRepo(at("last")); !errors.Is(err, why) || err.Error() != says || c.CurrentRepo() != nil {
+			t.Errorf("%v, open %v, want %v", err, c.CurrentRepo(), says)
 		}
 		want(start(), at("last")) // it is not an opening that did not end
 	}
 	if err := os.Rename(at("last"), at("away")); err != nil {
 		t.Fatal(err)
 	}
-	refuse(fs.ErrNotExist)
+	refuse(fs.ErrNotExist, "폴더가 없습니다")
+	if err := os.Mkdir(at("last"), 0); err != nil {
+		t.Fatal(err)
+	}
+	refuse(fs.ErrPermission, "읽을 권한이 없습니다")
+	if err := os.Remove(at("last")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(at("first"), at("last")); err != nil {
 		t.Fatal(err)
 	}
-	refuse(ErrNotChosen)
+	refuse(ErrNotChosen, ErrNotChosen.Error())
 	c = start(at("last")) // control: named by the user now, the link is followed
 	t.Cleanup(c.Close)
 	if info, err := c.OpenRepo(at("last")); err != nil || info.Path != at("first") {

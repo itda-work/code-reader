@@ -71,7 +71,10 @@ type Manager struct {
 	out   *outside.Door // to library files outside the folder (outside.go)
 	outMu sync.RWMutex  // held to let go of the servers' answers: see open
 
-	probs probs // what looking for errors needs (problems.go, check.go)
+	probs  probs  // what looking for errors needs (problems.go, check.go)
+	builds builds // when something was built (renew.go)
+
+	late map[<-chan struct{}][]watch.Change // under mu: what the screen is told again when a look is over (tellLooked)
 
 	mods     map[Lang]*modIndex // module indexes (modules.go), under mu
 	modAsked atomic.Int64       // requests sent for module questions and indexes
@@ -84,7 +87,7 @@ func NewManager(o Options) *Manager {
 		f = *o.Finder
 		f.Exclude = o.Repo.Path()
 	}
-	m := &Manager{o: o, finder: f, servers: map[Lang]*Server{}, missing: map[Lang]Status{}, out: outside.New(o.Repo.Path())}
+	m := &Manager{o: o, finder: f, servers: map[Lang]*Server{}, missing: map[Lang]Status{}, late: map[<-chan struct{}][]watch.Change{}, out: outside.New(o.Repo.Path())}
 	m.probs.init(m)
 	return m
 }
@@ -245,7 +248,7 @@ func (m *Manager) Ensure(l Lang) (*Server, Status) {
 		logf = &serverLog{path: filepath.Join(m.o.LogDir, sp.Name+".log")}
 	}
 	cache := filepath.Join(m.o.CacheDir, "lsp", sp.Name, cacheKey(m.o.Repo.Path()))
-	s := newServer(sp, cmd, tools, m.o.Repo, m.o.Trust, cache, logf, m.emit)
+	s := newServer(sp, cmd, tools, m.o.Repo, m.o.Trust, cache, logf, &m.builds, m.emit)
 	s.dropped = func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -315,27 +318,76 @@ func (m *Manager) changed(changes []watch.Change) {
 				m.letGo(l, s) // before it is told: it would run cargo again
 				continue
 			}
-			s.FilesChanged(mine)
+			looked := s.FilesChanged(mine)
 			// after the server was told, before the screen is: a count asked
 			// from now on is asked anew, and the module index asks these
 			// files again (an answer waits for them)
-			m.forget(l)
-			m.probs.told(l)
 			m.mu.Lock()
 			x := m.mods[l]
 			m.mu.Unlock()
 			if x != nil {
 				x.invalidate(mine)
 			}
-			if m.o.OnChanged != nil {
-				paths := make([]string, len(mine))
-				for i, c := range mine {
-					paths[i] = c.Path
-				}
-				m.o.OnChanged(Changed{Lang: l, Paths: paths})
+			if looked == nil {
+				m.told(l, mine)
+			} else {
+				m.forget(l)
+				go m.tellLooked(l, s, mine, looked)
 			}
 		}
 	}
+}
+
+// told says to the screen what the server of l was told, when nothing that was
+// remembered from before can be answered any more.
+func (m *Manager) told(l Lang, changes []watch.Change) {
+	m.forget(l)
+	m.probs.told(l)
+	if m.o.OnChanged != nil {
+		paths := make([]string, len(changes))
+		for i, c := range changes {
+			paths[i] = c.Path
+		}
+		m.o.OnChanged(Changed{Lang: l, Paths: paths})
+	}
+}
+
+// lookWait is how long the screen is not told of a change while the server's
+// projects are looked at: mostly that is over by then, and it is told once.
+const lookWait = 300 * time.Millisecond
+
+// tellLooked tells the screen of the changes, after which s looks at its projects
+// until looked is closed, and tells it again when that took longer. The follower
+// of the disk goes on: other languages do not wait.
+func (m *Manager) tellLooked(l Lang, s *Server, changes []watch.Change, looked <-chan struct{}) {
+	tell := func(changes []watch.Change) {
+		m.mu.Lock()
+		current := m.servers[l] == s
+		m.mu.Unlock()
+		if current {
+			m.told(l, changes)
+		}
+	}
+	select {
+	case <-looked:
+		tell(changes)
+		return
+	case <-time.After(lookWait):
+	}
+	tell(changes)
+	m.mu.Lock()
+	others := m.late[looked]
+	m.late[looked] = append(others, changes...)
+	m.mu.Unlock()
+	if others != nil { // who came first tells it for all
+		return
+	}
+	<-looked
+	m.mu.Lock()
+	all := m.late[looked]
+	delete(m.late, looked)
+	m.mu.Unlock()
+	tell(all)
 }
 
 // letGo stops the server of l, and tells why there is none now.
@@ -376,12 +428,15 @@ func (m *Manager) TreeStats() watch.TreeStats {
 }
 
 // CheckDisk runs one disk-change check now (for tests).
-func (m *Manager) CheckDisk() {
+func (m *Manager) CheckDisk() { m.checkDisk(context.Background()) }
+
+// checkDisk has what changed on disk until now told of.
+func (m *Manager) checkDisk(ctx context.Context) {
 	m.mu.Lock()
 	t := m.tree
 	m.mu.Unlock()
 	if t != nil {
-		t.CheckNow()
+		t.Check(ctx)
 	}
 }
 

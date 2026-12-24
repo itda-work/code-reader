@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/itda-work/code-reader/internal/settings"
-	"github.com/itda-work/code-reader/internal/watch"
 )
 
 // checkFixture is an opened, trusted folder in which cargo check runs with short
@@ -144,6 +143,24 @@ func (w want) check(t *testing.T, rel string, a ProblemAnswer) {
 	if a.Tool != checkTool || a.Items == nil || a.Stale || a.CheckedAt == 0 {
 		t.Errorf("%s: %+v", rel, a)
 	}
+}
+
+func (c *checker) finished() *checkRun {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.last
+}
+
+func (c *checker) ran() bool { return c.finished() != nil }
+
+// there counts the files it read, without those that cargo looked for and did not find.
+func (r *checkRun) there() (n int) {
+	for _, is := range r.read {
+		if is.Stamp != (fileStamp{}) {
+			n++
+		}
+	}
+	return n
 }
 
 // two members, of which the second needs the first
@@ -407,8 +424,8 @@ func TestCheckSyntaxError(t *testing.T) {
 	want{state: CheckDone, file: CoverChecked, mayBeAllGood: true}.check(t, "one/src/lib.rs", c.of("one/src/lib.rs"))
 }
 
-// Changed while cargo runs: the result is one of an unknown text. It is said to
-// be old, and another check follows.
+// Changed while cargo runs, after it was compiled: the result is one of another
+// text. It is said to be old, and another check follows.
 func TestCheckChangedWhileRunning(t *testing.T) {
 	c := newCheck(t, pair(map[string]string{"two/build.rs": "fn main() { std::thread::sleep(std::time::Duration::from_millis(700)); }\n"}), ".")
 	c.m.SetProblems(settings.ProblemsManual) // nothing follows by itself
@@ -421,7 +438,7 @@ func TestCheckChangedWhileRunning(t *testing.T) {
 	if a := c.of("two/src/side.rs"); a.State != CheckRunning || a.CheckedAt != 0 || a.File != CoverNone || saysNothingWrong(a) {
 		t.Errorf("running for the first time: %s", brief(a))
 	}
-	writeFiles(t, c.root, map[string]string{"two/src/side.rs": "pub fn h() -> u32 { \"x\" }\n"})
+	writeFiles(t, c.root, map[string]string{"one/src/lib.rs": "pub fn f() -> u32 { 2 }\n", "two/src/side.rs": "pub fn h() -> u32 { \"x\" }\n"})
 	waitFor(t, time.Minute, "the end of the first", func() bool { return c.m.probs.check.ran() })
 	for _, rel := range []string{"two/src/side.rs", "one/src/lib.rs"} {
 		a := c.of(rel)
@@ -466,7 +483,7 @@ func TestCheckSeesChangesItself(t *testing.T) {
 	waitFor(t, 5*time.Second, "cargo to run", func() bool {
 		return len(globDeps(filepath.Join(c.m.checkCache(), "target/debug/deps"), "one", time.Time{})) > 0
 	})
-	writeFiles(t, c.root, map[string]string{"two/src/side.rs": "pub fn h() -> u32 { 5 }\n"})
+	writeFiles(t, c.root, map[string]string{"one/src/lib.rs": "pub fn f() -> u32 { 5 }\n"})
 	waitFor(t, time.Minute, "the end", func() bool { return c.m.probs.check.ran() })
 	if a := c.of("one/src/lib.rs"); !a.Stale {
 		t.Errorf("%s", brief(a))
@@ -726,7 +743,9 @@ func TestCheckSchedule(t *testing.T) {
 		t.Fatalf("%d: ran though nobody asked", n)
 	}
 	// it keeps changing: not before it is quiet
+	k.mu.Lock() // the follower of the disk reads it
 	k.t.quiet = 700 * time.Millisecond
+	k.mu.Unlock()
 	for i := range 12 {
 		writeFiles(t, c.root, map[string]string{"one/src/lib.rs": fmt.Sprintf("pub fn f() -> u32 { %d }\n", i+10)})
 		c.of("one/src/lib.rs")
@@ -838,26 +857,6 @@ func checkDoesNotFollowItself(t *testing.T, after string) {
 	t.Logf("%d checks in 6 s", n)
 	if a := c.of("two/src/made.rs"); n < 1 || n > 3 || !saysNothingWrong(a) || a.Stale {
 		t.Errorf("%d checks, %s", n, brief(a))
-	}
-
-	// but a file that went to another text and back during a check is not known
-	k := &c.m.probs.check
-	c.m.SetProblems(settings.ProblemsManual)
-	waitFor(t, time.Minute, "rest", func() bool { return !c.running() })
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	r, prev := &checkRun{began: time.Now()}, k.last
-	for rel, content := range map[string]string{"one/src/lib.rs": "pub fn f() -> u32 { 1 }\n", "two/src/lib.rs": "pub mod made;\n"} {
-		if err := os.WriteFile(filepath.Join(c.root, rel), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	between := map[string]bool{"two/src/lib.rs": true}
-	if !k.countLocked(r, prev, between, []watch.Change{{Path: "two/src/lib.rs", Kind: watch.Changed}}) {
-		t.Error("a file that is back at its text of the last check, but had another when this one began")
-	}
-	if k.countLocked(r, prev, between, []watch.Change{{Path: "one/src/lib.rs", Kind: watch.Changed}}) {
-		t.Error("a file written again as it was counts as changed")
 	}
 }
 

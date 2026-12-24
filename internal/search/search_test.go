@@ -268,6 +268,34 @@ func TestLongLineCost(t *testing.T) {
 // A match in the middle of a long line: the preview shows the piece around
 // it, cut with "…" on both sides, and says where the piece starts; the
 // column is the line's real column. The hash is the whole line's.
+func TestPreviewLeavesPicturesWhole(t *testing.T) {
+	for _, one := range []string{"👩\u200d💻", "می\u200cخواهم ", "👍🏽", "1\ufe0f\u20e3"} {
+		for i := range 12 {
+			line := strings.Repeat("a", i) + strings.Repeat(one, 200) + "needle" + strings.Repeat("b", i) + strings.Repeat(one, 200)
+			re, _ := Compile(Options{Query: "needle"})
+			m := FindIn(re, false, "x", line, 0)[0]
+			p := strings.TrimSuffix(strings.TrimPrefix(m.Preview, "…"), "…")
+			u := utf16.Encode([]rune(line))
+			if want := string(utf16.Decode(u[m.PreviewCol : m.PreviewCol+utf16Len(p)])); want != p {
+				t.Fatalf("%q %d: %q is not at %d", one, i, p, m.PreviewCol)
+			}
+			at := strings.Index(line, p)
+			if joined(line, at) || joined(line, at+len(p)) {
+				t.Errorf("%q %d: cut in the middle: %q", one, i, m.Preview)
+			}
+			if before := m.Start.Col - m.PreviewCol; before < PreviewBefore || utf16Len(p) > PreviewMax || !strings.Contains(p, "needle") {
+				t.Errorf("%q %d: %d before the match, %d in all", one, i, before, utf16Len(p))
+			}
+		}
+	}
+	// nothing but joiners: the cut is where it was, or a little before
+	line := strings.Repeat("\u200d", 1000) + "needle" + strings.Repeat("\u200d", 1000)
+	re, _ := Compile(Options{Query: "needle"})
+	if m := FindIn(re, false, "x", line, 0)[0]; !strings.Contains(m.Preview, "needle") || utf16Len(m.Preview) > PreviewMax+2 || m.Start.Col-m.PreviewCol != PreviewBefore+joinMax {
+		t.Errorf("%d before the match in %q", m.Start.Col-m.PreviewCol, m.Preview)
+	}
+}
+
 func TestLongLinePreview(t *testing.T) {
 	left := strings.Repeat("가a", 3000)  // 6000 UTF-16 units
 	right := strings.Repeat("🦀b", 2000) // 6000 units

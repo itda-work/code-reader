@@ -221,7 +221,7 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 	r, err := c.open(real)
 	if err != nil {
 		places.Opened(c.dataDir, real)
-		return RepoInfo{}, err
+		return RepoInfo{}, whyShut(err)
 	}
 	if r.Path() != real { // a link was put there just now
 		r.Close()

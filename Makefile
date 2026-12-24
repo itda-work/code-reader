@@ -37,7 +37,8 @@ build: deps
 test: deps
 	mkdir -p $(SCRATCH)/test-$(STAMP)/tmp $(SCRATCH)/test-$(STAMP)/data
 	test -e frontend/dist/.gitkeep || $(NPM) run build
-	TMPDIR=$(SCRATCH)/test-$(STAMP)/tmp CODE_READER_DATA_DIR=$(SCRATCH)/test-$(STAMP)/data go test ./...
+	TMPDIR=$(SCRATCH)/test-$(STAMP)/tmp CODE_READER_DATA_DIR=$(SCRATCH)/test-$(STAMP)/data go test $$(go list ./... | grep -v '/internal/lsp$$')
+	CODE_READER_DATA_DIR=$(SCRATCH)/test-$(STAMP)/data zsh tools/lsptest.sh $(SCRATCH)/test-$(STAMP)/lsp
 	TMPDIR=$(SCRATCH)/test-$(STAMP)/tmp go test -tags dev ./internal/webpolicy
 	TMPDIR=$(SCRATCH)/test-$(STAMP)/tmp $(NPM) test
 

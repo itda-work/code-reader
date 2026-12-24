@@ -101,21 +101,25 @@ type Server struct {
 	watchers map[string][]glob // registration id -> patterns
 	loading  string            // token of the progress that says the project did not load (gopls)
 	running  context.Context   // ends with the process
-	seen     *survey           // TypeScript and Svelte (anchors.go)
+	seen     *survey           // of the projects (anchors.go)
+	looks    chan struct{}     // closed when the look after a change is over; nil: none runs
+	more     bool              // files changed since that look began
+	renewal  renewal           // rust-analyzer (renew.go)
 	stopped  bool
 	stopCh   chan struct{}
 	done     chan struct{}
 
 	dropped func() bool // the manager has let go of it; nil in some tests
+	builds  *builds     // the manager's
 
 	badConfigs map[string]string // tsconfig (absolute) -> what may be missing, under mu
 	svelte     atomic.Bool       // the folder has .svelte files
 }
 
-func newServer(spec Spec, command string, tools map[string]string, r *repo.Repo, t *trust.Store, cacheDir string, logf *serverLog, onStatus func(Status)) *Server {
+func newServer(spec Spec, command string, tools map[string]string, r *repo.Repo, t *trust.Store, cacheDir string, logf *serverLog, times *builds, onStatus func(Status)) *Server {
 	s := &Server{spec: spec, command: command, tools: tools, repo: r, trust: t, cacheDir: cacheDir, log: logf,
 		onStatus: onStatus, docs: map[string]*doc{}, watchers: map[string][]glob{},
-		badConfigs: map[string]string{}, stopCh: make(chan struct{}), done: make(chan struct{})}
+		badConfigs: map[string]string{}, builds: times, stopCh: make(chan struct{}), done: make(chan struct{})}
 	s.cond = sync.NewCond(&s.mu)
 	s.status = Status{Lang: spec.Lang, Server: spec.Name, Command: command, State: StateStarting, Readiness: spec.Readiness}
 	go s.supervise()
@@ -337,15 +341,7 @@ func (h handler) Notify(method string, params json.RawMessage) {
 		if p.Health != "ok" && p.Message != "" {
 			msg, fix = explainRust(p.Message)
 		}
-		s.mu.Lock()
-		if s.status.State == StateStarting || s.status.State == StateIndexing || s.status.State == StateReady {
-			if p.Quiescent {
-				s.setLocked(StateReady, msg, fix)
-			} else {
-				s.setLocked(StateIndexing, msg, fix)
-			}
-		}
-		s.mu.Unlock()
+		s.said(p.Quiescent, msg, fix, macrosToBuild(p.Message))
 	case "$/progress":
 		if s.spec.Lang == Go {
 			s.goProgress(params)
@@ -414,6 +410,8 @@ func clip(m string) string {
 // the command the user can run. The app never runs it.
 func explainRust(m string) (string, string) {
 	switch {
+	case macrosToBuild(m): // the app has it do so (renew.go)
+		return macrosChangedWhy, ""
 	case strings.Contains(m, "cannot create the lock file") || strings.Contains(m, "lock file") && strings.Contains(m, "--locked"):
 		if strings.Contains(m, "needs to be updated") {
 			return "Cargo.lock이 Cargo.toml과 맞지 않습니다. 앱은 Cargo.lock을 고치지 않으므로 의존성 분석이 빠집니다.", "cargo update --workspace --offline"
@@ -495,6 +493,7 @@ func (s *Server) runOnce() error {
 	s.mu.Lock()
 	s.conn, s.proc = conn, p
 	s.caps, s.seen, s.loading, s.running = nil, nil, "", running
+	s.looks, s.more, s.renewal = nil, false, renewal{texts: map[string]string{}}
 	clear(s.badConfigs)
 	for id := range s.watchers {
 		delete(s.watchers, id)
@@ -507,6 +506,7 @@ func (s *Server) runOnce() error {
 		s.mu.Lock()
 		s.conn = nil
 		s.proc = nil
+		s.renewal.over()
 		s.mu.Unlock()
 		p.kill(0)
 	}()
@@ -563,7 +563,7 @@ func (s *Server) runOnce() error {
 	case ReadyFirstAnswer:
 		s.setLocked(StateIndexing, "", "")
 		go func() { // no RequestTimeout: a big project takes longer
-			s.lookGo(running)
+			s.firstLook(func() { s.lookGo(running) })
 			err := conn.Call(running, "workspace/symbol", map[string]any{"query": "code-reader"}, nil)
 			if running.Err() == nil && !errors.Is(err, ErrClosed) {
 				s.loaded()
@@ -578,7 +578,7 @@ func (s *Server) runOnce() error {
 		go func() {
 			ctx, cancel := context.WithTimeout(running, surveyTime)
 			defer cancel()
-			if s.look(ctx); running.Err() == nil {
+			if s.firstLook(func() { s.look(ctx) }); running.Err() == nil {
 				s.loaded()
 			}
 		}()
@@ -835,8 +835,8 @@ func (s *Server) freeDocsLocked(rel string) []string {
 
 // FilesChanged tells the server about changes on disk: open files get their
 // new content, and every change that matches a pattern the server registered
-// goes out as workspace/didChangeWatchedFiles.
-func (s *Server) FilesChanged(changes []watch.Change) {
+// goes out as workspace/didChangeWatchedFiles. What it returns is as of lookAgain.
+func (s *Server) FilesChanged(changes []watch.Change) <-chan struct{} {
 	s.telling.Lock()
 	s.mu.Lock()
 	conn := s.conn
@@ -865,7 +865,7 @@ func (s *Server) FilesChanged(changes []watch.Change) {
 	}
 	s.telling.Unlock()
 	if conn == nil {
-		return
+		return nil
 	}
 	for _, rel := range reopen {
 		s.Open(rel)
@@ -883,7 +883,11 @@ func (s *Server) FilesChanged(changes []watch.Change) {
 	if len(events) > 0 {
 		conn.Notify("workspace/didChangeWatchedFiles", map[string]any{"changes": events})
 	}
-	if s.surveys() {
-		s.lookAgain(changes)
+	if s.spec.Readiness == ReadyQuiescent {
+		s.renewAfter(changes)
 	}
+	if s.surveys() {
+		return s.lookAgain(changes)
+	}
+	return nil
 }

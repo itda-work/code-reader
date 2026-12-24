@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"path"
@@ -516,6 +517,7 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 		st := q.s.Status()
 		return RelAnswer{State: AnswerUnavailable, Reason: "언어 서버(" + st.Server + ")는 호출 관계에 답하지 않습니다.", Server: st, Edges: []RelEdge{}}
 	}
+	unsure := q.s.unsure()
 	raw, it, gone, err := q.item(ctx, "call", "textDocument/prepareCallHierarchy", rel, at, name)
 	a := &RelAnswer{Gone: gone}
 	if err != nil || raw == nil {
@@ -596,7 +598,7 @@ func (m *Manager) Calls(ctx context.Context, rel string, at Position, name strin
 	}
 	out := q.finish(a, nil)
 	if side == SideIn && out.State == AnswerFinal {
-		if why := q.s.lacks(callers, rel); why != "" { // a caller may be missing as a use may
+		if why := cmp.Or(q.s.lacks(callers, rel), unsure); why != "" { // a caller may be missing as a use may
 			out.State, out.Reason = AnswerProvisional, why
 		} else if m.commonJS(rel, nil) {
 			out.State, out.Reason = AnswerProvisional, commonJSLack

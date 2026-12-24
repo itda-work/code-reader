@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -45,13 +46,33 @@ type cargoMeta struct {
 // of the crates it checked, none when cargo did not say which there are.
 func (c *cargoRunner) job(ctx context.Context, dir string) (j *cargoJob, dirs []string) {
 	j = &cargoJob{dir: dir, state: CheckFailed, files: map[string]Coverage{}, lent: map[string]bool{}, roots: map[string]bool{}, text: map[string]bool{},
-		items: map[string][]Problem{}, hash: map[string]string{}}
+		items: map[string][]Problem{}}
+	dirs, reads, made, file := j.run(ctx, c)
+	named := map[string]bool{}
+	maps.Copy(made, c.note(reads, made, named))
+	for rel := range j.files {
+		j.text[rel] = !j.roots[rel] && (named[rel] || named["*/"+path.Base(rel)])
+	}
+	if file != "" {
+		if b, err := json.Marshal(made); err == nil {
+			os.WriteFile(file, b, 0o600)
+		}
+	}
+	return j, dirs
+}
+
+// run is job but for what is to be written down: what was read, and in file, if
+// any, what the output folder is made from (made: what clean knew of it).
+func (j *cargoJob) run(ctx context.Context, c *cargoRunner) (dirs []string, reads []reader, made map[string]map[string]madeFrom, file string) {
+	began := time.Now()
 	root := c.m.o.Repo.Path()
-	at := filepath.Join(root, dir)
-	c.far.workspace(at)
+	at := filepath.Join(root, j.dir)
+	first, none := workspace(at)
+	reads, made = []reader{{files: first, began: began}}, map[string]map[string]madeFrom{}
+	defer func() { c.missed(none) }()
 	if standIns(c.tools["cargo"], c.tools["rustc"]) && ownToolchain(at) {
 		j.reason = ownToolchainWhy
-		return j, nil
+		return
 	}
 	var meta cargoMeta
 	end := c.run(ctx, at, []string{"metadata", "--no-deps", "--format-version", "1", "--locked", "--offline"}, func(r io.Reader) {
@@ -59,11 +80,12 @@ func (c *cargoRunner) job(ctx context.Context, dir string) (j *cargoJob, dirs []
 	})
 	if end.err != nil || end.code != 0 || meta.Root == "" {
 		j.reason = c.why(end, nil, "")
-		return j, nil
+		return
 	}
-	c.far.workspace(meta.Root)
+	first, _ = workspace(meta.Root)
+	reads[0].files = append(reads[0].files, first...)
 	for _, p := range meta.Packages {
-		c.far.add(p.Manifest)
+		reads[0].files = append(reads[0].files, p.Manifest)
 	}
 	var pkgs []cargoPackage
 	args := []string{"check", "--all-targets", "--keep-going", "--message-format=json", "--locked", "--offline"}
@@ -83,19 +105,15 @@ func (c *cargoRunner) job(ctx context.Context, dir string) (j *cargoJob, dirs []
 	}
 	if len(pkgs) == 0 {
 		j.reason = "이 폴더 안에서 검사할 crate를 찾지 못했습니다."
-		return j, nil
+		return
 	}
-	made, before, end := c.clean(ctx, at, meta.Packages)
-	if end.err != nil || end.code != 0 {
+	if made, end = c.clean(ctx, at, meta.Packages); end.err != nil || end.code != 0 {
 		j.reason = c.why(end, nil, "")
-		return j, nil
+		return
 	}
-	began := time.Now()
 	out := newCargoOut(c.m, meta.Root)
-	end = c.run(ctx, at, args, out.read)
-	read := c.scriptReads(out, pkgs)
-	if end.err == nil {
-		c.remember(at, made, before, out, read, began)
+	if end = c.run(ctx, at, args, out.read); end.err == nil {
+		file = c.madeFile(at)
 	}
 	j.ended = out.finished && end.err == nil
 	j.whole = j.ended && out.success && end.code == 0
@@ -105,7 +123,6 @@ func (c *cargoRunner) job(ctx context.Context, dir string) (j *cargoJob, dirs []
 	for _, ps := range j.items {
 		sortProblems(ps)
 	}
-	maps.Copy(j.hash, out.hash)
 	reason := c.why(end, out, strings.Join(out.homeless, "\n"))
 	switch {
 	case j.whole, j.ended && out.errors > 0 && reason == "":
@@ -115,32 +132,44 @@ func (c *cargoRunner) job(ctx context.Context, dir string) (j *cargoJob, dirs []
 	default:
 		j.reason = reason
 	}
+	reads = append(reads, c.scriptReads(ctx, out, pkgs, began)...)
+	reads = append(reads, c.compiled(out, pkgs, began)...)
 	j.look(c, out, pkgs, end.stderr, began)
-	for _, manifest := range out.manifest {
-		c.far.add(manifest)
+	for id, manifest := range out.manifest {
+		reads[0].files = append(reads[0].files, manifest)
+		dir := filepath.Dir(manifest)
+		if under(dir, root) {
+			continue
+		}
+		// a crate may take over what the Cargo.toml of its workspace says, and cargo looks for a build.rs
+		seen, not := workspace(filepath.Dir(dir))
+		other := func(p string) bool { return filepath.Base(p) != "Cargo.toml" }
+		seen, not = slices.DeleteFunc(seen, other), slices.DeleteFunc(not, other)
+		if script := filepath.Join(dir, "build.rs"); stampOf(script) == (fileStamp{}) {
+			not = append(not, script)
+		} else if _, had := out.scripts[id]; !had {
+			seen = append(seen, script)
+		}
+		reads[0].files, none = append(reads[0].files, seen...), append(none, not...)
 	}
-	for file, rel := range out.files {
-		if rel == "" { // with an error in it: a crate that failed has no list of its files
-			c.far.add(out.abs(file))
+	// with an error in them, or a warning: of a crate that failed it may not be said that it has them
+	known := map[string]bool{}
+	for _, rd := range reads {
+		for _, p := range rd.files {
+			known[p] = true
 		}
 	}
-	for _, files := range read {
-		for _, f := range files {
-			c.far.add(f)
+	for file := range out.files {
+		if p := out.abs(file); !known[p] {
+			reads[0].files = append(reads[0].files, p)
 		}
 	}
-	return j, dirs
+	return
 }
 
-// madeOf is what the output folder has of one crate: the files it was compiled
-// from, as they were.
-type madeOf struct {
-	Ended int64 // of the check that compiled it or found it compiled
-	Files map[string]fileStamp
-}
-
-// madeFile keeps what the output folder has for the workspace that is checked
-// in dir. While a check runs there is none: if the app dies, nothing is known.
+// madeFile keeps what the output folder has for the workspace that is checked in
+// dir: for each crate the files it was made from. While a check runs there is none:
+// if the app dies, nothing is known.
 func (c *cargoRunner) madeFile(dir string) string {
 	return filepath.Join(filepath.Dir(c.target), cacheKey(dir)+".json")
 }
@@ -148,23 +177,24 @@ func (c *cargoRunner) madeFile(dir string) string {
 // clean has cargo forget the crates it would wrongly take for compiled. cargo
 // compiles again when a file is newer than its output. An older one that was
 // put in its place (mv, cp -p, an archive) is not, and cargo says of the text
-// before that it passed. before has the files as they are now.
-func (c *cargoRunner) clean(ctx context.Context, dir string, members []cargoPackage) (made map[string]madeOf, before map[string]fileStamp, end cargoEnd) {
-	made, before = map[string]madeOf{}, map[string]fileStamp{}
+// before that it passed. Nor does cargo look at the time of a folder: when one that
+// a build script reads is not as it was, or it is not known what the script saw in
+// it, the script would not run again, and that would never be known.
+func (c *cargoRunner) clean(ctx context.Context, dir string, members []cargoPackage) (made map[string]map[string]madeFrom, end cargoEnd) {
 	old := map[string]bool{}
 	if b, err := os.ReadFile(c.madeFile(dir)); err != nil || json.Unmarshal(b, &made) != nil {
+		made = map[string]map[string]madeFrom{} // there is none, or it is of another version of the app
 		if _, err := os.Stat(c.target); err == nil {
 			for _, p := range members {
 				old[p.ID] = true
 			}
 		}
 	}
-	for id, m := range made {
-		for f, was := range m.Files {
-			is := stampOf(f)
-			before[f] = is
-			if is != was && is.Mod <= m.Ended {
+	for id, files := range made {
+		for p, was := range files {
+			if is, _ := c.m.look(p, was.reading); (!was.Sure || !was.same(is)) && (is.Stamp.Dir || slices.ContainsFunc(was.Read, func(at int64) bool { return is.Stamp.Mod <= at })) {
 				old[id] = true
+				break
 			}
 		}
 	}
@@ -174,7 +204,6 @@ func (c *cargoRunner) clean(ctx context.Context, dir string, members []cargoPack
 		if old[p.ID] {
 			args = append(args, "-p", p.ID)
 			delete(old, p.ID)
-			delete(made, p.ID)
 		}
 	}
 	if len(args) > n {
@@ -188,44 +217,6 @@ func (c *cargoRunner) clean(ctx context.Context, dir string, members []cargoPack
 	}
 	os.Remove(c.madeFile(dir))
 	return
-}
-
-// remember writes down for clean what the output folder has now. read is what
-// the build scripts read.
-func (c *cargoRunner) remember(dir string, made map[string]madeOf, before map[string]fileStamp, out *cargoOut, read map[string][]string, began time.Time) {
-	now := map[string]madeOf{}
-	note := func(id, f string) {
-		st, ok := before[f]
-		if !ok && changeTime(f).Before(began) { // else it is not known what was compiled
-			st = stampOf(f)
-		}
-		if !under(f, c.target) {
-			now[id].Files[f] = st
-		}
-	}
-	for key, u := range out.units {
-		if !u.normal && !u.test {
-			continue // a compile that failed is made again anyway
-		}
-		id, _, _ := strings.Cut(key, "\x00")
-		if now[id].Files == nil {
-			now[id] = madeOf{Ended: time.Now().UnixNano(), Files: map[string]fileStamp{}}
-		}
-		for _, f := range u.files {
-			note(id, out.abs(f))
-		}
-	}
-	for id, files := range read {
-		for _, f := range files {
-			if fi, err := os.Stat(f); err == nil && !fi.IsDir() && now[id].Files != nil {
-				note(id, f)
-			}
-		}
-	}
-	maps.Copy(made, now)
-	if b, err := json.Marshal(made); err == nil {
-		os.WriteFile(c.madeFile(dir), b, 0o600)
-	}
 }
 
 // relUnder is p as a relative name when it is dir or in it.
@@ -256,9 +247,9 @@ type cargoOut struct {
 	failed   map[string]bool       // names of packages in which an error was said
 	items    []Problem
 	errors   int
-	homeless []string // errors with no place in the opened folder
-	hash     map[string]string
-	deps     map[string]bool     // rustc's lists of files of the targets that passed
+	homeless []string            // errors with no place in the opened folder
+	compiles []reader            // that passed
+	deps     map[string]bool     // rustc's lists of files of these
 	manifest map[string]string   // of the packages from folders of this machine: their Cargo.toml
 	scripts  map[string][]string // of those with a build script: its OUT_DIRs, none if it did not run
 
@@ -268,7 +259,7 @@ type cargoOut struct {
 }
 
 func newCargoOut(m *Manager, root string) *cargoOut {
-	return &cargoOut{m: m, root: root, units: map[string]*cargoUnit{}, failed: map[string]bool{}, hash: map[string]string{}, deps: map[string]bool{},
+	return &cargoOut{m: m, root: root, units: map[string]*cargoUnit{}, failed: map[string]bool{}, deps: map[string]bool{},
 		manifest: map[string]string{}, scripts: map[string][]string{}, seen: map[string]bool{}, files: map[string]string{}, lines: map[string][]string{}}
 }
 
@@ -372,6 +363,11 @@ func (o *cargoOut) read(r io.Reader) {
 			u.files = append(u.files, files...)
 			u.blind = u.blind || from == ""
 			o.deps[from] = true
+			rd := reader{pkg: l.Package, made: compileHash(append(l.Filenames, from)...)}
+			for _, f := range files {
+				rd.files = append(rd.files, o.abs(f))
+			}
+			o.compiles = append(o.compiles, rd)
 		case "build-script-executed":
 			if pathPackage(l.Package) {
 				o.scripts[l.Package] = append(o.scripts[l.Package], l.OutDir)
@@ -463,14 +459,12 @@ func (o *cargoOut) locate(file string) string {
 	return rel
 }
 
-// line is line n of rel as it is now; settle finds out if it was another text
-// that was compiled.
+// line is line n of rel as it is now; if another text was compiled, note finds out.
 func (o *cargoOut) line(rel string, n int) string {
 	ls, ok := o.lines[rel]
 	if !ok {
 		if f, err := o.m.o.Repo.Read(rel); err == nil && f.Kind == repo.KindText {
 			ls = strings.Split(f.Content, "\n")
-			o.hash[rel] = f.Hash
 		}
 		o.lines[rel] = ls
 	}
@@ -519,6 +513,96 @@ func depFiles(made []string) (files []string, from string) {
 	return nil, ""
 }
 
+var hashed = regexp.MustCompile(`-([0-9a-f]{16})(?:[./]|$)`)
+
+// compileHash is the hash cargo puts in the names of what a compile makes.
+func compileHash(made ...string) (hash string) {
+	for _, f := range made {
+		for _, m := range hashed.FindAllStringSubmatch(f, -1) {
+			hash = m[1]
+		}
+	}
+	return hash
+}
+
+// compiled lists what rustc read. For each compile, also for one that fails, cargo
+// leaves a file from when it began. Of one that left no list of its files these are
+// all sources of its crate that are known.
+func (c *cargoRunner) compiled(out *cargoOut, pkgs []cargoPackage, began time.Time) (reads []reader) {
+	times, lists := map[string]time.Time{}, map[string]string{} // by hash
+	crates := map[string]map[string]bool{}                      // name -> hashes
+	for _, dir := range c.depDirs() {
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			if strings.HasSuffix(e.Name(), ".d") {
+				lists[compileHash(e.Name())] = filepath.Join(dir, e.Name())
+			}
+		}
+		dir = filepath.Join(filepath.Dir(dir), ".fingerprint")
+		ents, _ = os.ReadDir(dir)
+		for _, e := range ents {
+			hash := compileHash(e.Name())
+			if at := modTime(filepath.Join(dir, e.Name(), "invoked.timestamp")); !at.IsZero() {
+				name := strings.TrimSuffix(e.Name(), "-"+hash)
+				if times[hash] = at; crates[name] == nil {
+					crates[name] = map[string]bool{}
+				}
+				crates[name][hash] = true
+			}
+		}
+	}
+	sources := func(manifest string) (files []string) {
+		root, dir := c.m.o.Repo.Path(), filepath.Dir(manifest)
+		for p := range c.prev { // also those that git ignores, or outside of the folder
+			if rel, in := relUnder(root, p); under(p, dir) && filepath.Ext(p) == ".rs" && (!in || filepath.Join(root, c.crateOf(rel)) == dir) {
+				files = append(files, p)
+			}
+		}
+		if rel, in := relUnder(root, dir); in {
+			for _, f := range c.crates[rel] {
+				if p := filepath.Join(root, f); filepath.Ext(p) == ".rs" && c.prev[p] == (reading{}) {
+					files = append(files, p)
+				}
+			}
+		}
+		return files
+	}
+	done := map[string]bool{}
+	for _, rd := range out.compiles {
+		done[rd.made] = true
+		if rd.began = times[rd.made]; rd.began.IsZero() {
+			rd.began = began
+		}
+		if len(rd.files) == 0 {
+			rd.files = sources(out.manifest[rd.pkg])
+		}
+		reads = append(reads, rd)
+	}
+	manifests := maps.Clone(out.manifest)
+	for _, p := range pkgs {
+		manifests[p.ID] = p.Manifest
+	}
+	for id, manifest := range manifests {
+		for hash := range crates[packageName(id)] {
+			at := times[hash]
+			if done[hash] || at.Before(began) {
+				continue
+			}
+			rd := reader{began: at}
+			if d := lists[hash]; !modTime(d).Before(at) { // else it is of one before
+				for _, f := range readDep(d) {
+					rd.files = append(rd.files, out.abs(f))
+				}
+			}
+			if len(rd.files) == 0 {
+				rd.files = sources(manifest)
+			}
+			reads = append(reads, rd)
+		}
+	}
+	return reads
+}
+
 // globDeps finds the .d files of crate in dir that were written after since.
 func globDeps(dir, crate string, since time.Time) []string {
 	ents, _ := os.ReadDir(dir)
@@ -560,7 +644,6 @@ func (j *cargoJob) look(c *cargoRunner, out *cargoOut, pkgs []cargoPackage, stde
 			if under(abs, c.target) { // made by a build script
 				continue
 			}
-			c.far.add(abs)
 			if rel, ok := relUnder(root, abs); ok && strings.HasSuffix(rel, ".rs") && j.files[rel] != CoverPartial {
 				j.lent[rel] = lent && (j.files[rel] == "" || j.lent[rel])
 				j.files[rel] = as
@@ -625,9 +708,17 @@ func (j *cargoJob) look(c *cargoRunner, out *cargoOut, pkgs []cargoPackage, stde
 // platform the repository names.
 func (c *cargoRunner) depDirs() []string {
 	var out []string
-	for _, pat := range []string{"debug/deps", "debug/examples", "*/debug/deps", "*/debug/examples"} {
-		dirs, _ := filepath.Glob(filepath.Join(c.target, pat))
-		out = append(out, dirs...)
+	ents, _ := os.ReadDir(c.target) // no Glob: the name of the opened folder is in it
+	names := []string{"debug"}
+	for _, e := range ents {
+		names = append(names, filepath.Join(e.Name(), "debug"))
+	}
+	for _, name := range names {
+		for _, dir := range []string{"deps", "examples"} {
+			if dir = filepath.Join(c.target, name, dir); stampOf(dir) != (fileStamp{}) {
+				out = append(out, dir)
+			}
+		}
 	}
 	return out
 }
