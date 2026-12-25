@@ -390,6 +390,20 @@ func main() {
 				}
 			}
 			return c.ChangeReasons(num(0), str(1), str(2), str(3), hunks)
+		case "AskReasons", "KnownReasons":
+			var rows []core.ReasonRow
+			if len(args) > 3 {
+				if err := json.Unmarshal(args[3], &rows); err != nil {
+					return nil, err
+				}
+			}
+			if method == "KnownReasons" {
+				return c.KnownReasons(num(0), str(1), str(2), rows)
+			}
+			return c.AskReasons(num(0), str(1), str(2), rows)
+		case "StopReasons":
+			c.StopReasons()
+			return nil, nil
 		case "ReadMarks":
 			var paths []string
 			if len(args) > 1 {

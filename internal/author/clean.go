@@ -39,12 +39,18 @@ func Clean(s string, limit int) string {
 		space = false
 		b.WriteRune(r)
 	}
-	rs := []rune(b.String())
 	if len(strings.Trim(b.String(), string([]rune{zwj, zwnj}))) == 0 {
 		return ""
 	}
+	return Cut(b.String(), limit)
+}
+
+// Cut makes s no longer than limit characters, with "…" at the end of what was
+// longer.
+func Cut(s string, limit int) string {
+	rs := []rune(s)
 	if len(rs) <= limit {
-		return string(rs)
+		return s
 	}
 	cut := limit - 1
 	// not inside a character made of several code points

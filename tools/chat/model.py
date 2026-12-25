@@ -8,7 +8,8 @@ without a subscription, and everything it would have sent out is in the log.
 
 An answer is {"text": str}, {"tools": [[name, input], ...]}, {"status": 401, "type": "...", "message": "..."}
 or {"slow": seconds, "text": str} (the text a word at a time over that long).
-When the script is used up the answer is "done".
+When the script is used up the answer is "done". Requests without tools are Claude
+Code's own and get "ok", but for toolless=True: then they are what is asked for.
 """
 import json
 import threading
@@ -17,10 +18,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Model:
-    def __init__(self, turns, log):
+    def __init__(self, turns, log, toolless=False):
         self.turns = list(turns)
         self.log = log
         self.bodies = []
+        self.toolless = toolless
         self.lock = threading.Lock()
         me = self
 
@@ -55,7 +57,7 @@ class Model:
                         with open(me.log, "a") as f:
                             f.write(json.dumps(req, ensure_ascii=False) + "\n")
                     # requests without tools are Claude Code's own (a title, a check)
-                    turn = (me.turns.pop(0) if me.turns else {"text": "done"}) if req.get("tools") else {"text": "ok"}
+                    turn = (me.turns.pop(0) if me.turns else {"text": "done"}) if req.get("tools") or me.toolless else {"text": "ok"}
                 if "status" in turn:
                     return self.reply(turn["status"], {"type": "error", "error": {"type": turn["type"], "message": turn["message"]}})
                 self.stream(req, turn)

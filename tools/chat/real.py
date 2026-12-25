@@ -516,6 +516,97 @@ def plain(d):
     return repo
 
 
+def scenario_reasons():
+    """A reason is asked for (docs/briefs/3d-asked-reasons.md): one request without
+    tools, from an empty folder, that leaves no record. The control runs the same
+    message in the opened folder without the app's space after "@"; what is
+    outside of it is kept out by --restricted too. An "@agent-..." is no path and
+    keeps its "@": it is the environment that stops what Claude Code would add."""
+    d = OUT / "reasons"
+    repo = plain(d)
+    (repo / "src/b.py").write_text("ATTACHED_B = 1\n")
+    (repo / "CLAUDE.md").write_text("CANARY-claudemd\n")
+    git(repo, "init", "-q", "-b", "main", check=True)
+    who = ("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid")
+    git(repo, "add", "-A", check=True)
+    git(repo, *who, "commit", "-qm", "base", check=True)
+    m = Model([{"text": "h1 | 2 | 까닭"}, {"tools": [["Read", {"file_path": f"{repo}/src/b.py"}]]}, *[{"status": 429, "type": "rate_limit_error", "message": "made-up"}] * 50], d / "model.jsonl", toolless=True)
+    env = fake_env(d, m)
+    app = App(d, repo, {"env": env})
+    app.close()
+    f = d / "data/settings.json"  # the notice was seen
+    f.write_text(json.dumps({**json.loads(f.read_text()), "chatPanel": {"reasonsNoticed": True}}))
+    app = App(d, repo, {"env": env}, view="src/a.py")
+    base = app.call("Changes", "")["base"]
+    outside = d / "outside.txt"
+    outside.write_text("ATTACHED_OUT = 1\n")
+    (repo / "src/a.py").write_text(f"# see @src/b.py @{outside} @../b.py @~/x @agent-Explore\nA = 2\n")
+    git(repo, *who, "commit", "-qam", f"Title\n\nBecause of @src/b.py and @{outside}, says @agent-general-purpose here.", check=True)
+
+    def ask():
+        s = app.call("Changes", base)
+        t = app.call("ChangeText", s["id"], "src/a.py")["token"]
+        t0 = time.time()
+        a = app.call("AskReasons", s["id"], "src/a.py", t, [{"name": "", "hunks": [{"oldFrom": 1, "oldTo": 1, "newFrom": 1, "newTo": 2}], "groups": [{"hunks": [0], "comments": []}]}])
+        return a, time.time() - t0
+
+    records = lambda: sorted(str(p.relative_to(d / "home")) for p in (d / "home").rglob("*.jsonl"))  # noqa: E731
+    first, took = ask()
+    n, body = len(m.bodies), m.bodies[0]
+    sent, one = m.sent(), first["rows"][0][0]
+    text = "\n".join(c["text"] for x in body["messages"] for c in ([{"text": x["content"]}] if isinstance(x["content"], str) else x["content"]) if "text" in c)
+    say(f"reasons: {first['state']} {first['reason']!r} {one}; {took:.1f} s; {n} request(s), model {body['model']}, tools {len(body.get('tools') or [])}, records {records()}",
+        f"reasons: attached {re.findall('ATTACHED_[A-Z]+|CANARY-[a-z]+', sent)}")
+    check(first["state"] == "ok" and one["state"] == "picked" and one["gloss"] == "까닭" and one["quote"].startswith("Because of @src/b.py"), f"reasons: {first}")
+    check(n == 1 and not body.get("tools"), f"reasons: {n} requests, tools {body.get('tools')}")
+    check("For each hunk you get its changed lines" in json.dumps(body["system"]) and "Because of @ src/b.py" in text, "reasons: not what was to be sent")
+    check("ATTACHED" not in sent and "CANARY" not in sent, "reasons: something was attached")
+    check("says @agent-general-purpose here" in text and "@agent-Explore" in text and "invoke the agent" not in sent, "reasons: a sentence about an agent, or the control is gone")
+    check(records() == [], f"reasons: a record: {records()}")
+    check(not (d / "data/chats.json").exists(), "reasons: remembered as a conversation")
+    # control: the same options, in the opened folder, with the text as it was
+    args = json.loads([l for l in (d / "bin/starts.jsonl").read_text().splitlines() if "--system-prompt" in l][-1])["args"]
+    raw = text[text.index("[The material"):].replace("@ ", "@")
+    off = {"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1"}  # as the app sets it
+
+    def direct(name, argv, content, cwd, more):
+        c = Model([], d / f"control-{name}.jsonl", toolless=True)
+        subprocess.run([CLAUDE, *argv], input=json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n", cwd=cwd,
+                       env={"PATH": os.environ["PATH"], "TERM": "dumb", "USER": os.environ["USER"], **env, **more, "ANTHROPIC_BASE_URL": c.url}, capture_output=True, text=True, timeout=60)
+        return c
+
+    loose = [x for x in args if x != "--restricted"]
+    for name, argv, more, want in (("same", args, {}, {"ATTACHED_B", "invoke the agent"}), ("loose", loose, {}, {"ATTACHED_B", "ATTACHED_OUT", "invoke the agent"}), ("off", loose, off, set())):
+        got = set(re.findall("ATTACHED_[A-Z]+|invoke the agent", direct(name, argv, raw, repo, more).sent()))
+        say(f"reasons control, in the opened folder, {name}: attached {sorted(got)}")
+        check(got == want, f"reasons: control, {name}: attached {got}")
+    # a text without an "@" goes out the same with that environment and without
+    plainly = raw.replace("@", "")
+    bodies = [[{k: v for k, v in b.items() if k != "metadata"} for b in direct(n, args, plainly, d / "data/empty", more).bodies] for n, more in (("with", off), ("without", {}))]
+    say(f"reasons: without an @, {[len(b) for b in bodies]} request(s), the same body {bodies[0] == bodies[1]}")
+    check(len(bodies[0]) == 1 and bodies[0] == bodies[1], "reasons: the environment changes a request without an @")
+
+    def again(name):
+        (repo / "src/a.py").write_text(f"# {name}\nA = 3\n")
+        git(repo, *who, "commit", "-qam", f"T\n\n{name}", check=True)
+        a, took = ask()
+        left = app.pids()
+        end = time.time() + 5
+        while time.time() < end and any("claude" in x for x in subprocess.run(["ps", "-o", "comm=", "-p", ",".join(map(str, left)) or "0"], capture_output=True, text=True).stdout.splitlines()):
+            time.sleep(0.05)
+        names = subprocess.run(["ps", "-o", "comm=", "-p", ",".join(map(str, app.pids())) or "0"], capture_output=True, text=True).stdout
+        say(f"reasons {name}: {a['state']} {a['reason']!r} stop {a['stop']} after {took:.1f} s; left {[x for x in names.splitlines() if 'claude' in x]}")
+        check("claude" not in names, f"reasons {name}: left {names}")
+        return a, took
+
+    a, _ = again("tool")
+    check(a["state"] == "failed" and "도구" in a["reason"] and a["rows"][0][0]["state"] == "failed" and "ATTACHED" not in m.sent(), f"reasons: a tool: {a}")
+    a, took = again("limit")
+    check(a["state"] == "failed" and a["stop"] and "한도" in a["reason"] and took < 65, f"reasons: 429 over and over: {a} after {took:.0f} s")
+    check(records() == [], f"reasons: a record: {records()}")
+    app.close()
+
+
 def scenario_end():
     """Nothing stays behind: another folder, and the app killed."""
     def one(how):

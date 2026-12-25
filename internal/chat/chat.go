@@ -435,7 +435,7 @@ func (s *session) idle() (alive bool, p *Problem) {
 			if !ok {
 				return false, nil
 			}
-			if p := broken(m); p != nil {
+			if p := s.broken(m); p != nil {
 				return true, p
 			}
 		default:
@@ -445,16 +445,22 @@ func (s *session) idle() (alive bool, p *Problem) {
 }
 
 // broken checks what every message must hold to, whenever it comes.
-func broken(m message) *Problem {
+func (s *session) broken(m message) *Problem {
 	if m.broken {
-		return mismatch([]string{"JSON이 아닌 출력"})
+		return mismatch(s.kind, []string{"JSON이 아닌 출력"})
 	}
 	if m.Type == "system" && m.Subtype == "init" {
-		if b, absent := breaches(m); absent {
+		if b, absent := breaches(s.kind, m); absent {
 			return notJoined(b)
 		} else if len(b) > 0 {
-			return mismatch(b)
+			return mismatch(s.kind, b)
 		}
+		if s.model = m.Model; s.kind == why {
+			return unfit(m.Model)
+		}
+	}
+	if s.kind == why && m.Type == "control_request" {
+		return mismatch(s.kind, []string{"앱에 보낸 요청"})
 	}
 	return nil
 }
@@ -465,14 +471,12 @@ func broken(m message) *Problem {
 // ever passes it on to the model, it carries nothing of the opened folder.
 const handshake = "/context"
 
-// start runs Claude Code for the conversation and checks its init message.
-// The question goes out only after this has returned a session.
-func (c *Chat) start(t *turn) (*session, *Problem) {
-	set := c.o.Settings()
-	f := lsp.DefaultFinder(c.o.Repo.Path())
-	if c.o.Finder != nil {
-		f = *c.o.Finder
-		f.Exclude = c.o.Repo.Path()
+// findClaude finds the user's Claude Code. What it gives is for a conversation.
+func findClaude(o Options, set settings.Chat) (launch, *Problem) {
+	f := lsp.DefaultFinder(o.Repo.Path())
+	if o.Finder != nil {
+		f = *o.Finder
+		f.Exclude = o.Repo.Path()
 	}
 	name := set.Command
 	if name == "" {
@@ -480,18 +484,34 @@ func (c *Chat) start(t *turn) (*session, *Problem) {
 	}
 	bin, ok := f.Look(name)
 	if !ok {
-		return nil, notInstalled(set.Command)
+		return launch{}, notInstalled(set.Command)
 	}
-	os.MkdirAll(c.o.DataDir, 0o700) // it cannot be closed (dataName) before it is there
-	c.mu.Lock()
-	l := launch{bin: bin, path: f.Dirs(), root: c.o.Repo.Path(), data: c.o.DataDir, model: set.Model, language: set.Language, resume: c.id}
-	c.mu.Unlock()
-	version, p := c.version(t, l)
+	os.MkdirAll(o.DataDir, 0o700) // it cannot be closed (dataName) before it is there
+	return launch{bin: bin, path: f.Dirs(), root: o.Repo.Path(), data: o.DataDir, language: set.Language}, nil
+}
+
+// usable checks the version of the program that l names.
+func usable(l launch, stop <-chan struct{}) *Problem {
+	version, p := versionOf(l, stop)
+	if p == nil && !atLeast(version, MinVersion) {
+		p = tooOld(l.kind, version)
+	}
+	return p
+}
+
+// start runs Claude Code for the conversation and checks its init message.
+// The question goes out only after this has returned a session.
+func (c *Chat) start(t *turn) (*session, *Problem) {
+	set := c.o.Settings()
+	l, p := findClaude(c.o, set)
 	if p != nil {
 		return nil, p
 	}
-	if !atLeast(version, MinVersion) {
-		return nil, tooOld(version)
+	c.mu.Lock()
+	l.model, l.resume = set.Model, c.id
+	c.mu.Unlock()
+	if p := usable(l, t.stop); p != nil {
+		return nil, p
 	}
 	s, err := newSession(l, newReader(c.o, &c.calls))
 	switch {
@@ -510,7 +530,7 @@ func (c *Chat) start(t *turn) (*session, *Problem) {
 		s.end()
 		return nil, died(s)
 	}
-	if p := s.greet(t, c.o.Wait); p != nil {
+	if p := s.greet(t.stop, c.o.Wait); p != nil {
 		c.quit(s)
 		if p.Code == "resume" {
 			c.mu.Lock()
@@ -527,22 +547,22 @@ func (c *Chat) start(t *turn) (*session, *Problem) {
 
 // greet sends the handshake and waits for the init message and the end of the
 // handshake's own turn.
-func (s *session) greet(t *turn, wait time.Duration) *Problem {
+func (s *session) greet(stop <-chan struct{}, wait time.Duration) *Problem {
 	s.say(handshake) // a process that is gone already shows below
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	seen := false
 	for {
 		select {
-		case <-t.stop:
+		case <-stop:
 			return died(s)
 		case <-timer.C:
-			return mismatch([]string{"초기화 이벤트가 오지 않음"})
+			return mismatch(s.kind, []string{"초기화 이벤트가 오지 않음"})
 		case m, ok := <-s.out:
 			if !ok {
 				return died(s)
 			}
-			if p := broken(m); p != nil {
+			if p := s.broken(m); p != nil {
 				return p
 			}
 			switch {
@@ -551,10 +571,10 @@ func (s *session) greet(t *turn, wait time.Duration) *Problem {
 			case m.Type == "result" && m.Startup == "resume_target_not_found":
 				return &Problem{Code: "resume", Message: "지난 대화를 Claude Code에서 찾지 못했습니다.", Todo: "다시 보내면 새 대화로 시작합니다."}
 			case m.Type == "result" && !seen:
-				return mismatch([]string{"초기화 이벤트가 없음"})
+				return mismatch(s.kind, []string{"초기화 이벤트가 없음"})
 			case m.Type == "result":
 				if !sessionID.MatchString(s.id) {
-					return mismatch([]string{"대화 번호가 없음"})
+					return mismatch(s.kind, []string{"대화 번호가 없음"})
 				}
 				return nil
 			}
@@ -564,9 +584,9 @@ func (s *session) greet(t *turn, wait time.Duration) *Problem {
 
 var versionText = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)`)
 
-// version asks the program for its version.
-func (c *Chat) version(t *turn, l launch) (string, *Problem) {
-	l.version = true
+// versionOf asks the program for its version.
+func versionOf(l launch, stop <-chan struct{}) (string, *Problem) {
+	l.kind = askVersion
 	fail := func(why string) (string, *Problem) {
 		return "", &Problem{Code: "died", Message: "Claude Code의 판을 알아내지 못했습니다: " + short(why), Todo: "터미널에서 claude --version이 되는지 확인하세요."}
 	}
@@ -582,7 +602,7 @@ func (c *Chat) version(t *turn, l launch) (string, *Problem) {
 		select {
 		case <-ctx.Done():
 			p.kill()
-		case <-t.stop:
+		case <-stop:
 			p.kill()
 		case <-done:
 		}
@@ -649,7 +669,7 @@ func (c *Chat) follow(t *turn, s *session) *Problem {
 				c.quit(s)
 				return p
 			}
-			if p := broken(m); p != nil {
+			if p := s.broken(m); p != nil {
 				c.quit(s)
 				return p
 			}

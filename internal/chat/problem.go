@@ -14,22 +14,42 @@ func notInstalled(command string) *Problem {
 		Todo: "code.claude.com/docs/en/setup 의 방법으로 설치하고 다시 보내세요."}
 }
 
-func tooOld(version string) *Problem {
-	return &Problem{Code: "tooOld", Message: "Claude Code(" + version + ")로는 대화할 수 없습니다. 이 앱은 " + MinVersion + "부터 확인했습니다.",
+func tooOld(k kind, version string) *Problem {
+	verb := "대화할"
+	if k == why {
+		verb = "까닭을 물을"
+	}
+	return &Problem{Code: "tooOld", Message: "Claude Code(" + version + ")로는 " + verb + " 수 없습니다. 이 앱은 " + MinVersion + "부터 확인했습니다.",
 		Todo: "터미널에서 claude update를 실행하고 다시 보내세요."}
 }
 
-func mismatch(what []string) *Problem {
-	return &Problem{Code: "mismatch", Message: "대화가 기대한 모습이 아니어서 끝냈습니다: " + short(strings.Join(what, ", ")),
+func mismatch(k kind, what []string) *Problem {
+	it := "대화가"
+	if k == why {
+		it = "까닭을 묻는 세션이"
+	}
+	return &Problem{Code: "mismatch", Message: it + " 기대한 모습이 아니어서 끝냈습니다: " + short(strings.Join(what, ", ")),
 		Todo: "기기의 관리 설정이 도구나 플러그인을 더했을 수 있습니다. 설정을 관리하는 사람에게 확인하세요."}
 }
 
 // notJoined is a mismatch where nothing is there that must not be: only the
 // app's own tools are not.
 func notJoined(what []string) *Problem {
-	p := mismatch(what)
+	p := mismatch(talk, what)
 	p.Todo = "이 앱이 아직 확인하지 않은 Claude Code 판이거나, 기기의 관리 설정이 앱의 도구를 막았을 수 있습니다. 설정을 관리하는 사람이 있으면 확인하세요."
 	return p
+}
+
+// unfit is a model that was tried and made reasons up (docs/briefs/3d-asked-reasons.md),
+// or one that is not named.
+func unfit(model string) *Problem {
+	switch {
+	case model == "":
+		return mismatch(why, []string{"모델의 이름이 없음"})
+	case strings.Contains(strings.ToLower(model), "haiku"):
+		return &Problem{Code: "model", Message: "이 모델은 근거가 없을 때도 까닭을 지어내어 묻지 않습니다 (" + short(model) + ")"}
+	}
+	return nil
 }
 
 func died(s *session) *Problem {

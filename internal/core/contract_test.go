@@ -62,6 +62,7 @@ func TestAnswersMatchTypes(t *testing.T) {
 		"CommitRow": changes.CommitRow{}, "ChangedFile": changes.File{}, "ChangeSet": changes.Set{},
 		"ChangeSides": changes.Sides{}, "ReadMark": readmarks.Mark{},
 		"Hunk": changes.Hunk{}, "ChangeReasons": changes.Reasons{}, "HunkReasons": changes.HunkReasons{}, "CommitReason": changes.CommitText{}, "TestReason": changes.NewTest{},
+		"ReasonGroup": changes.ReasonGroup{}, "ReasonRow": ReasonRow{}, "AskedReason": chat.AskedReason{}, "AskedReasons": AskedReasons{},
 		"keptTexts": changes.Kept{}, // written where it is given
 		"AppInfo":   AppInfo{}, "FileData": OutsideFile{}, "OutsideSource": outside.Source{}, "RepoImage": repo.Image{},
 		"LangStatus": lsp.Status{}, "Answer": lsp.Answer{}, "HoverAnswer": lsp.HoverAnswer{}, "Highlight": lsp.Highlight{}, "HighlightAnswer": lsp.HighlightAnswer{},

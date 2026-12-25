@@ -107,6 +107,8 @@ type ChatPanel struct {
 	Open    bool `json:"open"`
 	Width   int  `json:"width"`   // CSS px
 	Noticed bool `json:"noticed"` // the user has seen where questions go
+	// ReasonsNoticed: the user has seen what goes out when a reason is asked for
+	ReasonsNoticed bool `json:"reasonsNoticed"`
 }
 
 // panelFile is ChatPanel in the settings file. What the notice says changed when
@@ -116,6 +118,8 @@ type panelFile struct {
 	Open    bool `json:"open"`
 	Width   int  `json:"width"`
 	Noticed bool `json:"noticedLookup"`
+
+	ReasonsNoticed bool `json:"reasonsNoticed"`
 }
 
 // The panel's width.

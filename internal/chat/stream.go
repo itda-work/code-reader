@@ -18,6 +18,7 @@ type message struct {
 	Type    string          `json:"type"`
 	Subtype string          `json:"subtype"`
 	Session string          `json:"session_id"`
+	Model   string          `json:"model"`   // "init"
 	Message json.RawMessage `json:"message"` // body, for "assistant" and "user"
 	Event   struct {        // "stream_event"
 		Type  string `json:"type"`
@@ -57,6 +58,7 @@ type message struct {
 }
 
 type body struct {
+	Model   string          `json:"model"`
 	Content json.RawMessage `json:"content"`
 }
 
@@ -114,13 +116,17 @@ type session struct {
 	err  tail
 	id   string
 
-	reader  *reader    // answers what Claude Code asks of the app
+	kind    kind
+	model   string     // as the init message names it
+	reader  *reader    // answers what Claude Code asks of the app; nil where it may ask nothing
 	writing sync.Mutex // one line at a time goes to the standard input
 }
 
 func newSession(l launch, r *reader) (*session, error) {
-	s := &session{out: make(chan message, 1024), gone: make(chan struct{}), reader: r}
-	r.send = s.send
+	s := &session{kind: l.kind, out: make(chan message, 1024), gone: make(chan struct{}), reader: r}
+	if r != nil {
+		r.send = s.send
+	}
 	p, err := spawn(l, &s.err)
 	if err != nil {
 		return nil, err
@@ -137,7 +143,7 @@ func (s *session) read() {
 	for {
 		line, err := readLine(r)
 		if len(line) > 0 {
-			if m := parse(line); m.Type == "control_request" && !m.broken {
+			if m := parse(line); m.Type == "control_request" && !m.broken && s.reader != nil {
 				s.reader.take(m) // does not wait, and writes nothing here
 			} else {
 				select {
@@ -190,7 +196,9 @@ func (s *session) interrupt() error {
 // end kills the process group. It may be called more than once.
 func (s *session) end() {
 	s.once.Do(func() {
-		s.reader.close()
+		if s.reader != nil {
+			s.reader.close()
+		}
 		close(s.gone)
 		s.p.kill()
 	})
@@ -227,7 +235,9 @@ func (t *tail) String() string {
 //
 // absent: all that is wrong is that the reader's tools or its server are missing,
 // or that the server is not connected.
-func breaches(m message) (out []string, absent bool) {
+//
+// A session that is asked for reasons must have no tool and no server at all.
+func breaches(k kind, m message) (out []string, absent bool) {
 	var i struct {
 		Tools   *[]string `json:"tools"`
 		Servers *[]struct {
@@ -249,6 +259,9 @@ func breaches(m message) (out []string, absent bool) {
 		out = append(out, "도구 목록이 없음")
 	} else {
 		all := slices.Concat(tools, readerTools)
+		if k == why {
+			all = nil
+		}
 		for _, t := range *i.Tools {
 			if !slices.Contains(all, t) {
 				out = append(out, "도구 "+t)
@@ -269,7 +282,7 @@ func breaches(m message) (out []string, absent bool) {
 		mine := 0
 		for _, s := range *i.Servers {
 			switch {
-			case s.Name != readerName:
+			case s.Name != readerName || k == why:
 				out = append(out, "MCP 서버 "+s.Name)
 			case s.Status != "connected" || s.Source != "sdk":
 				out = append(out, fmt.Sprintf("MCP 서버 %s (상태 %q, 출처 %q)", s.Name, s.Status, s.Source))
@@ -281,7 +294,7 @@ func breaches(m message) (out []string, absent bool) {
 				mine++
 			}
 		}
-		if mine != 1 {
+		if mine != 1 && k != why {
 			out = append(out, fmt.Sprintf("MCP 서버 %s가 %d개", readerName, mine))
 			if mine == 0 {
 				missing++

@@ -103,15 +103,16 @@ type Core struct {
 	open   func(dir string) (*repo.Repo, error) // repo.Open; a test makes it slow
 	named  chan struct{}                        // closed once the folder of the command line is in chosen; nil: none was named
 
-	mu     sync.Mutex
-	repo   *repo.Repo
-	lsp    *lsp.Manager
-	who    *author.Reader
-	chat   *chat.Chat
-	inbox  *changes.Inbox
-	places *places.Store
-	typo   TypographyInfo
-	chosen []string // real paths of the folders the user named in this run
+	mu      sync.Mutex
+	repo    *repo.Repo
+	lsp     *lsp.Manager
+	who     *author.Reader
+	chat    *chat.Chat
+	inbox   *changes.Inbox
+	reasons *chat.Reasons
+	places  *places.Store
+	typo    TypographyInfo
+	chosen  []string // real paths of the folders the user named in this run
 	// opening is the folder written down as being opened, "" once it is drawn
 	opening string
 	// problems is View.Problems where it could not be saved, "" otherwise
@@ -240,11 +241,12 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 	who := author.New(author.Options{Repo: r, Trust: c.trust, OnChange: c.emitGitChanged})
 	talk := c.newChat(r, m)
 	inbox := c.newInbox(r)
+	reasons := c.newReasons(r)
 
 	c.opens.Lock()
 	if my < c.opened { // before anything of the open folder is stopped
 		c.opens.Unlock()
-		letGo(r, m, who, talk, inbox)
+		letGo(r, m, who, talk, inbox, reasons)
 		places.Opened(c.dataDir, real)
 		return RepoInfo{}, ErrOvertaken
 	}
@@ -253,8 +255,8 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 	c.side.Stop()
 	c.CancelSearch()
 	c.mu.Lock()
-	old, oldLSP, oldWho, oldChat, oldInbox := c.repo, c.lsp, c.who, c.chat, c.inbox
-	c.repo, c.lsp, c.who, c.chat, c.inbox = r, m, who, talk, inbox
+	old, oldLSP, oldWho, oldChat, oldInbox, oldReasons := c.repo, c.lsp, c.who, c.chat, c.inbox, c.reasons
+	c.repo, c.lsp, c.who, c.chat, c.inbox, c.reasons = r, m, who, talk, inbox, reasons
 	c.places, c.opening = places.New(c.dataDir, real), real
 	c.mu.Unlock()
 	if _, err := c.store.AddRecent(r.Path()); err != nil && c.setErr == "" {
@@ -262,18 +264,27 @@ func (c *Core) OpenRepo(dir string) (RepoInfo, error) {
 	}
 	c.opens.Unlock()
 	if old != nil {
-		letGo(old, oldLSP, oldWho, oldChat, oldInbox)
+		letGo(old, oldLSP, oldWho, oldChat, oldInbox, oldReasons)
 	}
 	return RepoInfo{Name: r.Name(), Path: r.Path()}, nil
 }
 
-// letGo ends all that belongs to a folder that is not the open one.
-func letGo(r *repo.Repo, m *lsp.Manager, who *author.Reader, talk *chat.Chat, inbox *changes.Inbox) {
-	inbox.Close()
-	talk.Close()
-	who.Close()
-	m.Close()
-	r.Close()
+// letGo ends all that belongs to a folder, for good. The parts were made together:
+// where there is a repo there are the others.
+func letGo(r *repo.Repo, m *lsp.Manager, who *author.Reader, talk *chat.Chat, inbox *changes.Inbox, reasons *chat.Reasons) {
+	atOnce(inbox.Close, reasons.Close, talk.Close, who.Close, m.Close)
+	r.Close() // the others read from it
+}
+
+// atOnce has all of ends begin at the same time and waits for every one. Nothing
+// goes on, or out, because another is slow to end: there is no order to get wrong.
+// Parts that use each other must take it that the other has ended.
+func atOnce(ends ...func()) {
+	var all sync.WaitGroup
+	for _, end := range ends {
+		all.Go(end)
+	}
+	all.Wait()
 }
 
 // CurrentRepo returns the open repository, or nil.
@@ -362,24 +373,14 @@ func (c *Core) WatchFile(rel, hash string) error {
 // Close stops watching, ends the conversation, stops the language servers and
 // closes the repository.
 func (c *Core) Close() {
-	c.watcher.Stop()
-	c.side.Stop()
-	c.CancelSearch()
-	if ch, err := c.conversation(); err == nil {
-		ch.Close()
-	}
-	if w := c.authors(); w != nil {
-		w.Close()
-	}
-	if b, err := c.changeInbox(); err == nil {
-		b.Close()
-	}
-	if m := c.manager(); m != nil {
-		m.Close()
-	}
-	if r := c.current(); r != nil {
-		r.Close()
-	}
+	c.mu.Lock()
+	r, m, who, talk, inbox, reasons := c.repo, c.lsp, c.who, c.chat, c.inbox, c.reasons
+	c.mu.Unlock()
+	atOnce(c.watcher.Stop, c.side.Stop, c.CancelSearch, func() {
+		if r != nil {
+			letGo(r, m, who, talk, inbox, reasons)
+		}
+	})
 }
 
 func (c *Core) manager() *lsp.Manager {
@@ -468,7 +469,7 @@ func (c *Core) Trust() (TrustInfo, error) {
 // Taking trust back, and a folder already trusted, ask nothing.
 func (c *Core) SetTrust(on bool) (TrustInfo, error) {
 	c.mu.Lock()
-	m, r := c.lsp, c.repo
+	r, m, who, inbox, reasons := c.repo, c.lsp, c.who, c.inbox, c.reasons
 	c.mu.Unlock()
 	if m == nil || r == nil {
 		return TrustInfo{}, ErrNoRepo
@@ -487,13 +488,20 @@ func (c *Core) SetTrust(on bool) (TrustInfo, error) {
 			return c.Trust()
 		}
 	}
-	err := m.SetTrust(on)
-	if w := c.authors(); w != nil && !on {
-		w.Drop()
+	if on {
+		if err := m.SetTrust(true); err != nil {
+			return TrustInfo{}, err
+		}
+		return c.Trust()
 	}
-	if b, e := c.changeInbox(); e == nil && !on {
-		b.Drop()
-	}
+	// The record goes first: what begins from now on is refused. The conversation
+	// needs no trust; what it asks of the servers, and files outside the folder, are
+	// refused once the record is gone. Then all doors close at once, as the servers may
+	// take seconds to leave. m takes the record back again, and tells when it cannot;
+	// it does so right away, or it would undo a yes given while others still end.
+	c.trust.Set(r.Path(), false)
+	var err error
+	atOnce(reasons.Drop, who.Drop, inbox.Drop, func() { err = m.SetTrust(false) })
 	if err != nil {
 		return TrustInfo{}, err
 	}

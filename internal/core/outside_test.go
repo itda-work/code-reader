@@ -19,6 +19,7 @@ import (
 	"github.com/itda-work/code-reader/internal/outside"
 	"github.com/itda-work/code-reader/internal/places"
 	"github.com/itda-work/code-reader/internal/repo"
+	"github.com/itda-work/code-reader/internal/settings"
 	"github.com/itda-work/code-reader/internal/trust"
 )
 
@@ -224,6 +225,21 @@ func TestOutsideStaysOutside(t *testing.T) {
 			}
 			return "reasons"
 		},
+		"KnownReasons": func(p string) string {
+			v, err := c.KnownReasons(set.ID, p, f.Hash, []ReasonRow{{Hunks: []changes.Hunk{{NewFrom: 1, NewTo: 1}}, Groups: []changes.ReasonGroup{{Hunks: []int{0}}}}})
+			if err != nil || v.State != changes.OK {
+				return ""
+			}
+			return "reasons"
+		},
+		"AskReasons": func(p string) string {
+			c.SetChatPanel(settings.ChatPanel{ReasonsNoticed: true})
+			_, err := c.AskReasons(set.ID, p, f.Hash, []ReasonRow{{Hunks: []changes.Hunk{{NewFrom: 1, NewTo: 1}}, Groups: []changes.ReasonGroup{{Hunks: []int{0}}}}})
+			if err != nil {
+				return ""
+			}
+			return "reasons"
+		},
 		"ReadText": func(p string) string {
 			v, err := c.ReadText(set.ID, p, "")
 			if err != nil || v == nil {
@@ -263,7 +279,7 @@ func TestOutsideStaysOutside(t *testing.T) {
 	takesIt := []string{"ReadOutside", "Definition", "References", "Implementation", "Outline", "Hover", "Highlights"}
 	noFile := []string{"OpenRepo" /* a folder, by its own rule */, "PickRepo", "CurrentRepo", "RecentRepos", "ListFiles", "Places", "Search", "CancelSearch", "Trust", "SetTrust",
 		"Languages", "Symbols", "FolderProblems", "CheckNow", "Changes", "CommitChanges", "RecentCommits", "KeptTexts", "ClearTexts", "SetBase", "WatchChanges",
-		"ChatState", "ChatStop", "ChatNew", "ChatResume", "Info", "Typography", "Inlays", "SetInlays", "View", "SetView", "Screen", "SetCodeSize", "SetReopen",
+		"StopReasons", "ChatState", "ChatStop", "ChatNew", "ChatResume", "Info", "Typography", "Inlays", "SetInlays", "View", "SetView", "Screen", "SetCodeSize", "SetReopen",
 		"ChatPanel", "SetChatPanel", "SettingsInfo", "CopySettingsPath", "SetTitle", "DragWindow"}
 	for _, m := range screenMay {
 		if refuse[m] == nil && !slices.Contains(takesIt, m) && !slices.Contains(noFile, m) {

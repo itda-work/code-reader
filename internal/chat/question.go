@@ -281,8 +281,8 @@ func namesFile(r *repo.Repo, s string) bool {
 	return false
 }
 
-// systemPrompt is added to Claude Code's own.
-func systemPrompt(language string) string {
+// spoken is the language of the answers as a prompt can have it.
+func spoken(language string) string {
 	language = strings.Join(strings.FieldsFunc(language, unicode.IsControl), " ")
 	if r := []rune(language); len(r) > 40 {
 		language = string(r[:40])
@@ -290,6 +290,12 @@ func systemPrompt(language string) string {
 	if strings.TrimSpace(language) == "" {
 		language = "한국어"
 	}
+	return language
+}
+
+// systemPrompt is added to Claude Code's own.
+func systemPrompt(language string) string {
+	language = spoken(language)
 	return "You are answering inside a read-only code reader that has the current working directory open. " +
 		"The person is reading this code, often code another agent wrote, and wants to understand it.\n" +
 		"Answer in this language: " + language + ".\n" +

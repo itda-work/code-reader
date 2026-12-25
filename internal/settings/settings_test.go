@@ -205,3 +205,21 @@ func TestNoticeIsNew(t *testing.T) {
 		t.Error("not kept")
 	}
 }
+
+// Having seen where questions go is not having seen what goes out for a reason.
+func TestReasonsNoticeIsItsOwn(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	if _, err := s.SetChatPanel(ChatPanel{Noticed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := NewStore(dir).Load(); st.ChatPanel.ReasonsNoticed || !st.ChatPanel.Noticed {
+		t.Errorf("%+v", st.ChatPanel)
+	}
+	if _, err := s.SetChatPanel(ChatPanel{ReasonsNoticed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := NewStore(dir).Load(); !st.ChatPanel.ReasonsNoticed || st.ChatPanel.Noticed {
+		t.Errorf("control: %+v", st.ChatPanel)
+	}
+}

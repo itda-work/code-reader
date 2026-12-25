@@ -293,6 +293,20 @@ func (a *App) ChangeReasons(set int, path, token, name string, hunks []changes.H
 	return a.core.ChangeReasons(set, path, token, name, hunks)
 }
 
+// AskReasons has the user's Claude Code pick why each group of hunks of path was
+// made, from what was written with them. It uses the subscription.
+func (a *App) AskReasons(set int, path, token string, rows []core.ReasonRow) (core.AskedReasons, error) {
+	return a.core.AskReasons(set, path, token, rows)
+}
+
+// KnownReasons gives the answers of AskReasons that still hold. It starts nothing.
+func (a *App) KnownReasons(set int, path, token string, rows []core.ReasonRow) (core.AskedReasons, error) {
+	return a.core.KnownReasons(set, path, token, rows)
+}
+
+// StopReasons ends what AskReasons is at.
+func (a *App) StopReasons() { a.core.StopReasons() }
+
 // ReadMarks gives what was read of each of these files, for what set compares.
 func (a *App) ReadMarks(set int, paths []string) (map[string]readmarks.FileMarks, error) {
 	return a.core.ReadMarks(set, paths)

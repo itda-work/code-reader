@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,10 @@ type Script struct {
 	Gone    bool            `json:"gone"`    // the session to resume is not known
 	Real    *Real           `json:"real"`    // become the real Claude Code instead
 	Answers []Answer        `json:"answers"` // one per question, over all starts; then "답 N"
+	// Reasons are the answers of sessions without tools (--tools ""), counted apart
+	// from the others. When they are used up, or have no steps and do not fail, the
+	// first "commit text", "new comment" or "new test" of every hunk is picked.
+	Reasons []Answer `json:"reasons"`
 }
 
 // Real makes this program run the real Claude Code with more environment
@@ -55,9 +60,11 @@ type Real struct {
 // Answer is what a question gets, step by step.
 type Answer struct {
 	Steps  []Step `json:"steps"`
-	Fail   string `json:"fail"`   // "login", "limit", "network", "other", "die", "garbage", "init"
+	Fail   string `json:"fail"`   // "login", "limit", "limited" (429 over and over, and no end), "network", "other", "die", "garbage", "init"
 	Stream int    `json:"stream"` // characters per piece, 0: 8
 	Every  int    `json:"every"`  // milliseconds between pieces
+	Wait   int    `json:"wait"`   // milliseconds before the first piece
+	Model  string `json:"model"`  // that the text is said to be from
 	Plug   bool   `json:"plug"`   // from here on nothing is read from the input (what was read ahead is)
 }
 
@@ -442,6 +449,9 @@ func hello(over json.RawMessage) {
 	m := obj{"type": "system", "subtype": "init", "cwd": "/", "tools": append([]string{"Glob", "Grep", "Read"}, offered...), "mcp_servers": servers,
 		"permissionMode": "dontAsk", "model": "made-up", "claude_code_version": "2.1.357",
 		"plugins": []obj{{"name": "agents-md", "path": "builtin", "source": "agents-md@builtin"}, {"name": "newer-one", "path": "builtin", "source": "newer-one@builtin"}}}
+	if toolless() {
+		m["tools"] = []string{}
+	}
 	var o map[string]any
 	json.Unmarshal(over, &o)
 	for k, v := range o {
@@ -462,8 +472,44 @@ func finish(fields obj) {
 	say(m)
 }
 
+// toolless: started with no tools at all, to be asked for reasons.
+func toolless() bool { return slices.Contains(os.Args, "--tools") && arg("--tools") == "" }
+
+var (
+	aHunk     = regexp.MustCompile(`^== (h\d+) ==$`)
+	aReason   = regexp.MustCompile(`^(\d+)\. \((?:commit text|new comment|new test)\) (.*)$`)
+	itsReason = regexp.MustCompile(`^-- evidence for (h\d+) --$`)
+)
+
+// pickFirst answers a question for reasons.
+func pickFirst(q string) string {
+	var out []string
+	in, picked := "", ""
+	end := func() {
+		if in != "" {
+			out = append(out, in+" | "+picked)
+		}
+	}
+	listed := false
+	for l := range strings.Lines(q) {
+		l = strings.TrimRight(l, "\n")
+		if m := aHunk.FindStringSubmatch(l); m != nil {
+			end()
+			in, picked, listed = m[1], "- |", false
+		} else if m := itsReason.FindStringSubmatch(l); m != nil && m[1] == in {
+			listed = true
+		} else if m := aReason.FindStringSubmatch(l); m != nil && listed && picked == "- |" {
+			gloss := []rune(m[2])
+			picked = m[1] + " | 풀이: " + string(gloss[:min(len(gloss), 40)])
+		}
+	}
+	end()
+	return strings.Join(out, "\n")
+}
+
 func turn(q string) {
 	s := script()
+	said := ""
 	if strings.HasPrefix(q, "/") {
 		switch s.Greet {
 		case "silent":
@@ -486,15 +532,24 @@ func turn(q string) {
 	}
 	hello(over)
 	// how many questions came before, over all starts
-	n := 0
-	if b, err := os.ReadFile(filepath.Join(home, "count")); err == nil {
+	n, counter, answers := 0, "count", s.Answers
+	if toolless() {
+		counter, answers = "count-reasons", s.Reasons
+	}
+	if b, err := os.ReadFile(filepath.Join(home, counter)); err == nil {
 		fmt.Sscan(string(b), &n)
 	}
-	os.WriteFile(filepath.Join(home, "count"), []byte(fmt.Sprint(n+1)), 0o600)
+	os.WriteFile(filepath.Join(home, counter), []byte(fmt.Sprint(n+1)), 0o600)
 	a := Answer{Steps: []Step{{Text: fmt.Sprintf("답 %d", n+1)}}}
-	if n < len(s.Answers) {
-		a = s.Answers[n]
+	if n < len(answers) {
+		a = answers[n]
+	} else if toolless() {
+		a = Answer{}
 	}
+	if toolless() && a.Steps == nil && a.Fail == "" {
+		a.Steps = []Step{{Text: pickFirst(q)}}
+	}
+	time.Sleep(time.Duration(a.Wait) * time.Millisecond)
 	select {
 	case <-stop: // left from before
 	default:
@@ -513,6 +568,7 @@ func turn(q string) {
 		case st.Tool != "":
 			good = use([]Step{st}, a, &denials)
 		default:
+			said = st.Text
 			good = stream(st, a)
 		}
 		if !good {
@@ -535,6 +591,11 @@ func turn(q string) {
 		os.Exit(1)
 	case "limit":
 		failure("rate_limit", obj{"api_error_status": 429}, "You've hit your limit · resets 3pm")
+	case "limited":
+		for i := 1; ; i++ {
+			say(obj{"type": "system", "subtype": "api_retry", "attempt": i, "max_retries": 10, "error_status": 429, "error": "rate_limit"})
+			time.Sleep(100 * time.Millisecond)
+		}
 	case "network":
 		say(obj{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": nil, "error": "unknown"})
 		time.Sleep(time.Duration(a.Every) * time.Millisecond)
@@ -549,9 +610,9 @@ func turn(q string) {
 		time.Sleep(5 * time.Second)
 	default:
 		if denials == nil {
-			finish(nil)
+			finish(obj{"result": said})
 		} else {
-			finish(obj{"permission_denials": denials})
+			finish(obj{"result": said, "permission_denials": denials})
 		}
 	}
 }
@@ -586,7 +647,11 @@ func stream(st Step, a Answer) bool {
 		say(obj{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": nil, "error": "unknown"})
 		return true
 	}
-	say(obj{"type": "assistant", "message": obj{"role": "assistant", "content": []obj{{"type": "text", "text": text}}}})
+	whole := obj{"role": "assistant", "content": []obj{{"type": "text", "text": text}}}
+	if a.Model != "" {
+		whole["model"] = a.Model
+	}
+	say(obj{"type": "assistant", "message": whole})
 	ev(obj{"type": "content_block_stop", "index": 0})
 	return true
 }

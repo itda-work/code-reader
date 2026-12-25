@@ -164,6 +164,7 @@ type Inbox struct {
 	o     Options
 	gate  chan struct{} // one scan at a time
 	reads chan struct{} // a few git processes reading contents at a time
+	slow  chan struct{} // of these, the one Asked may have
 
 	mu     sync.Mutex
 	life   context.Context // ends when everything is dropped
@@ -199,7 +200,7 @@ func New(o Options) *Inbox {
 	if o.Interval <= 0 {
 		o.Interval = Interval
 	}
-	b := &Inbox{o: o, gate: make(chan struct{}, 1), reads: make(chan struct{}, workers), asking: make(chan struct{}, 1), given: map[string]bool{}, rows: map[string]row{}}
+	b := &Inbox{o: o, gate: make(chan struct{}, 1), reads: make(chan struct{}, workers+1), slow: make(chan struct{}, 1), asking: make(chan struct{}, 1), given: map[string]bool{}, rows: map[string]row{}}
 	b.life, b.end = context.WithCancel(context.Background())
 	return b
 }
@@ -511,8 +512,27 @@ func (b *Inbox) sides(ctx context.Context, f File, scope Scope) (Sides, error) {
 	return s, err
 }
 
+// slowly marks a context whose work takes one place to run git in and no more:
+// nobody on the screen waits for it alone (Asked).
+type slowly struct{}
+
 // slot waits for one of the few places to run git in.
 func (b *Inbox) slot(ctx context.Context) (free func(), err error) {
+	if ctx.Value(slowly{}) != nil {
+		select {
+		case b.slow <- struct{}{}:
+			defer func() {
+				if err != nil {
+					<-b.slow
+				} else {
+					first := free
+					free = func() { first(); <-b.slow }
+				}
+			}()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	select {
 	case b.reads <- struct{}{}:
 		return func() { <-b.reads }, nil

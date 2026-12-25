@@ -236,6 +236,16 @@ func TestStat(t *testing.T) {
 	if s, err := r.Stat("none"); err != nil || s.Exists {
 		t.Fatalf("%+v %v", s, err)
 	}
+	// below a file there is nothing, below a link that leaves the folder it is not known
+	if s, err := r.Stat("a.txt/b/c.txt"); err != nil || s.Exists {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Stat("out/x"); err == nil {
+		t.Fatal("outside: no error")
+	}
 	if _, err := r.Stat("../x"); !errors.Is(err, ErrRejected) {
 		t.Fatal(err)
 	}

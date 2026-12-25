@@ -183,7 +183,11 @@ func (b *Inbox) Reasons(ctx context.Context, id int, path, token, name string, h
 	if known == nil {
 		return blank(Old), nil
 	}
-	r, err := b.reasons(ctx, known, f, set, token, name, hunks)
+	r := blank(OK)
+	now, err := b.nowOf(ctx, f, set, token)
+	if err == nil {
+		r, err = b.reasons(ctx, known, f, set, token, name, hunks, now)
+	}
 	if errors.Is(err, ErrBadHunks) {
 		return blank(Failed), err
 	}
@@ -282,28 +286,25 @@ func spread(ctx context.Context, n int, do func(ctx context.Context, i int) erro
 	return together(ctx, jobs...)
 }
 
-func (b *Inbox) reasons(ctx context.Context, known *facts, f File, set Set, token, name string, hunks []Hunk) (Reasons, error) {
-	r := blank(OK)
-	var now *repo.File
-	switch set.Scope {
-	case Commits:
+// nowOf reads the new side of f, which must be what token names.
+func (b *Inbox) nowOf(ctx context.Context, f File, set Set, token string) (*repo.File, error) {
+	if set.Scope == Commits {
 		if f.token != token {
-			return r, errStale
+			return nil, errStale
 		}
-		var err error
-		if now, _, err = b.committed(ctx, f.Path, f.new); err != nil {
-			return r, err
-		}
-	default:
-		e, err := b.o.Repo.Exact(ctx, f.Path)
-		if errors.Is(err, repo.ErrMoved) || err == nil && e.Token != token {
-			return r, errStale
-		}
-		if err != nil {
-			return r, err
-		}
-		now = e.File
+		now, _, err := b.committed(ctx, f.Path, f.new)
+		return now, err
 	}
+	e, err := b.o.Repo.Exact(ctx, f.Path)
+	if errors.Is(err, repo.ErrMoved) || err == nil && e.Token != token {
+		return nil, errStale
+	}
+	return e.File, err
+}
+
+// reasons answers for the hunks of one row. now is what nowOf gave.
+func (b *Inbox) reasons(ctx context.Context, known *facts, f File, set Set, token, name string, hunks []Hunk, now *repo.File) (Reasons, error) {
+	r := blank(OK)
 	lines := screenLines(textIn(now))
 	oldEnd, adds := 0, false
 	for _, h := range hunks {

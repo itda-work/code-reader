@@ -332,7 +332,8 @@ func (r *Repo) Stat(rel string) (Stamp, error) {
 	}
 	fi, err := r.root.Stat(name)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		// below a file there is nothing either
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return Stamp{}, nil
 		}
 		return Stamp{}, err

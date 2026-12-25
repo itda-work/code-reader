@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -174,7 +175,7 @@ var screenMay = []string{
 	"Languages", "Definition", "References", "Implementation", "Outline", "Symbols", "UseCounts", "Calls", "Types", "Modules", "InlayTypes",
 	"Semantic", "Hover", "Highlights", "Problems", "FolderProblems", "CheckNow", "LastAuthors",
 	// the change inbox
-	"Changes", "CommitChanges", "RecentCommits", "ChangeText", "ChangeReasons", "ReadMarks", "ReadText", "KeptTexts", "ClearTexts", "SetRead", "SetBase", "WatchChanges",
+	"Changes", "CommitChanges", "RecentCommits", "ChangeText", "ChangeReasons", "AskReasons", "KnownReasons", "StopReasons", "ReadMarks", "ReadText", "KeptTexts", "ClearTexts", "SetRead", "SetBase", "WatchChanges",
 	// the conversation
 	"ChatState", "ChatAsk", "ChatAttach", "ChatStop", "ChatNew", "ChatResume", "CheckPlaces",
 	// settings, each its own; CopySettingsPath takes no text
@@ -488,5 +489,66 @@ func TestAppOpensNoPort(t *testing.T) {
 	})
 	if n < 50 {
 		t.Errorf("the walk saw only %d files", n)
+	}
+}
+
+// closesOutside lists the uses of Close in a source file, called or not, that are in no
+// function but letGo: "func: what.Close".
+func closesOutside(name string, src []byte) ([]string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	for _, d := range f.Decls {
+		in := "var"
+		if fn, ok := d.(*ast.FuncDecl); ok {
+			in = fn.Name.Name
+			if in == "letGo" && fn.Recv == nil {
+				continue
+			}
+		}
+		ast.Inspect(d, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Close" {
+				found = append(found, in+": "+types.ExprString(sel))
+			}
+			return true
+		})
+	}
+	return found, nil
+}
+
+// The parts of a folder are ended in one place, all at once. Every other place that
+// ended them had an order of its own, and got it wrong.
+func TestOnlyLetGoCloses(t *testing.T) {
+	// control
+	for src, want := range map[string]string{
+		`package a; func f() { c.inbox.Close() }`:                    "f: c.inbox.Close",
+		`package a; func (c *Core) letGo() { m.Close() }`:            "letGo: m.Close",
+		`package a; func f() { atOnce(m.Close) }`:                    "f: m.Close",
+		`package a; var end = m.Close`:                               "var: m.Close",
+		`package a; func f() { c.manager().Close() }`:                "f: c.manager().Close",
+		`package a; func letGo() { m.Close() }; func (C) Close() {}`: "",
+	} {
+		if got, err := closesOutside("case.go", []byte(src)); err != nil || strings.Join(got, ",") != want {
+			t.Errorf("%s: %v %v, want %q", src, got, err, want)
+		}
+	}
+	var found []string
+	letsGo := false
+	appCode(t, func(rel string, src []byte) {
+		if filepath.Dir(rel) != "internal/core" {
+			return
+		}
+		letsGo = letsGo || strings.Contains(string(src), "\nfunc letGo(")
+		got, err := closesOutside(rel, src)
+		if err != nil {
+			t.Errorf("%s: %v", rel, err)
+		}
+		found = append(found, got...)
+	})
+	// a folder that turned out to be another one: it has no parts yet
+	if !slices.Equal(found, []string{"OpenRepo: r.Close"}) || !letsGo {
+		t.Errorf("Close is used in %v; the parts of a folder are closed in letGo only", found)
 	}
 }
