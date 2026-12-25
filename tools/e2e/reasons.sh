@@ -14,6 +14,7 @@ export CHANGES_WAILS=$(cd $ROOT && go list -m -f '{{.Dir}}' github.com/wailsapp/
 
 go build -o $OUT/harness $ROOT/tools/harness &
 BPID=$!
+go build -o $OUT/claude $ROOT/tools/fakeclaude
 swiftc -O -module-cache-path $OUT/mc -o $OUT/drive $ROOT/tools/webdrive/drive.swift
 wait $BPID
 python3 $ROOT/tools/e2e/reasons.py $OUT ${@:2} && ok=1 || ok=0

@@ -3,7 +3,7 @@
 import type { Tree } from "@lezer/common";
 import type { PaneLine } from "./changeview";
 import { isDocstring } from "./cm/docComments";
-import type { NewComment } from "./hunks";
+import type { Group, NewComment } from "./hunks";
 
 /** Something is said in it: not only signs such as those that open and close it. */
 const SAYS = /[\p{L}\p{N}]/u;
@@ -26,17 +26,20 @@ const SIGNS: [RegExp, string[]][] = [
 const NOT = /^#[![]/;
 /** Those of several lines: how they end, and what their other lines begin with. */
 const BLOCKS: [open: string, close: string, line: string][] = [["/*", "*/", "*"], ["--[[", "]]", ""], ["{-", "-}", ""]];
-/** The grammar of JSON has no comments, but people write them; the one a .cfg gets is of something else. */
-const NO_TREE = /\.(json|cfg)$/i;
+/** The grammar of JSON has no comments, but people write them; those that .cfg and .m get are of something else. */
+const NO_TREE = /\.(json|cfg|m)$/i;
 /** Their grammars have the HTML in a tree of its own, or a block of it as one piece. */
 const HTML_WITHIN = /\.(php|phtml|liquid|j2|jinja2?|md|markdown)$/i;
 const SHELL = /\.(sh|bash|zsh|ksh)$/i;
+
+/** Whether only how a line begins tells: a comment at the end of one is missed. */
+export const byBeginning = (path: string, tree: Tree | null): boolean => !tree || NO_TREE.test(path);
 
 /** By 1-based line, the comments in it, each without the blanks around. starts: where each line begins. */
 export function commentLines(path: string, text: string, starts: number[], tree: Tree | null): Map<number, string[]> {
   const out = new Map<number, string[]>();
   const lineText = (i: number) => text.slice(starts[i], starts[i + 1] ?? text.length);
-  if (!tree || NO_TREE.test(path)) {
+  if (!tree || byBeginning(path, tree)) {
     const signs = SIGNS.find(([p]) => p.test(path))![1];
     let block: (typeof BLOCKS)[number] | undefined; // that a line began and none has ended
     for (let i = 0; i < starts.length; i++) {
@@ -91,3 +94,7 @@ export function newComments(lines: PaneLine[], comments: Map<number, string[]>, 
     return texts.length ? [{ no: l.newNo, text: texts.join(" ") }] : [];
   });
 }
+
+/** Those of each group of the lines of a pane. */
+export const groupComments = (groups: Group[], lines: PaneLine[], comments: Map<number, string[]>, old: Set<string>): NewComment[][] =>
+  groups.map((g) => newComments(lines.slice(g.first, g.last + 1), comments, old));

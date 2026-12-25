@@ -630,6 +630,11 @@ export class Changes {
     else if (!this.since) this.hooks.say("읽은 뒤에 다시 바뀐 것을 볼 때 바꿀 수 있습니다");
   }
 
+  /** The mark of a row that was read is of another base. What differs from this one and not from that was never on screen: the row opens from the base. */
+  readElsewhere(e: Entry, row: Row): boolean {
+    return e.marks[row.key]?.base !== this.set?.base;
+  }
+
   /** Get the text the current row was read in, if it was read once, and hold it against the one of now. */
   private look() {
     const it = this.current;
@@ -640,8 +645,7 @@ export class Changes {
     }
     const { entry: e, shown: { row, state } } = it;
     const mark = e.marks[row.key], hashes = mark?.hashes ?? [];
-    if (mark?.base !== this.set?.base) {
-      // what differs from this base and not from the other one was never on screen
+    if (this.readElsewhere(e, row)) {
       this.asked = "";
       this.text = null;
       this.since = { state: "no", reason: "다른 기준에서 읽음으로 표시한 것이라 읽은 뒤 바뀐 줄을 따로 보이지 않습니다." };

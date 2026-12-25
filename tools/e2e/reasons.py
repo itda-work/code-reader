@@ -2,7 +2,9 @@
 
 `rows`, `off`, `narrow`, `keys`, `still` and `gone` have answers made up in the page, so that they can be late
 or hold what a repository seldom does: what is tested is the screen. `job`,
-`bound` and `speed` have those of the real core.
+`bound` and `speed` have those of the real core. `picks` and `thin` are of what the
+AI picks from it (3 d), with answers made up in the page; `given` has the real core and
+tools/fakeclaude in the place of Claude Code.
 """
 import json
 import re
@@ -20,7 +22,7 @@ window.__asked = []; window.__fake = {}; window.__hold = null;
 window.fetch = async (u, o) => {
   const m = String(u).split('/').pop(), args = o?.body ? JSON.parse(o.body) : [];
   __asked.push([m, args]);
-  const hold = m === 'ChangeReasons' ? __hold : null;
+  const hold = __hold?.m === m ? __hold : null;
   const r = __fake[m] ? new Response(JSON.stringify({ value: __fake[m](...args) })) : __real(u, o);
   if (hold) await hold.p;
   return r;
@@ -28,11 +30,12 @@ window.fetch = async (u, o) => {
 window.__r = {
   box: () => document.querySelector('.change .body'),
   rows: () => __t.c().pane?.reasons.rows ?? [],
+  asks: () => __t.c().pane?.asked.rows ?? [],
   // where a line of code is on the screen, by its text
   y: (text) => { const l = [...document.querySelectorAll('.change .line')].find((x) => x.querySelector('.text').textContent.includes(text)); return l ? l.getBoundingClientRect().top : null; },
   changed: () => document.querySelector('.change .line.old, .change .line.new').getBoundingClientRect().top,
   why: (g) => document.querySelector(`.change .why[data-group="${g}"]`),
-  hold: () => { let go; const p = new Promise((r) => (go = r)); __hold = { p, go }; },
+  hold: (m = 'ChangeReasons') => { let go; const p = new Promise((r) => (go = r)); __hold = { m, p, go }; },
   go: async () => { __hold.go(); __hold = null; await __t.sleep(80); },
   at: () => { const a = document.activeElement; return !a || a === document.body ? 'nothing' : a === __r.box() ? 'pane' : a.dataset.group ? 'row ' + a.dataset.group : a.textContent; },
   // the first line that is wholly in sight
@@ -55,7 +58,24 @@ __fake.ChangeReasons = (set, path, token, name, hunks) => ({ state: 'ok', reason
     { hash: 'a1b2c3d' + '0'.repeat(33), title: 'Only a title', body: [], more: 0, titleOnly: false }, { hash: 'b1b2c3d' + '0'.repeat(33), title: '', body: [], more: 0, titleOnly: true }] });
 return true
 """
+# never the one of this machine: it would use the subscription
+NO_CLAUDE = {"chat": {"command": "/nonexistent/claude", "language": "한국어"}}
 ON = "__t.c().pane?.reasons.on"
+# What the AI would pick: known only once it was asked and its answer came.
+PICKS = r"""
+const none = { state: 'unasked', from: '', at: '', quote: '', gloss: '', cut: 0, shown: { commits: 0, comments: 0, tests: 0 }, model: '' }, shown = { commits: 3, comments: 1, tests: 0 };
+window.__gloss = '폴링이 버스를 붙잡아 화면이 알림을 놓쳤다\u202e<img src=x onerror=window.__pwned=1>';
+const kinds = [() => ({ state: 'picked', from: 'commit', at: 'f44a34e' + '0'.repeat(33), quote: 'Polling every 50 ms held the bus,\nand the screen missed it.\u202e', gloss: __gloss, shown }), () => ({ state: 'none', shown }), () => ({ state: 'none', cut: 120, shown }),
+  () => ({ state: 'picked', from: 'comment', at: '4', quote: '// why 3', gloss: '셋째 까닭', shown }), () => ({ state: 'closed' }), () => ({ state: 'failed' }), () => ({})];
+window.__k = {}; window.__pend = '';
+const answer = (rows, known) => ({ state: 'ok', reason: '만든 까닭', stop: false, asked: 0, rows: rows.map((r) => r.groups.map((_, i) => ({ ...none, ...(known ? { model: 'claude-made-up-1', ...kinds[i % kinds.length]() } : { shown }) }))) });
+__fake.AskReasons = (set, path, token, rows) => { const asked = __k[path] ? 0 : rows.length; if (__hold) __pend = path; else __k[path] = 1; return { ...answer(rows, true), asked }; };
+__fake.KnownReasons = (set, path, token, rows) => answer(rows, __k[path]);
+__fake.StopReasons = () => null;
+__r.come = async () => { __k[__pend] = 1; await __r.go(); };
+__r.under = (g) => document.querySelector(`.change .asked[data-asked="${g}"]`);
+return true
+"""
 
 
 def kettle(name):
@@ -380,6 +400,127 @@ def gone():
     return run("gone", s, repo, "data-gone")
 
 
+def picks():
+    """⌥⏎: where it goes is told first, then file by file; the code stays where it is."""
+    repo, s = kettle("picks")
+    asked = "__r.asked('AskReasons').length"
+    s.ev("picks", PICKS)
+    s.wait("the list is still", "__t.still() && !document.querySelector('.inbox .spin')")
+    s.ev("before", "__r.y0 = __r.changed(); __r.y1 = __r.y('return 1'); __r.list = document.querySelector('.inbox').innerHTML; __r.counts = JSON.stringify(__t.c().counts); __r.box().focus(); __t.ok(!document.querySelector('.asked') && !__r.asked('KnownReasons').length, 'before a press'); return true")
+    s.key("the first press tells where it goes", "alt+Enter", "document.querySelector('[data-testid=ask-notice]')", 1)
+    s.ev("nothing went, nothing moved, and the keys are there", f"__t.ok({asked} === 0 && !document.querySelector('.asked'), 'asked'); __r.near(__r.changed(), __r.y0, 'the code'); __t.ok(__r.at() === '묻기', __r.at()); return document.querySelector('[data-testid=ask-notice] p').textContent", "notice")
+    s.snap("notice.png")
+    s.key("Escape is a no, and the pane stays", "Escape", "!document.querySelector('[data-testid=ask-notice]') && __t.c().pane", 1)
+    s.ev("the pane has the keys again", "__t.ok(__r.at() === 'pane', __r.at()); return true")
+    s.key("again", "alt+Enter", "__r.at() === '묻기'", 1)
+    s.key("a second press agrees to nothing", "alt+Enter")
+    s.ev("still told", f"await __t.sleep(100); __t.ok({asked} === 0 && document.querySelector('[data-testid=ask-notice]'), 'gone'); return true")
+    s.key("Tab", "Tab", "__r.at() === '그만두기'", 1)
+    s.key("a no", "Enter", "!document.querySelector('[data-testid=ask-notice]')", 1)
+    s.ev("nothing went", f"__t.ok({asked} === 0 && !__t.c().pane.asked.on && !document.querySelector('.asked'), 'asked'); return true")
+
+    s.ev("the keys on a row; the answer will be late", "__r.why(1).focus({ preventScroll: true }); __r.hold('AskReasons'); return true")
+    s.key("told once more", "alt+Enter", "__r.at() === '묻기'", 1)
+    s.key("yes", "Enter", f"{asked} === 1 && document.querySelector('.asked')", 1)
+    s.ev("a place under each, at once", """
+const rs = __r.asks(); __t.ok(rs.length === 25 && rs.every((x) => x === '까닭을 찾는 중…'), JSON.stringify(rs));
+__r.near(__r.changed(), __r.y0, 'the first changed line'); __r.y2 = __r.y('return 1'); __r.near(__r.y2, __r.y1 + 23, 'the line under it');
+__t.ok(__r.at() === 'row 1', __r.at()); const b = document.querySelector('[data-testid=ask-stop]').textContent; __t.ok(b.includes('1/2') && b.includes('멈추기'), b); return b""", "running")
+    s.key("the one that waits", "alt+cmd+ArrowDown", "__t.c().pane?.path === 'src/other.go' && __r.asks()[0] === '차례를 기다리는 중'", 1)
+    s.key("back", "alt+cmd+ArrowUp", "__t.c().pane?.path === 'src/kettle.go' && __r.asks()[0] === '까닭을 찾는 중…'", 1)
+    s.wait("its rows", "__r.rows()[0]?.includes('쓴 커밋')")
+    s.ev("scrolled, the keys on a row", "(await __r.show(7, 100)).focus({ preventScroll: true }); __r.box().scrollTop += 7; await __t.sleep(60); __r.st = __r.box().scrollTop; __r.p = __r.why(7).getBoundingClientRect().top; return __r.st")
+    s.ev("it comes", "await __r.come(); return true")
+    s.wait("both", f"{asked} === 2 && !__t.c().pane.asked.run && __r.asks()[0].startsWith('AI 풀이')")
+    s.ev("nothing moved, and the keys are where they were", CHECK_TEXT + "__r.near(__r.box().scrollTop, __r.st, 'scrolled'); __r.near(__r.why(7).getBoundingClientRect().top, __r.p, 'the row'); __t.ok(__r.at() === 'row 7', __r.at()); __r.box().scrollTop = 0; await __t.sleep(60); __r.near(__r.changed(), __r.y0, 'the first changed line'); __r.near(__r.y('return 1'), __r.y2, 'the line under it'); return __r.asks()", "words")
+    s.ev("the list knows nothing of it", "const now = document.querySelector('.inbox').innerHTML; __t.ok(!now.includes('풀이') && !now.includes('버스'), 'a gloss in the list'); __t.ok(JSON.stringify(__t.c().counts) === __r.counts, 'counts'); return true")
+    s.ev("one quiet colour, and no colour of the change", "const m = getComputedStyle(__r.why(0)).color; for (const e of document.querySelectorAll('.asked, .asked *')) __t.ok(getComputedStyle(e).color === m, getComputedStyle(e).color); return m", "colour")
+    s.snap("picks.png")
+    s.ev("open: what was picked is first", "__r.why(0).click(); await __t.sleep(80); const d = __t.c().pane.reasons.details[0]; __t.ok(d[0].startsWith('AI가 고른 근거: 커밋 f44a34e') && d[0].includes('claude-made-up-1') && d[1].startsWith('Polling every') && d[2].startsWith('and the screen'), d); const t = [...document.querySelectorAll('.detail')].map((x) => x.textContent); __t.ok(t[2].includes('•202e'), t[2]); __r.near(document.querySelector('.detail').getBoundingClientRect().top, __r.under(0).getBoundingClientRect().bottom, 'under the gloss'); return d", "details")
+    s.snap("picks-open.png")
+    s.ev("closed", "__r.why(0).click(); await __t.sleep(60); __r.y3 = __r.y('return 1'); return true")
+    s.key("off", "alt+cmd+y", "!document.querySelector('.reason')", 1)
+    s.key("on: both are there, and nothing was asked for it", "alt+cmd+y", f"__r.asks()[0]?.startsWith('AI 풀이') && {asked} === 2", 1)
+    s.ev("at the same place", "await __t.sleep(60); __r.near(__r.changed(), __r.y0, 'the first'); __r.near(__r.y('return 1'), __r.y3, 'the next'); return true")
+    s.ev("what is known will be late", "__r.hold('KnownReasons'); return true")
+    s.key("to the other file", "alt+cmd+ArrowDown", "__t.c().pane?.path === 'src/other.go' && __r.rows()[0]", 1)
+    s.ev("the place is there before the answer", "await __t.sleep(100); const n = document.querySelectorAll('.asked').length; __t.ok(n === __r.rows().length && __r.asks().every((x) => !x), [n, __r.asks()]); await __r.go(); return true")
+    s.wait("and then the answer", "__r.asks()[0]?.startsWith('AI 풀이')")
+    s.key("back again", "alt+cmd+ArrowUp", "__t.c().pane?.path === 'src/kettle.go' && __r.asks()[0]?.startsWith('AI 풀이')", 1)
+    s.key("once more: both go by the core again, which knows them", "alt+Enter", f"{asked} === 4 && !__t.c().pane.asked.run && __cr.lsp().notice === '더 물을 변경이 없습니다'", 1)
+    s.ev("the one it stands on first", "const p = __r.asked('AskReasons').slice(2).map((a) => a[1][1]); __t.ok(p.join() === 'src/kettle.go,src/other.go', p); return true")
+
+    # the keys in the side pane: about what is there, as before
+    s.ev("a test beside it", "__r.n = __r.asked('AskReasons').length; __r.why(0).click(); await __t.sleep(80); document.querySelector('.detail.test button').click(); return true")
+    s.wait("it is there", "__cr.shell().side?.path === 'src/other.go' && document.querySelector('.side-view .cm-content')")
+    s.ev("the keys there", "document.querySelector('.side-view .cm-content').focus(); return true")
+    s.key("the conversation, over the change", "alt+Enter", "document.querySelector('.chat') && __t.c().pane", 1)
+    s.ev("nothing was asked", f"__t.ok({asked} === __r.n, 'asked'); return true")
+    s.key("away", "ctrl+alt+c", "!document.querySelector('.chat')", 1)
+    s.key("the side pane, too", "cmd+\\", "!__cr.shell().side", 1)
+    s.ev("closed", "__r.why(0)?.click(); __r.box().focus(); return true")
+
+    # the text is another one: the answers of the one before are gone; stopped, and late
+    s.ev("not known, and late", "__k = {}; __r.hold('AskReasons'); return true")
+    edit(s, repo, "far away", "return 24 + 1", "return 24 + 2")
+    s.wait("no answer is left", "__r.asks().length === 25 && __r.asks().every((x) => !x.startsWith('AI'))")
+    s.key("asked", "alt+Enter", "__r.asks()[0] === '까닭을 찾는 중…'", 1)
+    s.append({"sleep": 800})  # a change must have been there a while before a mark counts for it
+    s.key("reading goes on: read, and on", "cmd+Enter", "__t.c().pane?.path === 'src/other.go' && __t.c().counts.read === 1", 1)
+    s.ev("back to the one that is read now", "const r = [...document.querySelectorAll('.inbox .row[data-key]')][0]; for (const t of ['mousedown', 'mouseup', 'click']) r.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0 })); return true")
+    s.wait("it still waits", "__t.c().pane?.path === 'src/kettle.go' && __r.asks()[0] === '까닭을 찾는 중…'")
+    s.ev("stop", "__r.late = __hold; __hold = null; document.querySelector('[data-testid=ask-stop]').click(); await __t.sleep(100); __t.ok(__r.asked('StopReasons').length === 1 && !__t.c().pane.asked.run && document.querySelector('[data-testid=ask-reasons]'), 'stop'); return __r.asks()", "stopped")
+    s.ev("the late one is not drawn, and no other file is asked", f"__r.n = {asked}; __r.late.go(); await __t.sleep(200); __t.ok({asked} === __r.n && __r.asks().every((x) => !x.startsWith('AI') && !x.includes('찾는 중') && !x.includes('차례')), __r.asks()); return true")
+
+    # leaving the list ends it
+    s.ev("late once more", "__r.hold('AskReasons'); return true")
+    s.key("asked", "alt+Enter", f"{asked} > __r.n && __t.c().pane.asked.run", 1)
+    s.key("the inbox away", "cmd+0", "!__t.c().open", 2)
+    s.ev("it was stopped", "await __t.sleep(100); __t.ok(__r.asked('StopReasons').length === 2, __r.asked('StopReasons').length); __hold.go(); __hold = null; return true")
+
+    # without the pane the key is what it was
+    s.ev("so many", f"__r.n = {asked}; return true")
+    s.key("the conversation", "alt+Enter", "document.querySelector('.chat textarea') && document.activeElement.closest('.chat')", 1)
+    s.ev("not asked", f"__t.ok({asked} === __r.n, 'asked'); return true")
+    res = run("picks", s, repo, "data-picks", settings=NO_CLAUDE)
+    if res.get("words"):
+        w = res["words"]
+        for i, want in enumerate(["AI 풀이: 폴링이 버스를 붙잡아 화면이 알림을 놓쳤다", "적힌 까닭을 찾지 못함 · AI에게 보인 것: 커밋의 글 3, 새 주석 1, 새 시험 0", "앞 120줄만 보고 · 적힌 까닭을 찾지 못함 · AI에게 보인 것:",
+                                  "AI 풀이: 셋째 까닭 · 새 주석 4줄 “// why 3”", "비밀 이름의 파일이라 묻지 않습니다", "묻지 못함: 만든 까닭", ""]):
+            check(w[i].startswith(want) and (want or not w[i]), f"picks: {w[i]!r} does not begin with {want!r}")
+    return res
+
+
+def thin():
+    """340 px: the gloss and where it is from are both in sight."""
+    repo = out / "thin"
+    fixture.many(repo)
+    s = begin()
+    s.ev("trust", PAGE)
+    s.ev("answers", ANSWERS)
+    s.ev("picks", PICKS)
+    s.ev("the conversation is open", "await __t.api('SetChatPanel', { open: true, width: 400, noticed: true, reasonsNoticed: true }); return true")
+    s.key("open the inbox", "cmd+0", "__t.still()", 1)
+    s.key("the conversation", "ctrl+alt+c", "document.querySelector('.chat')", 1)
+    s.key("in it the key is not for the change", "alt+Enter")
+    s.ev("the keys are the list's", "__t.ok(!__r.asked('AskReasons').length && !document.querySelector('[data-testid=ask-notice]'), 'asked'); document.querySelector('.inbox .list').focus(); return true")
+    s.key("to the kettle", "F7", "document.querySelector('.change .line.new')", 1)
+    s.key("the conversation has the keys", "ctrl+alt+c", "!document.querySelector('.chat')", 1)
+    s.key("and is back", "ctrl+alt+c", "document.activeElement?.closest('.chat')", 1)
+    s.key("not from there either", "alt+Enter")
+    s.ev("the pane", "await __t.sleep(100); __t.ok(!__r.asked('AskReasons').length && !document.querySelector('[data-testid=ask-notice]'), 'asked'); __r.box().focus(); return true")
+    s.key("ask", "alt+Enter", "document.querySelector('[data-testid=ask-notice]')", 1)
+    s.snap("thin-notice.png")
+    s.key("yes: the rows come with it", "Enter", "__r.asks()[0]?.startsWith('AI 풀이') && __r.rows().length === 25", 1)
+    s.ev("both are in sight", """
+const w = __r.under(0), b = w.getBoundingClientRect(), g = w.querySelector('.gloss'), q = w.querySelector('.source');
+const seen = (e, n) => { const r = document.createRange(), t = e.firstChild; r.setStart(t, 0); r.setEnd(t, n); return r.getBoundingClientRect().right <= Math.min(e.getBoundingClientRect().right, b.right); };
+__t.ok(g.scrollWidth > g.clientWidth, 'control: all of the gloss fits'); __t.ok(seen(g, 'AI 풀이: 폴링이 버스'.length), 'the gloss: ' + g.clientWidth); __t.ok(seen(q, ' · 커밋 f44a34e “P'.length), 'the quote: ' + q.clientWidth);
+__t.ok(q.getBoundingClientRect().right <= b.right, 'over the edge'); return [__r.box().clientWidth, g.clientWidth, q.clientWidth]""", "thin")
+    s.snap("thin.png")
+    return run("thin", s, repo, "data-thin", size="1000x600", settings=NO_CLAUDE)
+
+
 def job():
     """The real core: who wrote what, reading to the end with the rows on, a commit, trust."""
     repo = out / "job"
@@ -471,6 +612,316 @@ const a = document.querySelector('.chat textarea'); a.focus(); a.value = 'why?';
     return res
 
 
+def sent(d, label=""):
+    """How many questions went to the made-up Claude Code: noted, or with a label held against what was noted."""
+    n = f"$(cat '{d}/asked.jsonl' | wc -l)"
+    return {"label": label, "sh": f"test {n} -eq $(cat '{d}/noted')"} if label else {"label": "what went out so far", "sh": f"echo {n} > '{d}/noted'"}
+
+
+def given():
+    """The real core asks tools/fakeclaude: what is sent and when, a secret name, another text, a commit, a limit, trust."""
+    repo = out / "given"
+    fixture.job(repo)
+    base = fixture.git(repo, "rev-parse", "HEAD~2")
+    fixture.work(repo)
+    (repo / ".env").write_text("TOKEN=never-to-be-sent\n")
+    d = out / "given-claude"
+    d.mkdir()
+    (d / "claude").symlink_to(out / "claude")
+    (d / "fake.json").write_text(json.dumps({"reasons": []}))
+    ok, failed = {"wait": 0}, {"fail": "limit"}
+    asked = "__r.asked('AskReasons').length"
+    idle = f"!__t.c().pane?.asked.run && {asked}"
+    s = begin()
+    s.ev("trust", PAGE)
+    s.key("open the inbox", "cmd+0", "__t.still()", 1)
+    s.ev("the base", f"await __t.api('RecentCommits', false); return (await __t.api('SetBase', '{base}')).error ?? null")
+    s.key("away", "cmd+0", "!__t.c().open", 1)
+    s.key("and back", "cmd+0", "__t.still() && __t.row('unread', 'fn boil')", 1)
+    # 1: with the rows on, read from change to change, the file written ten times over: nothing starts
+    s.key("the first", "F7", "__t.c().pane", 1)
+    s.key("on", "alt+cmd+y", ON, 1)
+    for i in range(10):
+        s.append({"label": f"written {i}", "sh": f"echo '// {i}' >> '{repo}/src/pot.rs'"})
+        s.key(f"on {i}", "alt+cmd+ArrowDown")
+        s.append({"sleep": 150})
+    s.append({"label": "ten lines away", "sh": f"python3 -c \"import re; p='{repo}/src/pot.rs'; s=open(p).read(); open(p,'w').write(re.sub(r'(// [0-9]\\n)+$', '', s))\""})
+    s.ev("asked past the screen, before anything was told", "return (await __t.api('AskReasons', 1, 'src/pot.rs', 'x', [])).error ?? 'not refused'", "refused")
+    s.append({"label": "nothing was started", "sh": f"test ! -e '{d}/starts.jsonl'"})
+    s.wait("still", "__t.still()")
+    s.ev("to boil", "for (let i = 0; i < 12 && !__t.at('fn boil'); i++) { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F7', code: 'F7', bubbles: true, cancelable: true })); await __t.sleep(150); } __t.ok(__t.at('fn boil'), 'not there'); return true")
+    s.key("told", "alt+Enter", "__r.at() === '묻기'", 1)
+    s.append({"label": "still nothing", "sh": f"test ! -e '{d}/starts.jsonl'"})
+    s.key("yes", "Enter", f"{idle} >= 2 && __r.asks()[0]?.startsWith('AI 풀이')", 1)
+    s.ev("the words", "__r.why(0).click(); await __t.sleep(80); return [__r.asks(), __t.c().pane.reasons.details, __r.asked('AskReasons').map((a) => a[1][1])]", "boil")
+    s.snap("given.png")
+    s.append({"label": "control: now it was", "sh": f"test -e '{d}/starts.jsonl'"})
+    s.append({"label": "control: the body was sent", "sh": f"grep -q '{fixture.MARK}' '{d}/asked.jsonl'"})
+    for name in ("fn pour", "fn drain", "fn other"):
+        s.ev(f"to {name}", f"for (let i = 0; i < 12 && !__t.at('{name}'); i++) {{ window.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'F7', code: 'F7', bubbles: true, cancelable: true }})); await __t.sleep(200); }} await __t.sleep(200); return [__r.rows(), __r.asks()]", name)
+    # a name that is a secret: standing on it
+    s.ev("the secret", "const r = [...document.querySelectorAll('.inbox .row[data-key]')].find((e) => e.title?.includes('.env') || e.closest('[data-path]')?.dataset.path === '.env'); const i = __t.c().items.findIndex((x) => x.startsWith('unread .env')); __t.ok(i >= 0, 'no .env'); return i")
+    s.ev("to it", "for (let i = 0; i < 12 && __t.c().pane?.path !== '.env'; i++) { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F7', code: 'F7', bubbles: true, cancelable: true })); await __t.sleep(200); } __r.n = __r.asked('AskReasons').length; __t.ok(__t.c().pane.path === '.env', 'not there'); return true")
+    s.wait("comments of a file without a grammar were not looked for to the end", "__r.rows()[0] === '커밋 안 됨 · 주석은 확인 못 함 · 새 시험 0'")
+    s.append(sent(d))
+    s.key("pressed", "alt+Enter", f"!__t.c().pane?.asked.run && __cr.lsp().notice === '더 물을 변경이 없습니다' && __r.asks()[0] === '비밀 이름의 파일이라 묻지 않습니다'", 1)
+    s.append(sent(d, "nothing went out"))
+
+    # 7: another text of the lines, and back
+    s.ev("to boil", "for (let i = 0; i < 12 && !__t.at('fn boil'); i++) { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F7', code: 'F7', bubbles: true, cancelable: true })); await __t.sleep(200); } return __t.at('fn boil')")
+    s.wait("known, and not asked for again", "__r.asks()[0]?.startsWith('AI 풀이')")
+    put = lambda a, b: f"python3 -c \"p='{repo}/src/pot.rs'; s=open(p).read(); assert '{a}' in s; open(p,'w').write(s.replace('{a}', '{b}'))\""
+    s.append({"label": "elsewhere in the file", "sh": put("// four is", "// Four is")})
+    s.wait("the answer holds", "__t.c().pane && __t.still() && __r.asked('KnownReasons').length && __r.asks()[0]?.startsWith('AI 풀이')")
+    s.append({"label": "the lines themselves", "sh": put("min(100)", "min(99)")})
+    s.wait("it does not", "__t.still() && __r.asks().length === 1 && __r.asks()[0] === ''")
+    s.append({"label": "and back", "sh": put("min(99)", "min(100)")})
+    s.wait("it holds again", "__t.still() && __r.asks()[0]?.startsWith('AI 풀이')")
+
+    # 9: a limit: said, and no other file
+    s.append({"label": "a limit", "sh": f"echo '{json.dumps({'reasons': [failed] * 99})}' > '{d}/fake.json'"})
+    s.append({"label": "all is another text", "sh": put("min(100)", "min(98)") + "; " + f"echo '// why not' >> '{repo}/src/moved.rs'"})
+    s.wait("not known", "__t.still() && __r.asks()[0] === ''")
+    s.ev("so many", f"__r.n = {asked}; return true")
+    s.key("asked", "alt+Enter", f"{idle} > __r.n && __r.asks()[0].startsWith('묻지 못함: ')", 1)
+    s.ev("one file only, and it was said", f"__t.ok({asked} === __r.n + 1, 'files'); return [__r.asks(), __cr.lsp().notice, __r.rows()]", "limit")
+    s.append({"label": "no limit any more", "sh": f"echo '{json.dumps({'reasons': [ok] * 99})}' > '{d}/fake.json'"})
+
+    # commits: of the same lines, with answers of their own; then trust
+    s.key("the commits", "shift+cmd+0", "document.querySelectorAll('.commit').length === 3", 1)
+    s.key("Home", "Home")
+    s.key("down", "ArrowDown")
+    s.key("read it", "alt+Enter", "__t.c().range?.[2] === 1 && __t.still()", 1)
+    s.key("its first", "F7", "__t.c().pane?.path === 'src/pot.rs' && __r.rows()[0]?.includes('쓴 커밋')", 1)
+    s.ev("so many", f"__r.n = {asked}; return __r.asks()", "commitBefore")
+    s.key("asked", "alt+Enter", f"{idle} > __r.n && __r.asks()[0]?.startsWith('AI 풀이')", 1)
+    s.ev("the words", "return __r.asks()", "commit")
+    s.ev("trust taken back", "await __t.api('SetTrust', false); await __t.sleep(300); return [__t.c().state, document.querySelectorAll('.reason').length]", "untrusted")
+    res = run("given", s, repo, "data-given", settings={"chat": {"command": str(d / "claude"), "language": "한국어"}})
+    if not bad:
+        check("never-to-be-sent" not in (d / "asked.jsonl").read_text(), "given: the secret was sent")
+        check("안내" in res["refused"], f"given: {res['refused']}")
+        check(res["boil"][1][0][0].startswith("AI가 고른 근거: 커밋 ") and "made-up" in res["boil"][1][0][0], f"given: {res['boil'][1]}")
+        check(list(dict.fromkeys(res["boil"][2][1:])) == ["src/pot.rs", "src/moved.rs"], f"given: asked {res['boil'][2]}")
+        check(res["commit"][0].startswith("AI 풀이"), f"given: {res['commit']}")
+        for x in (d / "starts.jsonl").read_text().splitlines():
+            a = json.loads(x)["args"]
+            check(a == ["--version"] or a[a.index("--tools") + 1] == "", f"given: started with tools: {a}")
+    return res
+
+
+NOTICE = "document.querySelector('[data-testid=ask-notice]')"
+GO = lambda n: f"for (let i = 0; i < 14 && !__t.at('{n}'); i++) {{ window.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'F7', code: 'F7', bubbles: true, cancelable: true }})); await __t.sleep(200); }} __t.ok(__t.at('{n}'), 'not there'); return true"
+
+
+def click(s, label, rect, dx=8, dy=8):
+    s.append({"label": label, "mouse": [[w, f"{rect}.left + {dx}", f"{rect}.top + {dy}"] for w in ("down", "up")]})
+
+
+def real(name):
+    """The folder of job, from its base, with the real core and tools/fakeclaude; at fn boil."""
+    repo, d = out / name, out / f"{name}-claude"
+    fixture.job(repo)
+    base = fixture.git(repo, "rev-parse", "HEAD~2")
+    fixture.work(repo)
+    d.mkdir()
+    (d / "claude").symlink_to(out / "claude")
+    (d / "fake.json").write_text(json.dumps({"reasons": []}))
+    s = begin()
+    s.ev("trust", PAGE)
+    s.key("open the inbox", "cmd+0", "__t.still()", 1)
+    s.ev("the base", f"await __t.api('RecentCommits', false); return (await __t.api('SetBase', '{base}')).error ?? null")
+    s.key("away", "cmd+0", "!__t.c().open", 1)
+    s.key("and back", "cmd+0", "__t.still() && __t.row('unread', 'fn boil')", 1)
+    s.key("the first", "F7", "__t.c().pane", 1)
+    s.ev("to boil", GO("fn boil"))
+    return repo, d, s
+
+
+def told():
+    """What is told is of the row and the pane where it was asked for: with those gone no key agrees to it."""
+    closed = lambda s: click(s, "닫기", "[...document.querySelectorAll('.change header button')].at(-1).getBoundingClientRect()")
+    pour = lambda s: click(s, "fn pour in the list", "[...document.querySelectorAll('.inbox .row')].find((e) => e.textContent.includes('fn pour')).getBoundingClientRect()", 60)
+
+    def closed_then(way):
+        def go(s):
+            closed(s)
+            s.wait("the pane is gone", "!__t.c().pane")
+            s.append({"sleep": 300})
+            way(s)
+        return go
+
+    def code(s):
+        click(s, "the changed lines", "document.querySelector('.change .body').getBoundingClientRect()", 200, 60)
+        s.append({"sleep": 100})
+        s.ev("the pane has the keys", "__r.box().focus(); return true")
+        s.key("the code", "Enter", "!__t.c().pane", 1)
+        s.key("the next change", "F7", "__t.c().pane", 1)
+
+    def list_(s):
+        s.key("the list away", "cmd+0", "!__t.c().open", 2)
+        s.key("and back", "cmd+0", "__t.still()", 1)
+        pour(s)
+
+    def commits(s):
+        s.key("the commits", "shift+cmd+0", "document.querySelectorAll('.commit').length === 3", 1)
+        s.key("Home", "Home")
+        s.key("read it", "alt+Enter", "__t.c().range && __t.still()", 1)
+        s.key("its first", "F7", "__t.c().pane", 1)
+
+    ways = {
+        "closed, by mouse": closed_then(pour), "closed, by key": closed_then(lambda s: s.key("the next", "F7", "__t.c().pane", 1)),
+        "the code": code, "a row, by key": lambda s: s.key("the next", "alt+cmd+ArrowDown", "__t.at('fn pour')", 1), "a row, by mouse": pour,
+        "the list": list_, "commits": commits,
+    }
+    saved = {}
+
+    def one(i, way, go):
+        name = f"told-{i}"
+        repo, d, s = real(name)
+        s.key("told", "alt+Enter", "__r.at() === '묻기'", 1)
+        go(s)
+        s.append({"sleep": 400})
+        s.ev("it is not told there", f"return [!!{NOTICE}, __r.at() === '묻기']", "there")
+        s.key("Space", " ")
+        s.append({"sleep": 150})
+        s.key("Enter", "Enter")
+        s.append({"sleep": 700})
+        s.ev("nothing was asked", "return __r.asked('AskReasons').length", "asks")
+        res = run(name, s, repo, f"data-{name}", settings={"chat": {"command": str(d / "claude"), "language": "한국어"}})
+        kept = json.loads((out / f"data-{name}/settings.json").read_text()).get("chatPanel") or {}
+        got = [res.get("there"), res.get("asks"), (d / "starts.jsonl").exists(), bool(kept.get("reasonsNoticed"))]
+        check(got == [[False, False], 0, False, False], f"told: {way}: told and has the keys, asked, started, agreed: {got}")
+        saved[way] = got
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda x: one(x[0], *x[1]), enumerate(ways.items())))
+    # the keys go back to what had them, but not to a button of the pane: that is of another row by then
+    def back(where, get, code):
+        name = f"told-back-{where}"
+        repo, d, s = real(name)
+        if get:
+            s.key("on", "alt+cmd+y", ON, 1)
+            s.ev("the keys are there", get)
+        else:
+            s.ev("the list has the keys", "__t.ok(document.activeElement.closest('.inbox'), document.activeElement.className); return true")
+        s.key("told", "alt+Enter", "__r.at() === '묻기'", 1)
+        s.key("the next", "alt+cmd+ArrowDown", f"__t.at('fn pour') && !{NOTICE}", 1)
+        s.append({"sleep": 200})
+        s.ev("who has the keys", "const a = document.activeElement; return a === __r.box() ? 'pane' : a.closest('.inbox') ? 'list' : a.outerHTML.slice(0, 80)", "keys")
+        s.key("Enter", "Enter")
+        s.append({"sleep": 700})
+        s.ev("the code is there", "return [!__t.c().pane, __r.asked('AskReasons').length]", "code")
+        res = run(name, s, repo, f"data-{name}", settings={"chat": {"command": str(d / "claude"), "language": "한국어"}})
+        saved[where] = [res.get("keys"), res.get("code")]
+        check(saved[where] == [code, [True, 0]], f"told: back, {where}: {saved[where]}")
+    back("row", "__r.why(0).focus(); __t.ok(document.activeElement === __r.why(0)); return true", "pane")
+    back("foot", "const b = document.querySelector('[data-testid=ask-reasons]'); b.focus(); __t.ok(document.activeElement === b); return true", "pane")
+    back("list", None, "list")
+    # control: where it was told the same key does agree; and it stays over a scan
+    repo, d, s = real("told-yes")
+    s.key("told", "alt+Enter", "__r.at() === '묻기'", 1)
+    s.append({"label": "a scan", "sh": f"echo x > '{repo}/new.md'"})
+    s.wait("it was seen", "__t.still() && __t.c().items.some((x) => x.includes('new.md'))")
+    s.ev("still told", f"__t.ok({NOTICE} && __r.at() === '묻기', __r.at()); return true")
+    s.key("yes", " ", "__r.asked('AskReasons').length && !__t.c().pane.asked.run", 1)
+    run("told-yes", s, repo, "data-told-yes", settings={"chat": {"command": str(d / "claude"), "language": "한국어"}})
+    check((d / "starts.jsonl").exists(), "control: told: a yes asked nothing")
+    return saved
+
+
+def seat():
+    """An answer that comes, or is asked for again, moves neither the keys nor the line that is read in a text that is open."""
+    repo, s = kettle("seat")
+    s.ev("picks", PICKS + "")
+    s.ev("a long message and many tests", """
+const f = __fake.ChangeReasons; __body = Array.from({ length: 40 }, (_, i) => 'Told line ' + i);
+__fake.ChangeReasons = (...a) => ({ ...f(...a), tests: Array.from({ length: 6 }, (_, i) => ({ name: 'Test' + i, path: 'src/other.go', line: 3 })) });
+__r.pos = () => { const k = __r.first(); return [k, __r.at(), Math.round(__r.box().scrollTop % 23)].join(' | '); };
+return true""")
+    s.key("off", "alt+cmd+y", "!document.querySelector('.reason')", 1)
+    s.key("on", "alt+cmd+y", "__r.rows()[0]?.includes('본문 40줄')", 1)
+    s.ev("late", "__r.hold('AskReasons'); return true")
+    s.key("told", "alt+Enter", "__r.at() === '묻기'", 1)
+    s.key("yes", "Enter", "__r.asks()[0] === '까닭을 찾는 중…'", 1)
+    # only the message in sight
+    s.ev("in the message", "(await __r.show(7, 0)).click(); await __t.sleep(60); __r.box().focus(); __r.box().scrollTop += 23 * 6 + 5; await __t.sleep(80); __r.p = __r.pos(); __t.ok(__r.p.startsWith('Told line'), __r.p); return __r.p", "message")
+    s.ev("it comes", "await __r.come(); return true")
+    s.wait("there", "__r.asks()[7].startsWith('AI 풀이') && !__t.c().pane.asked.run")
+    s.ev("the same line", "await __t.sleep(100); __t.ok(__r.pos() === __r.p, [__r.p, __r.pos()]); return true")
+
+    def again(label, a, b):
+        s.ev("known late", "__r.hold('KnownReasons'); return true")
+        edit(s, repo, label, a, b)
+        s.ev("while it is asked for", "__t.ok(__r.pos() === __r.p, [__r.p, __r.pos()]); await __r.go(); await __t.sleep(100); __t.ok(__r.pos() === __r.p && __r.asks()[7].startsWith('AI 풀이'), [__r.p, __r.pos()]); return true")
+    again("far away", "return 24 + 1", "return 24 + 2")
+    # the keys on a link
+    s.ev("on a test", "for (let i = 0; i < 9 && ![...document.querySelectorAll('.detail.test button')][5]; i++) { __r.box().scrollTop += 150; await __t.sleep(50); } [...document.querySelectorAll('.detail.test button')].find((x) => x.textContent.includes('Test3')).focus({ preventScroll: true }); await __t.sleep(60); __r.p = __r.pos(); __t.ok(__r.at().includes('Test3'), __r.at()); return __r.p", "test")
+    again("far away again", "return 24 + 2", "return 24 + 3")
+    # an answer that comes when they are there
+    s.ev("not known, and late", "__k = {}; __r.hold('AskReasons'); return true")
+    edit(s, repo, "so it is gone", "return 24 + 3", "return 24 + 4")
+    s.ev("the keys are there", "__t.ok(__r.at().includes('Test3') && __r.asks()[7] === '', [__r.at(), __r.asks()[7]]); return true")
+    s.key("asked", "alt+Enter", "__r.asks()[7] === '까닭을 찾는 중…'", 1)
+    s.ev("it comes", "await __r.come(); return true")
+    s.wait("there", "__r.asks()[7].startsWith('AI 풀이')")
+    s.ev("the keys are where they were", "await __t.sleep(100); __t.ok(__r.at().includes('Test3'), __r.at()); return true")
+    # what was written cannot be read, and what was picked can
+    s.ev("fails", "__fake.ChangeReasons = () => ({ state: 'failed', reason: '만든 까닭', hunks: null, commits: null, tests: null, moreTests: 0 }); __r.box().scrollTop = 0; __r.box().focus(); return true")
+    s.key("off", "alt+cmd+y", "!document.querySelector('.reason')", 1)
+    s.key("on", "alt+cmd+y", "__r.rows()[0]?.includes('만든 까닭')", 1)
+    s.wait("known", "__r.asks()[0]?.startsWith('AI 풀이')")
+    s.ev("its words", "for (const g of __t.c().pane.reasons.open) __r.why(g)?.click(); await __t.sleep(60); if (!__t.c().pane.reasons.open.includes(0)) __r.why(0).click(); await __t.sleep(80); const p = __t.c().pane; return [__r.asks()[1], p.reasons.details[p.reasons.open.indexOf(0)], [...document.querySelectorAll('.detail')].slice(0, 4).map((e) => e.textContent)]", "words")
+    res = run("seat", s, repo, "data-seat", settings=NO_CLAUDE)
+    if res.get("words"):
+        none, texts, drawn = res["words"]
+        check(none.count("근거를 읽지 못함") == 1, f"seat: {none}")
+        check(len(texts) == 4 and texts[0].startswith("AI가 고른 근거") and texts[1].startswith("Polling every") and texts[3] == "근거를 읽지 못함: 만든 까닭", f"seat: {texts}")
+        check([x[:8] for x in drawn] == [x[:8] for x in texts], f"seat: drawn {drawn}")
+    return res
+
+
+def again():
+    """The real core: something to pick from came with another file, for a row that had an answer and for one that had nothing."""
+    repo, d, s = real("again")
+    idle = "!__t.c().pane?.asked.run && __r.asked('AskReasons').length"
+    more = "__r.n = __r.asked('AskReasons').length; __cr.lsp().notice; return true"
+    s.key("told", "alt+Enter", "__r.at() === '묻기'", 1)
+    s.key("yes", "Enter", f"{idle} && __r.asks()[0]?.startsWith('AI 풀이')", 1)
+    s.ev("to drain", GO("fn drain"))
+    s.wait("nothing to pick from", "__r.asks()[0] === '' && __r.rows()[0]?.startsWith('적힌 근거 없음')")
+    s.append(sent(d))
+    s.key("pressed", "alt+Enter", "__cr.lsp().notice === '더 물을 변경이 없습니다' && !__t.c().pane.asked.run", 1)
+    s.append(sent(d, "nothing went out"))
+    s.ev("so many", more)
+    test = "#[test]\\nfn both_hold() {\\n    assert_eq!(drain(1), boil(0));\\n}\\n"
+    s.append({"label": "a test of both, not committed", "sh": f"printf '{test}' > '{repo}/tests/both_test.rs'"})
+    s.wait("its name is there", "__t.still() && __r.rows()[0]?.includes('새 시험 1')")
+    s.key("asked", "alt+Enter", f"{idle} > __r.n && __r.asks()[0]?.startsWith('AI 풀이')", 1)
+    s.ev("what went", "return __r.asked('AskReasons').slice(__r.n).filter((a) => a[1][1] === 'src/pot.rs').map((a) => a[1][3].map((r) => r.name))", "names")
+    s.append(sent(d))
+    s.ev("so many", more)
+    s.key("again", "alt+Enter", f"{idle} > __r.n && __cr.lsp().notice === '더 물을 변경이 없습니다'", 1)
+    s.append(sent(d, "all is known"))
+    s.ev("to boil", GO("fn boil"))
+    s.wait("answered with it", "__r.asks()[0]?.startsWith('AI 풀이')")
+    # a limit, and then there is nothing to pick from any more: the text of the file is the same, its old failure is not told
+    s.ev("to drain", GO("fn drain"))
+    s.append({"label": "a limit", "sh": f"echo '{json.dumps({'reasons': [{'fail': 'limit'}] * 99})}' > '{d}/fake.json'"})
+    s.append({"label": "another test", "sh": f"printf '{test.replace('both_hold', 'both_stay')}' > '{repo}/tests/both_test.rs'"})
+    s.wait("not known", "__t.still() && __r.rows()[0]?.includes('새 시험 1') && __r.asks()[0] === ''")
+    s.key("asked", "alt+Enter", "!__t.c().pane.asked.run && __r.asks()[0]?.startsWith('묻지 못함: ')", 1)
+    s.append({"label": "no test any more", "sh": f"printf '// none\\n' > '{repo}/tests/both_test.rs'"})
+    s.wait("nothing to pick from", "__t.still() && __r.rows()[0]?.startsWith('적힌 근거 없음')")
+    s.append({"sleep": 400})
+    s.ev("the old failure", "return __r.asks()", "stale")
+    res = run("again", s, repo, "data-again", settings={"chat": {"command": str(d / "claude"), "language": "한국어"}})
+    if res.get("names"):
+        check(res["names"] == [["drain", "boil", "pour", "other"]], f"again: {res['names']}")
+    if "stale" in res:
+        check(res["stale"] == [""], f"again: nothing to pick from, and still: {res['stale']}")
+    return res
+
+
 def bound():
     """The call as the app makes it."""
     repo = out / "bound"
@@ -485,7 +936,17 @@ def bound():
     s.key("to it", "cmd+Enter", "document.querySelector('.change .line.new')", 1)
     s.key("on", "alt+cmd+y", "document.querySelector('.why')?.textContent.includes('커밋 안 됨 · 새 주석 1 · 새 시험 0')", 1)
     s.key("one that only takes a line away: with the base at HEAD that is not committed", "alt+cmd+ArrowDown", "document.querySelector('.why')?.textContent.includes('적힌 근거 없음 · 커밋 안 됨, 새 주석 0, 새 시험 0') && !document.querySelector('.change .line.new')", 1)
-    return run("bound", s, repo, "data-bound", wails=True)
+    s.key("back", "alt+cmd+ArrowUp", "document.querySelector('.change .line.new')", 1)
+    s.key("why: told first", "alt+Enter", "document.querySelector('[data-testid=ask-notice]')", 1)
+    s.key("yes", "Enter", "document.querySelector('.asked')?.textContent.startsWith('AI 풀이: ') && document.querySelector('[data-testid=ask-reasons]')", 1)
+    s.ev("the words", "return document.querySelector('.asked').textContent", "asked")
+    d = out / "bound-claude"
+    d.mkdir()
+    (d / "claude").symlink_to(out / "claude")
+    res = run("bound", s, repo, "data-bound", wails=True, settings={"chat": {"command": str(d / "claude"), "language": "한국어"}})
+    kept = json.loads((out / "data-bound/settings.json").read_text())["chatPanel"]
+    check(kept.get("reasonsNoticed") is True, f"bound: that it was told is not kept: {kept}")
+    return res
 
 
 def speed():
@@ -514,7 +975,7 @@ ms.sort((a, b) => a - b); return { median: ms[20], p90: ms[36], most: ms[39], wo
     return run("speed", s, repo, "data-speed")
 
 
-runs = {"rows": rows, "off": off, "narrow": narrow, "keys": keys, "still": still, "gone": gone, "job": job, "bound": bound, "speed": speed}
+runs = {"rows": rows, "off": off, "narrow": narrow, "keys": keys, "still": still, "gone": gone, "picks": picks, "thin": thin, "given": given, "told": told, "seat": seat, "again": again, "job": job, "bound": bound, "speed": speed}
 with ThreadPoolExecutor() as pool:
     going = {n: pool.submit(f) for n, f in runs.items() if n != "speed" and (not only or n in only)}
     saved = {n: f.result() for n, f in going.items()}

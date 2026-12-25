@@ -5,7 +5,7 @@ import type { Language } from "@codemirror/language";
 import type { Tree } from "@lezer/common";
 import { highlightTree } from "@lezer/highlight";
 import { isDocstring, isRustDoc } from "./cm/docComments";
-import { commentLines } from "./comments";
+import { byBeginning, commentLines } from "./comments";
 import { highlight } from "./cm/theme";
 
 /** Text longer than this stays without colours: its parse would hold the screen. */
@@ -124,6 +124,11 @@ export class Painted {
   /** The comments by line; path tells how one begins where nothing was parsed. */
   comments(path: string): Map<number, string[]> {
     return (this.found ??= commentLines(path, this.text, this.starts, this.tree));
+  }
+
+  /** Whether comments() may have missed some: nothing was parsed that tells of them. */
+  guesses(path: string): boolean {
+    return byBeginning(path, this.tree);
   }
 
   /** The pieces of a 1-based line whose text is `line`. */

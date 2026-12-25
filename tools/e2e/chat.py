@@ -335,7 +335,7 @@ def talk(scheme):
     w = got["width"]
     check(w[0] == 400 and w[1] == 460 and w[2] == 500, f"{n}: width {w}")
     kept = json.loads((d / "data/settings.json").read_text())["chatPanel"]
-    check(kept == {"open": True, "width": 500, "noticedLookup": True}, f"{n}: remembered {kept}")
+    check(kept == {"open": True, "width": 500, "noticedLookup": True, "reasonsNoticed": False}, f"{n}: remembered {kept}")
     same_picture(d / "closed-before.png", d / "closed-after.png", f"{n}: closed again")
     q = asked(d)
     check(len(q) == 4 and len(starts(d)) == 1, f"{n}: {len(q)} questions in {len(starts(d))} starts")

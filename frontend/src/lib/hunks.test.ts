@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { ChangeReasons, HunkReasons } from "./bridge/types";
+import type { AskedReason, ChangeReasons, HunkReasons } from "./bridge/types";
 import { paneLines, type PaneLine } from "./changeview";
 import { hunks as fileLines } from "./changeview";
 import { eagerLanguage, languageFor } from "./cm/langs";
-import { known, newComments } from "./comments";
-import { anchored, carry, detailsOf, groupsOf, Layout, nameFor, plainWords, wordsOf, writtenOf, type Spot, type Written } from "./hunks";
+import { groupComments, known, newComments } from "./comments";
+import { anchored, askedDetails, askedWords, carry, detailsOf, groupsOf, Layout, nameFor, plainWords, reasonRow, wordsOf, writtenOf, type Spot, type Written } from "./hunks";
 import { diffLines } from "./linediff";
-import { Painted } from "./paint";
+import { COLOURED, Painted } from "./paint";
 import { splitFile } from "./units";
 
 /** "s" same, "o" old, "n" new, "." a gap */
@@ -67,9 +67,20 @@ describe("the layout", () => {
     const { groups } = groupsOf(made("snsssssssssnnss"));
     const l = new Layout(15, groups, [0, 3]);
     const all = Array.from({ length: l.length }, (_, k) => l.at(k));
-    expect(all.map((s) => (s.t === "line" ? s.line : s.t === "reason" ? `r${s.g}` : `d${s.g}.${s.j}`)))
+    expect(all.map((s) => (s.t === "line" ? s.line : s.t === "detail" ? `d${s.g}.${s.j}` : `r${s.g}`)))
       .toEqual([0, 1, "r0", 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, "r1", "d1.0", "d1.1", "d1.2", 13, 14]);
     all.forEach((s, k) => s.t !== "detail" && expect(l.find(s)).toBe(k));
+  });
+  it("with what the AI is asked has that under each row, and above the texts", () => {
+    const { groups } = groupsOf(made("snsssssssssnnss"));
+    const l = new Layout(15, groups, [0, 3], true);
+    const all = Array.from({ length: l.length }, (_, k) => l.at(k));
+    expect(all.map((s) => (s.t === "line" ? s.line : s.t === "detail" ? `d${s.g}.${s.j}` : `${s.t[0]}${s.g}`)))
+      .toEqual([0, 1, "r0", "a0", 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, "r1", "a1", "d1.0", "d1.1", "d1.2", 13, 14]);
+    all.forEach((s, k) => s.t !== "detail" && expect(l.find(s)).toBe(k));
+    expect([l.size(0), l.size(1), l.detail(1)]).toEqual([0, 3, 17]);
+    // without it, it is where the row is
+    expect(new Layout(15, groups).find(l.at(3))).toBe(2);
   });
   it("without groups is the lines, and a row that went is at its line", () => {
     const off = new Layout(5, []), on = new Layout(5, groupsOf(made("snsss")).groups, [2]);
@@ -83,8 +94,11 @@ describe("the anchor", () => {
   const { groups } = groupsOf(made("sn" + "s".repeat(20) + "n" + "s".repeat(20) + "n" + "s".repeat(20) + "n"));
   const off = new Layout(65, []), with_ = (...sizes: number[]) => new Layout(65, groups, sizes);
   const go = (was: Layout, now: Layout, top: number) => anchored(was, now, top, 100, 10);
-  const all: [string, Layout][] = [["off", off], ["0", with_()], ["40", with_(40)], ["3", with_(3)], ["60 5", with_(60, 5)], ["0 0 40", with_(0, 0, 40)], ["9 9 9 9", with_(9, 9, 9, 9)]];
-  const stays = (s: Spot, now: Layout) => s.t === "line" || (s.t === "reason" && now !== off);
+  const all: [string, Layout][] = [["off", off], ["0", with_()], ["40", with_(40)], ["3", with_(3)], ["60 5", with_(60, 5)], ["0 0 40", with_(0, 0, 40)], ["9 9 9 9", with_(9, 9, 9, 9)],
+    ["asked", new Layout(65, groups, [], true)], ["asked 40", new Layout(65, groups, [40], true)], ["asked 9 9 9 9", new Layout(65, groups, [9, 9, 9, 9], true)],
+    ["picked", new Layout(65, groups, [40, 9], true, [3])], ["picked 4", new Layout(65, groups, [40, 9], true, [4, 2])]];
+  const stays = (s: Spot, now: Layout) => s.t === "line" || (s.t !== "detail" && now !== off);
+  const textStays = (was: Layout, now: Layout, top: number) => { const s = was.at(Math.floor(top / 10)); return s.t === "detail" && now !== off && was.size(s.g) === now.size(s.g); };
   it("keeps the first in sight that is still there, wherever one is and whatever comes or goes", () => {
     let kept = 0;
     for (const [a, was] of all) for (const [b, now] of all) for (let top = 0; top < was.length * 10; top += 7) {
@@ -94,6 +108,12 @@ describe("the anchor", () => {
       if (k < was.length && k * 10 < top + 100) {
         expect(now.find(was.at(k)) * 10 - to, `${a} to ${b} at ${top}`).toBe(k * 10 - top);
         kept++;
+      } else if (textStays(was, now, top)) {
+        // nothing but one text in sight, as long as it was: the same line of it is there
+        const x = was.at(Math.floor(top / 10)), y = now.at(Math.floor(to / 10));
+        if (x.t !== "detail") throw new Error("no text");
+        if (x.j >= -now.picked(x.g)) expect([y, to % 10], `${a} to ${b} at ${top}`).toEqual([x, top % 10]);
+        else expect(now.detail(x.g) * 10 - to, `${a} to ${b} at ${top}`).toBe(was.detail(x.g) * 10 - top); // it is gone, and what was under it stays
       } else if (was !== now) {
         // what is at the top is one that stays; with none below it is the last above
         const s = now.at(to / 10);
@@ -111,10 +131,21 @@ describe("the anchor", () => {
   it("leaves a text that did not change length where it is", () => {
     expect(go(with_(40), with_(40), 50)).toBe(50);
     expect(go(with_(0, 40), with_(5, 40), 300)).toBe(350);
+    expect(go(with_(40), new Layout(65, groups, [40], true), 50)).toBe(60); // one row more above it
+  });
+  it("leaves it there, too, when what was picked comes before it, or goes", () => {
+    const none = new Layout(65, groups, [40], true), three = new Layout(65, groups, [40], true, [3]);
+    expect([go(none, three, 150), go(three, none, 180)]).toEqual([180, 150]);
+    expect(three.at(18)).toEqual(none.at(15));
+  });
+  it("numbers what is open from the first line of the app's own, and what was picked back from there", () => {
+    const l = new Layout(65, groups, [2, 0], true, [3]), from = l.group(0) + 2;
+    expect(Array.from({ length: 5 }, (_, i) => l.at(from + i)).map((s) => s.t === "detail" && s.j)).toEqual([-3, -2, -1, 0, 1]);
+    expect([l.detail(0), l.size(0), l.picked(0), l.picked(1), l.at(from + 5).t, l.length]).toEqual([from + 3, 2, 3, 0, "line", 65 + 8 + 5]);
   });
 });
 
-const W: Written = { commits: [], uncommitted: 0, before: 0, unknown: 0, removes: false, removedBy: "", comments: [], tests: [], moreTests: 0 };
+const W: Written = { commits: [], uncommitted: 0, before: 0, unknown: 0, removes: false, removedBy: "", comments: [], unseen: false, tests: [], moreTests: 0 };
 const commit = (over = {}) => ({ hash: "f44a34e0123", title: "제목", body: [] as string[], more: 0, titleOnly: false, ...over });
 const c = (n: number) => Array.from({ length: n }, (_, i) => ({ no: i + 1, text: `// c${i}` }));
 const t = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `t${i}`, path: "a_test.go", line: i + 1 }));
@@ -143,18 +174,21 @@ describe("the words", () => {
     ["쓴 커밋 f44a34e (제목 없음) · 그 밖에 적힌 것 없음", { commits: [commit({ title: "" })] }],
     ["적힌 근거 없음 · 커밋 안 됨, 새 주석 0, 새 시험 0", { uncommitted: 2, removes: true }],
     ["커밋 안 됨 · 새 주석 0 · 새 시험 12", { uncommitted: 1, tests: t(10), moreTests: 2 }],
+    ["커밋 안 됨 · 주석은 확인 못 함 · 새 시험 0", { uncommitted: 2, unseen: true }],
+    ["쓴 커밋 f44a34e “제목” · 주석은 확인 못 함 · 새 시험 0", { commits: [commit()], unseen: true }],
+    ["이 줄을 쓴 커밋을 알 수 없음 · 주석은 확인 못 함 · 새 시험 1", { unknown: 3, tests: t(1), unseen: true }],
   ])("%s", (words, over) => expect(say(over)).toBe(words));
   it("never says that nothing is written where something is not known, and says what is not", () => {
     const wrong: string[] = [];
     let none = 0;
     const of = [[], [commit()], [commit({ body: ["x"] })], [commit({ titleOnly: true })], [commit(), commit()]];
     for (const commits of of) for (const uncommitted of [0, 2]) for (const before of [0, 3]) for (const unknown of [0, 4]) for (const removes of [false, true])
-      for (const removedBy of ["", "unknown"] as const) for (const comments of [c(0), c(1)]) for (const tests of [t(0), t(1)]) {
-        const s = say({ commits, uncommitted, before, unknown, removes, removedBy, comments, tests });
+      for (const removedBy of ["", "unknown"] as const) for (const [comments, unseen] of [[c(0), false], [c(1), false], [c(0), true]] as const) for (const tests of [t(0), t(1)]) {
+        const s = say({ commits, uncommitted, before, unknown, removes, removedBy, comments, unseen, tests });
         const nothing = /적힌 근거 없음|그 밖에 적힌 것 없음/.test(s);
         if (nothing) none++;
-        const known = !before && !unknown && !removedBy && !commits.some((x) => x.titleOnly || x.body.length) && !comments.length && !tests.length;
-        if ((nothing && !known) || (removedBy && !s.includes("지운 커밋을 알 수 없음")) || (unknown && !s.includes("쓴 커밋을 알 수 없")) || (before && !s.includes("기준 앞의 커밋이 쓴 줄 3")) || (uncommitted && !s.includes("커밋 안 "))) wrong.push(s);
+        const known = !before && !unknown && !removedBy && !commits.some((x) => x.titleOnly || x.body.length) && !comments.length && !unseen && !tests.length;
+        if ((nothing && !known) || unseen !== s.includes("주석은 확인 못 함") || (unseen && s.includes("새 주석")) || (removedBy && !s.includes("지운 커밋을 알 수 없음")) || (unknown && !s.includes("쓴 커밋을 알 수 없")) || (before && !s.includes("기준 앞의 커밋이 쓴 줄 3")) || (uncommitted && !s.includes("커밋 안 "))) wrong.push(s);
       }
     expect(wrong).toEqual([]);
     expect(none).toBeGreaterThan(0); // control: it is said where all is known
@@ -174,13 +208,13 @@ it("puts the answers for the runs of a group together", () => {
     hunks: [h({ commits: [1], before: 1 }), h({ removedBy: "unknown" }), h({ commits: [0, 1], uncommitted: 2, before: 1 }), h({ removedBy: "unknown" })],
   };
   const after = { scope: "work", base: "a", head: "b" } as const;
-  const [one, two] = groups.map((g) => writtenOf(g, hunks, a, [], after));
+  const [one, two] = groups.map((g) => writtenOf(g, hunks, a, [], after, false));
   expect([one.commits.map((x) => x.hash), one.uncommitted, one.before, one.removes, one.removedBy]).toEqual([["b", "a"], 2, 2, false, "unknown"]);
   // nothing was committed after the base, so no commit took the lines away
-  expect(writtenOf(groups[0], hunks, a, [], { ...after, head: "a" }).removedBy).toBe("");
-  expect(writtenOf(groups[0], hunks, a, [], { scope: "commits", base: "a", head: "a" }).removedBy).toBe("unknown");
+  expect(writtenOf(groups[0], hunks, a, [], { ...after, head: "a" }, false).removedBy).toBe("");
+  expect(writtenOf(groups[0], hunks, a, [], { scope: "commits", base: "a", head: "a" }, false).removedBy).toBe("unknown");
   // the same of a group that only takes lines away: that is not committed, and it is known
-  const words = (set: Parameters<typeof writtenOf>[4], tests = a.tests) => plainWords(wordsOf(writtenOf(groups[1], hunks, { ...a, tests }, [], set)));
+  const words = (set: Parameters<typeof writtenOf>[4], tests = a.tests) => plainWords(wordsOf(writtenOf(groups[1], hunks, { ...a, tests }, [], set, false)));
   expect(words({ ...after, head: "a" })).toBe("적힌 근거 없음 · 커밋 안 됨, 새 주석 0, 새 시험 0");
   expect(words({ ...after, head: "a" }, t(1))).toBe("커밋 안 됨 · 새 주석 0 · 새 시험 1");
   expect(words(after)).toBe("지운 커밋을 알 수 없음 · 새 주석 0 · 새 시험 0");
@@ -263,9 +297,79 @@ describe("new comments, from the review", () => {
   });
 });
 
+describe("comments that could not be looked for", () => {
+  /** The words of each group of a file that is not committed, as the pane has them. */
+  const rows = async (path: string, a: string, b: string) => {
+    const lang = (await languageFor(path)).support?.language ?? null, old = new Painted(a, lang), now = new Painted(b, lang);
+    const lines = fileLines(diffLines(a.split("\n"), b.split("\n"), 1, 1)), { hunks, groups } = groupsOf(lines);
+    const said = groupComments(groups, lines, now.comments(path), known(a, old.comments(path)));
+    const h = (n: number): HunkReasons => ({ commits: [], uncommitted: n, before: 0, unknown: 0, removedBy: "" });
+    const got: ChangeReasons = { state: "ok", reason: "", commits: [], tests: [], moreTests: 0, hunks: hunks.map((x) => h(x.newFrom ? 1 : 0)) };
+    return groups.map((g, i) => plainWords(wordsOf(writtenOf(g, hunks, got, said[i], { scope: "work", base: "a", head: "a" }, now.guesses(path)))));
+  };
+  const none = "적힌 근거 없음 · 커밋 안 됨, 새 주석 0, 새 시험 0", unseen = "커밋 안 됨 · 주석은 확인 못 함 · 새 시험 0";
+  it("says so where there is no grammar", async () => {
+    expect(await rows("a.svelte", "let a = 1;\n", "let a = 2; // why\n")).toEqual([unseen]);
+    expect(await rows("a.svelte", "let a = 1;\n", "// why\nlet a = 2;\n")).toEqual(["커밋 안 됨 · 새 주석 1 · 새 시험 0"]); // one that was found
+  });
+  it("says so where the grammar has no comments, or is of something else", async () => {
+    expect(await rows("package.json", '{ "a": 1 }\n', '{ "a": 2 }\n')).toEqual([unseen]);
+    expect(await rows("a.cfg", "a = 1\n", "a = 2\n")).toEqual([unseen]);
+    expect(await rows("src/View.m", "int a = 1;\n", "int a = 2; // why\n")).toEqual([unseen]); // it gets the one of Mathematica
+    expect(await rows("src/View.m", "int a = 1;\n", "// why\n/* and\n * so */\nint a = 2;\n")).toEqual(["커밋 안 됨 · 새 주석 3 · 새 시험 0"]);
+  });
+  it("says so where the text was too long to be parsed", async () => {
+    const long = "\n" + "var x = 1\n".repeat(COLOURED / 10);
+    expect(await rows("a.go", "var a = 1" + long, "var a = 2 // why" + long)).toEqual([unseen]);
+  });
+  it("control: not where it was parsed, nor of lines that were only taken away", async () => {
+    expect(await rows("a.go", "var a = 1\n", "var a = 2\n")).toEqual([none]);
+    expect(await rows("a.go", "var a = 1\n", "var a = 2 // why\n")).toEqual(["커밋 안 됨 · 새 주석 1 · 새 시험 0"]);
+    expect(await rows("a.svelte", "let a = 1;\nlet b = 1;\n", "let b = 1;\n")).toEqual([none]);
+  });
+});
+
 it("a declaration of a class has a group on each side of what it holds", () => {
   const a = "class A:\n    x = 1\n\n    def f(self):\n        return 1\n\n    y = 1\n", u = splitFile("a.py", a, a.replace("x = 1", "x = 2").replace("y = 1", "y = 2"));
   const file = (content: string) => ({ path: "a.py", kind: "text" as const, size: 1, content, invalidUtf8: false, invalidBytes: 0, lineEnding: "lf" as const, hash: "", modTime: 0 });
   const ls = paneLines(u.changes.find((x) => x.new!.name === "A")!, u, { state: "ok", reason: "", old: file(a), new: file(a.replace("x = 1", "x = 2").replace("y = 1", "y = 2")), oldLink: "", newLink: "", token: "" });
   expect(groupsOf(ls).groups.length).toBe(2);
+});
+
+describe("what the AI picked", () => {
+  const a = (over: Partial<AskedReason>): AskedReason => ({ state: "none", from: "", at: "", quote: "", gloss: "", cut: 0, shown: { commits: 3, comments: 1, tests: 0 }, model: "claude-made-up-1", ...over });
+  const picked = a({ state: "picked", from: "commit", at: "f44a34e0123", quote: "Polling every 50 ms\nheld the bus.", gloss: "폴링이 버스를 붙잡았다" });
+  const say = (x: AskedReason, w: Written | null = W, reason = "", unread = "") => { const { text, source } = askedWords(x, reason, w, unread); return text + source; };
+  it.each<[string, string]>([
+    [say(picked), "AI 풀이: 폴링이 버스를 붙잡았다 · 커밋 f44a34e “Polling every 50 ms held the bus.”"],
+    [say({ ...picked, from: "comment", at: "12", cut: 1200 }), "앞 1,200줄만 보고 · AI 풀이: 폴링이 버스를 붙잡았다 · 새 주석 12줄 “Polling every 50 ms held the bus.”"],
+    [say({ ...picked, from: "test", at: "never", quote: "never" }), "AI 풀이: 폴링이 버스를 붙잡았다 · 새 시험 “never”"],
+    [say(a({})), "적힌 까닭을 찾지 못함 · AI에게 보인 것: 커밋의 글 3, 새 주석 1, 새 시험 0"],
+    [say(a({ cut: 120 })), "앞 120줄만 보고 · 적힌 까닭을 찾지 못함 · AI에게 보인 것: 커밋의 글 3, 새 주석 1, 새 시험 0"],
+    [say(a({ state: "closed" })), "비밀 이름의 파일이라 묻지 않습니다"],
+    [say(a({ state: "failed" }), W, "한도"), "묻지 못함: 한도"],
+    [say(a({ state: "unasked" })), ""],
+  ])("%s", (got, want) => expect(got).toBe(want));
+  it("says what is not known beside that nothing was found, and waits for it", () => {
+    expect(say(a({}), { ...W, unknown: 3, before: 2, removedBy: "unknown" })).toContain("찾지 못함 · 쓴 커밋을 알 수 없는 줄 3 · 기준 앞의 커밋이 쓴 줄 2 · 일부 줄은 지운 커밋을 알 수 없음 · AI에게");
+    expect(say(a({}), { ...W, removes: true, removedBy: "unknown" })).toContain("찾지 못함 · 지운 커밋을 알 수 없음 ·");
+    expect(say(a({}), { ...W, unseen: true })).toBe("적힌 까닭을 찾지 못함 · 주석은 확인 못 함 · AI에게 보인 것: 커밋의 글 3, 새 주석 1, 새 시험 0");
+    expect(say(a({}), { ...W, unknown: 3, unseen: true })).toContain("찾지 못함 · 쓴 커밋을 알 수 없는 줄 3 · 주석은 확인 못 함 · AI에게");
+    expect(say(picked, { ...W, unseen: true })).not.toContain("확인 못 함");
+    expect(say(a({}), null)).toBe("");
+    expect(say(a({}), null, "", "근거를 읽지 못함: git이 없음")).toBe("적힌 까닭을 찾지 못함 · 근거를 읽지 못함: git이 없음 · AI에게 보인 것: 커밋의 글 3, 새 주석 1, 새 시험 0");
+  });
+  it("never shows a gloss without its quote, nor a quote without its gloss", () => {
+    for (const half of [{ ...picked, quote: " " }, { ...picked, gloss: "" }]) {
+      expect(say(half)).toBe("묻지 못함: 답을 읽지 못했습니다");
+      expect(askedDetails(half)).toEqual([]);
+    }
+    expect(askedDetails(picked).map((d) => d.text)).toEqual(["AI가 고른 근거: 커밋 f44a34e · 풀이한 모델 claude-made-up-1", "Polling every 50 ms", "held the bus."]);
+    expect(askedDetails(a({}))).toEqual([]);
+  });
+  it("is asked with the runs of each group, and comments on lines that follow each other as one", () => {
+    const parts = groupsOf(made("nsosnsssssssso")), no = (n: number) => ({ no: n, text: "// x" });
+    expect(reasonRow("f", parts, [[no(1), no(2), no(4)], []])).toEqual({ name: "f", hunks: parts.hunks, groups: [
+      { hunks: [0, 1, 2], comments: [{ from: 1, to: 2 }, { from: 4, to: 4 }] }, { hunks: [3], comments: [] }] });
+  });
 });

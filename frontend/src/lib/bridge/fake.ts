@@ -3,8 +3,8 @@ import { matchLines } from "../linediff";
 import { sha256 } from "../sha256";
 import type { Lang } from "../nav";
 import type {
-  Answer, Backend, ChangeSet, CommitRow, FileData, FileMarks, HighlightAnswer, HoverAnswer, LangStatus, MenuCommand, Places, ProblemAnswer,
-  RepoImage, ScreenSettings, SettingsInfo, TypographyInfo, ViewSettings,
+  Answer, AskedReason, AskedReasons, Backend, ChangeSet, ChatPanelState, CommitRow, FileData, FileMarks, HighlightAnswer, HoverAnswer, LangStatus, MenuCommand, Places, ProblemAnswer,
+  ReasonRow, RepoImage, ScreenSettings, SettingsInfo, TypographyInfo, ViewSettings,
 } from "./types";
 
 export const defaultTypography: TypographyInfo = {
@@ -51,6 +51,10 @@ export interface FakeBackend extends Backend {
   /** Library sources by absolute path: what readOutside gives. */
   library: Map<string, { content: string; label: string; rel: string; lang: string }>;
   images: Map<string, RepoImage>;
+  /** The paths of askReasons that something would have been sent for, one for each call. */
+  sent: string[];
+  /** What askReasons says in the place of its own answer; may wait. */
+  onAsk: ((path: string, rows: ReasonRow[]) => Partial<AskedReasons> | Promise<Partial<AskedReasons>> | null) | null;
   /** What setPlaces kept, by folder. */
   placesOf: Map<string, Places>;
   /** The file of watchSide. */
@@ -227,6 +231,38 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
     }
     return by;
   };
+  let panel: ChatPanelState = { open: false, width: 400, noticed: false, reasonsNoticed: false };
+  /** as the core: by the changed lines and what there is to pick from */
+  const picked = new Map<string, AskedReason>();
+  const nothing: AskedReason = { state: "unasked", from: "", at: "", quote: "", gloss: "", cut: 0, shown: { commits: 0, comments: 0, tests: 0 }, model: "" };
+  /** The answers for rows; asks: those not known are made up. The first thing written is picked, a file with "none" in its path has none. */
+  const askedFor = async (id: number, path: string, token: string, rows: ReasonRow[], asks: boolean): Promise<AskedReasons> => {
+    const out: AskedReasons = { state: "ok", reason: "", stop: false, asked: 0, rows: [] };
+    const olds = linesOf((shown?.old ?? at().files)[path]), nows = linesOf(shown ? shown.now[path] : map.get(path));
+    for (const r of rows) {
+      const why = await fake.changeReasons(id, path, token, r.name, r.hunks);
+      if (why.state !== "ok") return { ...out, state: why.state, reason: why.reason };
+      out.rows.push(r.groups.map((g): AskedReason => {
+        if (/(^|\/)\.env/.test(path)) return { ...nothing, state: "closed" };
+        const cs = [...new Set(g.hunks.flatMap((h) => why.hunks[h].commits))].map((c) => why.commits[c]).filter((c) => c.body.length);
+        const commits = cs.flatMap((c) => [c.title, ...c.body.join("\n").split(/\n\n+/)].map((quote) => ({ from: "commit" as const, at: c.hash, quote })));
+        const comments = g.comments.map((c) => ({ from: "comment" as const, at: String(c.from), quote: nows.slice(c.from - 1, c.to).map((l) => l.trim()).join("\n") }));
+        const tests = why.tests.map((t) => ({ from: "test" as const, at: t.name, quote: t.name }));
+        const all = [...commits, ...comments, ...tests], shown = { commits: commits.length, comments: comments.length, tests: tests.length };
+        if (!all.length) return nothing;
+        const key = JSON.stringify([g.hunks.map((h) => r.hunks[h]).map((h) => [olds.slice(h.oldFrom - 1, h.oldTo), nows.slice(h.newFrom - 1, h.newTo)]), all.map((e) => e.quote)]);
+        if (!picked.has(key)) {
+          if (!asks) return { ...nothing, shown };
+          out.asked++;
+          const e = commits[1] ?? all[0];
+          picked.set(key, /none/.test(path) ? { ...nothing, state: "none", shown, model: "claude-made-up-1" } : { ...e, state: "picked", gloss: `지어낸 풀이: ${e.quote.split("\n")[0]}`, cut: 0, shown, model: "claude-made-up-1" });
+        }
+        return picked.get(key)!;
+      }));
+    }
+    if (out.asked) fake.sent.push(path);
+    return out;
+  };
   const testNames = (t: string | undefined) => new Map([...(t ?? "").matchAll(/#\[test\]\s*fn (\w+)[^]*?\n\}|def (test_\w+)[^]*?(?=\ndef |$)/g)]
     .map((m) => [m[1] ?? m[2], { text: m[0], line: t!.slice(0, m.index + m[0].search(/fn |def /)).split("\n").length }]));
   const fake: FakeBackend = {
@@ -342,6 +378,15 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
         commits: used.map((c) => ({ hash: commits[c].row.hash, title: commits[c].row.subject, body: commits[c].body, more: 0, titleOnly: false })),
       };
     },
+    sent: [],
+    onAsk: null,
+    askReasons: async (id, path, token, rows) => {
+      if (!panel.reasonsNoticed) throw new Error("not told where it goes");
+      const own = await fake.onAsk?.(path, rows);
+      return own ? { state: "ok", reason: "", stop: false, asked: 0, rows: [], ...own } : askedFor(id, path, token, rows, true);
+    },
+    knownReasons: (id, path, token, rows) => askedFor(id, path, token, rows, false),
+    stopReasons: async () => {},
     setBase: async (b) => { base = b; },
     watchChanges: async (on) => { fake.watching = on; },
     onChangesMoved(cb) { moved.add(cb); return () => moved.delete(cb); },
@@ -446,8 +491,8 @@ export function fakeBackend(files: Record<string, string> = {}, opened = true, o
       const reason = !n ? "file" as const : p.from < 1 || p.to > n || p.from > p.to ? "lines" as const : "" as const;
       return { ...p, ok: !reason, rel: reason ? "" : p.path, reason, hash: reason ? "" : sha256(map.get(p.path)!) };
     }),
-    chatPanel: async () => ({ open: false, width: 400, noticed: false }),
-    setChatPanel: async (p) => p,
+    chatPanel: async () => panel,
+    setChatPanel: async (p) => (panel = p),
     change(p, content) {
       if (content === null) map.delete(p); else map.set(p, content);
       listeners.forEach((cb) => cb(p));

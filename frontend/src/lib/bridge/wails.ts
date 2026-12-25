@@ -1,6 +1,7 @@
 // The only screen module that knows about Wails. It talks to the binding type
 // (App in main/app.go) through the globals the Wails runtime injects.
 import type { Backend } from "./types";
+import { askedOf } from "./asked";
 
 type Bound = Record<string, (...args: unknown[]) => Promise<any>>;
 
@@ -72,6 +73,9 @@ export function wailsBackend(): Backend {
         commits: (r.commits ?? []).map((c: any) => ({ ...c, body: c.body ?? [] })),
       };
     },
+    askReasons: async (set, p, token, rows) => askedOf(await app.AskReasons(set, p, token, rows)),
+    knownReasons: async (set, p, token, rows) => askedOf(await app.KnownReasons(set, p, token, rows)),
+    stopReasons: () => app.StopReasons(),
     setBase: (base) => app.SetBase(base),
     watchChanges: (on) => app.WatchChanges(on),
     onChangesMoved: (cb) => w.runtime!.EventsOn("changes:moved", () => cb()),

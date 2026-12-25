@@ -8,8 +8,9 @@
   import { changeWords, classWord, nameEnds, sizeWords } from "../lib/changewords";
   import { paneLines, placeOf, textOf } from "../lib/changeview";
   import { languageFor } from "../lib/cm/langs";
-  import { known, newComments } from "../lib/comments";
-  import { anchored, carry, detailsOf, groupsOf, Layout, nameFor, plainWords, wordsOf, writtenOf, type Detail, type Group, type Spot, type Words } from "../lib/hunks";
+  import type { Asker } from "../lib/asked.svelte";
+  import { groupComments, known } from "../lib/comments";
+  import { anchored, askedDetails, askedWords, carry, detailsOf, groupsOf, Layout, nameFor, plainWords, reasonRow, wordsOf, writtenOf, type Detail, type AskedWords, type Group, type Spot, type Words } from "../lib/hunks";
   import { sameText, type Reasons, type Want } from "../lib/reasons.svelte";
   import { COLOURED, dotted, LINE_DRAWN, Painted, plain, signed, stats } from "../lib/paint";
   import type { Language } from "@codemirror/language";
@@ -27,15 +28,18 @@
     commits?: boolean;
     /** what was written along with the change (⌥⌘Y), and the list it is asked of */
     reasons: Reasons;
+    /** what the AI picked from that (⌥⏎) */
+    asker: Asker;
     set: ChangeSet | null;
     onreasons: () => void;
+    onask: () => void;
     ontest: (t: Pick<TestReason, "path" | "line">) => void;
     onturn?: () => void;
     onmark: () => void;
     onopen: () => void;
     onclose: () => void;
   }
-  let { entry, shown, lineHeight, since = null, fromBase = false, commits = false, reasons, set, onreasons, ontest, onturn, onmark, onopen, onclose }: Props = $props();
+  let { entry, shown, lineHeight, since = null, fromBase = false, commits = false, reasons, asker, set, onreasons, onask, ontest, onturn, onmark, onopen, onclose }: Props = $props();
 
   let box = $state<HTMLDivElement>();
   let scrollTop = $state(0);
@@ -134,21 +138,61 @@
     return parts.hunks.length ? { set: set!, row: shown!.id, path, token: sides!.token, name: nameFor(u?.name ?? ""), hunks: parts.hunks } : null;
   });
   const answer = $derived(want && langOf === path && reasons.answer && sameText(reasons.answer.to, want) ? reasons.answer.got : null);
+  /** the new comments of each group */
+  const said = $derived(want && langOf === path ? groupComments(parts.groups, lines, painted.new.comments(path), known(oldText ?? "", painted.old.comments(entry.file.oldPath || path))) : null);
   const written = $derived.by(() => {
     const a = answer;
-    if (a?.state !== "ok" || !parts.groups.length) return null;
-    const now = painted.new.comments(path), old = known(oldText ?? "", painted.old.comments(entry.file.oldPath || path));
-    return parts.groups.map((g) => writtenOf(g, parts.hunks, a, newComments(lines.slice(g.first, g.last + 1), now, old), set!));
+    return a?.state === "ok" && said ? parts.groups.map((g, i) => writtenOf(g, parts.hunks, a, said[i], set!, painted.new.guesses(path))) : null;
   });
   const unread = $derived(answer?.state === "failed" ? `근거를 읽지 못함: ${answer.reason}` : "");
   const wordsAt = (g: number): Words => (written ? wordsOf(written[g]) : { head: unread || "근거를 찾는 중…", title: "", tail: "" });
-  /** the groups that are open, and the lines each had when it was last known */
+
+  // why, picked by the AI: one row more under each, from the first question on, whether there is an answer or not
+  const asks = $derived(asker.on ? want : null);
+  const askRow = $derived(asks && said ? reasonRow(asks.name, parts, said) : null);
+  const got = $derived(asks && asker.answer && sameText(asker.answer.to, asks) ? asker.answer.got : null);
+  const phase = $derived(asks ? asker.phase(path, asks.row) : "");
+  function askedAt(g: number): AskedWords {
+    const a = got?.rows[0]?.[g];
+    if (a && a.state !== "unasked") return askedWords(a, got!.reason, written?.[g] ?? null, unread);
+    if (phase) return { text: phase === "asking" ? "까닭을 찾는 중…" : "차례를 기다리는 중", source: "" };
+    // nothing to pick from any more: why it could not be asked once does not matter
+    if (a && a.shown.commits + a.shown.comments + a.shown.tests === 0) return { text: "", source: "" };
+    const why = asks && askRow ? asker.failure(path, asks.token, askRow, g) : null;
+    return { text: why === null ? "" : `묻지 못함: ${why}`, source: "" };
+  }
+  const pickedOf = (g: number): Detail[] => {
+    const a = got?.rows[0]?.[g];
+    return a ? askedDetails(a) : [];
+  };
+  $effect(() => {
+    const w = asks, r = askRow;
+    untrack(() => asker.look(w, r));
+  });
+  onDestroy(() => asker.look(null, null));
+  // What is told is of the row where ⌥⏎ was pressed: on another one, or with the pane gone, no key may agree to it.
+  const pressedAt = $derived(`${path}\n${shown?.id}`); // the same after a scan
+  $effect.pre(() => {
+    pressedAt;
+    return () => {
+      // a button of the pane is another row's by then: the pane gets the keys, and ⏎ opens the code
+      if (box && hadBefore?.closest(".change")) hadBefore = box;
+      asker.decline();
+    };
+  });
+
+  /** the groups that are open, and how many lines each had when that was last known: of the app's own, and picked */
   let open = $state.raw<number[]>([]);
-  let held = new Map<number, number>();
+  let held = new Map<number, number>(), heldPicks = new Map<number, number>();
   const details = $derived(new Map(open.flatMap((g): [number, Detail[]][] => (written?.[g] ? [[g, detailsOf(written[g])]] : unread ? [[g, [{ t: "remark", text: unread }]]] : []))));
-  const layout = $derived(new Layout(lines.length, parts.groups, parts.groups.map((_, g) => (open.includes(g) ? details.get(g)?.length ?? held.get(g) ?? 0 : 0))));
+  /** what was picked, before those; null while it is asked for again */
+  const picks = $derived(got ? new Map(open.map((g) => [g, pickedOf(g)])) : null);
+  const layout = $derived(new Layout(lines.length, parts.groups, parts.groups.map((_, g) => (open.includes(g) ? details.get(g)?.length ?? held.get(g) ?? 0 : 0)), !!asks,
+    parts.groups.map((_, g) => (asks && open.includes(g) ? picks?.get(g)?.length ?? heldPicks.get(g) ?? 0 : 0))));
+  /** a line that is open, by its number in the layout */
+  const detailAt = (g: number, j: number) => (j < 0 ? picks?.get(g)?.[j + layout.picked(g)] : details.get(g)?.[j]);
   const spots = $derived(Array.from({ length: Math.max(0, last - first) }, (_, i) => layout.at(first + i)));
-  const widestOpen = $derived([...details.values()].flat().reduce((m, d) => Math.max(m, wide(d.text)), 0));
+  const widestOpen = $derived([...details.values(), ...(picks?.values() ?? [])].flat().reduce((m, d) => Math.max(m, wide(d.text)), 0));
   /** the line a comment was found at */
   let marked = $state(0);
   /** px the lines must not get shorter than, or what is in sight could not keep its place */
@@ -161,6 +205,7 @@
   onDestroy(() => reasons.ask(null));
   $effect(() => {
     for (const [g, d] of details) held.set(g, d.length);
+    for (const [g, d] of picks ?? []) heldPicks.set(g, d.length);
   });
 
   // The same row with another text keeps open what was open; another row begins with all closed.
@@ -171,11 +216,13 @@
       if (at !== whereWas) {
         open = [];
         held = new Map();
+        heldPicks = new Map();
         floor = marked = 0;
       } else if (now !== groupsWere && now.length && open.length) {
-        const sizes = new Map(open.flatMap((g) => carry([g], groupsWere, now).map((to) => [to, held.get(g) ?? 0] as const)));
-        held = sizes;
-        open = [...sizes.keys()];
+        const to = open.flatMap((g) => carry([g], groupsWere, now).map((x) => [g, x] as const));
+        held = new Map(to.map(([g, x]) => [x, held.get(g) ?? 0]));
+        heldPicks = new Map(to.map(([g, x]) => [x, heldPicks.get(g) ?? 0]));
+        open = [...held.keys()];
       }
       whereWas = at;
       if (now.length) groupsWere = now;
@@ -231,7 +278,7 @@
     if (!to) {
       const ks = parts.groups.flatMap((_, g) => {
         const k = layout.group(g), ds = open.includes(g) ? details.get(g) ?? [] : [];
-        return [k, ...ds.flatMap((d, j) => (isLink(d) ? [k + 1 + j] : []))];
+        return [k, ...ds.flatMap((d, j) => (isLink(d) ? [layout.detail(g) + j] : []))];
       }).filter((k) => (dir > 0 ? k >= last : k < first));
       const k = dir > 0 ? ks[0] : ks[ks.length - 1];
       if (k === undefined) {
@@ -289,6 +336,31 @@
       had = null;
     });
   });
+
+  // Where it goes is told over the code, which stays where it is; the keys go there, and back to what had them.
+  let ask = $state<HTMLDivElement>();
+  let hadBefore: Element | null = null;
+  $effect.pre(() => {
+    if (asker.notice) hadBefore = document.activeElement;
+  });
+  $effect(() => {
+    if (!asker.notice) return;
+    ask?.querySelector("button")?.focus({ preventScroll: true });
+    return () => {
+      const a = document.activeElement;
+      if (a && a !== document.body && !ask?.contains(a)) return; // they went on meanwhile
+      if (hadBefore instanceof HTMLElement && hadBefore !== document.body && hadBefore.isConnected) hadBefore.focus({ preventScroll: true });
+      else box?.focus({ preventScroll: true });
+    };
+  });
+  /** ⇥ between its two buttons: the web view passes over them. */
+  function askKey(e: KeyboardEvent) {
+    if (e.key === "Enter" && e.repeat) e.preventDefault(); // a key held down agrees to nothing
+    if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    [...ask!.querySelectorAll("button")].find((b) => b !== document.activeElement)?.focus();
+  }
+
   function scrolled() {
     scrollTop = box!.scrollTop;
     if (floor) floor = Math.min(floor, scrollTop + box!.clientHeight);
@@ -332,11 +404,12 @@
   }
   export function probe() {
     return { path: entry.path, key: row?.key ?? null, state: shown?.state ?? null, since: since?.state ?? null, view: view ? "read" : "base", words, notes, lines: lines.map((l) => `${l.kind[0]} ${l.oldNo}/${l.newNo} ${l.text}`), drawn: last - first, parsed: stats.parsed,
-      reasons: { on: reasons.on, rows: parts.groups.map((_, g) => plainWords(wordsAt(g))), open, details: [...details.values()].map((ds) => ds.map((d) => d.text)), marked } };
+      reasons: { on: reasons.on, rows: parts.groups.map((_, g) => plainWords(wordsAt(g))), open, details: [...details].map(([g, ds]) => [...(picks?.get(g) ?? []), ...ds].map((d) => d.text)), marked },
+      asked: { on: asker.on, notice: asker.notice, run: asker.run && { at: asker.run.at, files: asker.run.items.map((i) => i.path) }, rows: asks ? parts.groups.map((_, g) => { const w = askedAt(g); return w.text + w.source; }) : [] } };
   }
 
   const isLink = (d: Detail | undefined) => d?.t === "comment" || (d?.t === "test" && !commits);
-  const keyOf = (s: Spot) => (s.t === "line" ? s.line : s.t === "reason" ? `r${s.g}` : `d${s.g}.${s.j}`);
+  const keyOf = (s: Spot) => (s.t === "line" ? s.line : s.t === "reason" ? `r${s.g}` : s.t === "asked" ? `a${s.g}` : `d${s.g}.${s.j}`);
 
   const pieces = (l: (typeof lines)[number]) =>
     l.kind === "gap" ? [{ text: l.text, cls: "" }] : l.newNo ? painted.new.line(l.newNo, l.text) : l.oldNo ? painted.old.line(l.oldNo, l.text) : plain(l.text, "");
@@ -360,6 +433,16 @@
     <button class="icon" onclick={onclose} title="코드로 (esc)">닫기</button>
   </header>
   {#each notes as n}<p class="note">{dotted(n)}</p>{/each}
+  {#if asker.notice}
+    <div class="over">
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div class="ask" role="dialog" aria-label="까닭 찾기" tabindex="-1" bind:this={ask} onkeydown={askKey} data-testid="ask-notice">
+        <p>바뀐 줄(지운 줄도), 그 줄을 쓴 커밋의 메시지, 새 주석과 시험의 이름이 Anthropic으로 갑니다. 누를 때마다 구독으로 지금 파일부터 아래로 10개까지 차례로 묻습니다. 비밀 이름의 파일은 보내지 않지만, 커밋 메시지나 다른 파일에 적힌 비밀은 가려내지 못합니다.</p>
+        <button onclick={() => asker.agree()}>묻기</button>
+        <button onclick={() => asker.decline()}>그만두기</button>
+      </div>
+    </div>
+  {/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="body" tabindex="0" role="region" aria-label="바뀐 줄" bind:this={box} bind:clientHeight={height} bind:clientWidth={width}
     onscroll={scrolled} onkeydown={(e) => {
@@ -393,8 +476,11 @@
           {#if s.t === "reason"}
             {@const w = wordsAt(s.g)}
             <div class="reason" data-spot={keyOf(s)} style:top="{(first + k) * lineHeight}px"><button class="why" data-group={s.g} style:width="{width}px" aria-expanded={open.includes(s.g)} title={dotted(plainWords(w))} onclick={() => toggle(s.g)}><span class="fold">{open.includes(s.g) ? "▾" : "▸"}</span><span>{dotted(w.head)}</span>{#if w.title}<span class="subject" style:min-width="min(2em, {w.title.length * 0.24}em)">{dotted(w.title)}</span><span>{w.tail}</span>{/if}</button></div>
+          {:else if s.t === "asked"}
+            {@const w = askedAt(s.g)}
+            <div class="reason" data-spot={keyOf(s)} style:top="{(first + k) * lineHeight}px"><div class="why asked" data-asked={s.g} style:width="{width}px" title={signed(w.text + w.source) || undefined}><span class="gloss">{signed(w.text)}</span>{#if w.source}<span class="source">{signed(w.source)}</span>{/if}</div></div>
           {:else if s.t === "detail"}
-            {@const d = details.get(s.g)?.[s.j]}
+            {@const d = detailAt(s.g, s.j)}
             <div class={["reason", "detail", d?.t]} data-spot={keyOf(s)} style:top="{(first + k) * lineHeight}px">{#if d?.t === "comment"}<button onclick={() => toLine(d.no)}>{dotted(d.text)}</button>{:else if d?.t === "test" && !commits}<button onclick={() => ontest(d)}>{dotted(d.text)}</button>{:else}<span class="words">{dotted(d?.text ?? "")}</span>{/if}</div>
           {:else}
             {@const l = lines[s.line]}
@@ -405,7 +491,7 @@
     {/if}
   </div>
   <footer>
-    <button aria-pressed={reasons.on} onclick={onreasons} title="바뀐 줄 아래에 함께 적힌 커밋 메시지, 주석, 시험을 보이기" data-testid="change-reasons"><kbd>⌥⌘Y</kbd> 적힌 근거</button><span><kbd>⏎</kbd> {commits ? "지금 파일에서 열기" : "코드에서 열기"}</span><span><kbd>⌥⌘↓</kbd> <kbd>⌥⌘↑</kbd> 다음·이전 안 읽은 것</span><span><kbd>Space</kbd> 아래로</span><span><kbd>⇧⌘⏎</kbd> 표시 되돌리기</span><span><kbd>esc</kbd> 코드로</span>
+    <button aria-pressed={reasons.on} onclick={onreasons} title="바뀐 줄 아래에 함께 적힌 커밋 메시지, 주석, 시험을 보이기" data-testid="change-reasons"><kbd>⌥⌘Y</kbd> 적힌 근거</button>{#if asker.run}<button onclick={() => asker.stop()} title="까닭 찾기를 멈추기" data-testid="ask-stop">{asker.run.at + 1}/{asker.run.items.length} · 멈추기</button>{:else}<button onclick={onask} title="적힌 근거에서 이 변경의 까닭을 AI가 고르게 하기" data-testid="ask-reasons"><kbd>⌥⏎</kbd> 까닭 찾기</button>{/if}<span><kbd>⏎</kbd> {commits ? "지금 파일에서 열기" : "코드에서 열기"}</span><span><kbd>⌥⌘↓</kbd> <kbd>⌥⌘↑</kbd> 다음·이전 안 읽은 것</span><span><kbd>Space</kbd> 아래로</span><span><kbd>⇧⌘⏎</kbd> 표시 되돌리기</span><span><kbd>esc</kbd> 코드로</span>
   </footer>
 </section>
 
@@ -651,6 +737,45 @@
     overflow: hidden;
     text-overflow: ellipsis;
     unicode-bidi: isolate;
+  }
+  .why.asked {
+    box-sizing: border-box;
+    padding-left: 24px;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  .asked > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    unicode-bidi: isolate;
+  }
+  /* neither is seen without the other, however narrow: the quote gives way first, and keeps where it is from */
+  .asked > .gloss {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .asked > .source {
+    flex: 0 1000000 auto;
+    min-width: 11em;
+  }
+  .over {
+    position: relative;
+    z-index: 1;
+  }
+  .ask {
+    position: absolute;
+    left: 0;
+    right: 0;
+    padding: 10px 14px;
+    color: var(--fg);
+    background: var(--panel);
+    border-bottom: 1px solid var(--panel-border);
+    outline: none;
+  }
+  .ask p {
+    margin: 0 0 8px;
+    font-size: 12px;
+    line-height: 1.6;
   }
   .detail {
     padding-left: 24px;

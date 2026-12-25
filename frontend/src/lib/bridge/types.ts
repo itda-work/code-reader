@@ -608,6 +608,8 @@ export interface ChatPanelState {
   open: boolean;
   width: number;
   noticed: boolean;
+  /** seen what goes out when one asks why a change was made (docs/briefs/3d-asked-reasons.md) */
+  reasonsNoticed: boolean;
 }
 
 // ---- the change inbox (docs/briefs/3a-change-inbox.md) ----
@@ -729,6 +731,53 @@ export interface ChangeReasons {
   moreTests: number;
 }
 
+// ---- why a change was made, picked by the AI from what was written (docs/briefs/3d-asked-reasons.md) ----
+
+/** Changed lines shown as one. */
+export interface ReasonGroup {
+  /** places in the hunks of its row */
+  hunks: number[];
+  /** runs of lines of the new side with new comments, both ends included */
+  comments: LineRange[];
+}
+
+/** One row of the inbox; name and hunks as changeReasons takes them. */
+export interface ReasonRow {
+  name: string;
+  hunks: Hunk[];
+  groups: ReasonGroup[];
+}
+
+export interface AskedReason {
+  /** unasked: nothing to pick from, or not asked yet; closed: a file that is not sent */
+  state: "picked" | "none" | "unasked" | "closed" | "failed";
+  from: "" | "commit" | "comment" | "test";
+  /** the hash of the commit, the first line of the comment, the name of the test */
+  at: string;
+  /** what was picked, from the text the app has */
+  quote: string;
+  /** the only text here that the AI wrote */
+  gloss: string;
+  /** so many lines from its start were sent; 0: all */
+  cut: number;
+  /** how many of each the AI was shown, or would be: an unasked one with none has nothing to pick from */
+  shown: { commits: number; comments: number; tests: number };
+  /** that wrote the answer; for picked and none */
+  model: string;
+}
+
+export interface AskedReasons {
+  state: "ok" | "old" | "failed";
+  /** for failed, and for groups that failed, in the app's words */
+  reason: string;
+  /** no other file is to be asked about either */
+  stop: boolean;
+  /** how many groups were asked about this time; what is known is not */
+  asked: number;
+  /** in the order of the rows that were sent and their groups */
+  rows: AskedReason[][];
+}
+
 export interface Backend {
   readonly kind: string;
   /**
@@ -799,6 +848,11 @@ export interface Backend {
    * Fails for a path or lines it does not know; "old" when set or token is.
    */
   changeReasons(set: number, path: string, token: string, name: string, hunks: Hunk[]): Promise<ChangeReasons>;
+  /** Have the AI pick why, for rows of one file. Uses the subscription; refused until reasonsNoticed is stored. */
+  askReasons(set: number, path: string, token: string, rows: ReasonRow[]): Promise<AskedReasons>;
+  /** The answers that are known. Starts nothing. */
+  knownReasons(set: number, path: string, token: string, rows: ReasonRow[]): Promise<AskedReasons>;
+  stopReasons(): Promise<void>;
   /** Store the base; the same rule as changes(). */
   setBase(base: string): Promise<void>;
   /** While on, onChangesMoved reports that the work tree or HEAD moved. */

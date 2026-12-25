@@ -1,6 +1,7 @@
 // Test transport: the real Go core behind tools/harness, over HTTP + SSE.
 import type { Backend, ChatEvent, CheckedPlace, LangChanged, LangStatus, MenuCommand, ModProgress, ReadMark, SearchDone, SearchResults } from "./types";
 import type { Lang } from "../nav";
+import { askedOf } from "./asked";
 
 // Calls per method, for the size and end-to-end tests (window.__calls).
 const calls: Record<string, number> = {};
@@ -109,6 +110,9 @@ export function httpBackend(): Backend {
         commits: (r.commits ?? []).map((c: any) => ({ ...c, body: c.body ?? [] })),
       };
     },
+    askReasons: async (set, p, token, rows) => askedOf(await call("AskReasons", set, p, token, rows)),
+    knownReasons: async (set, p, token, rows) => askedOf(await call("KnownReasons", set, p, token, rows)),
+    stopReasons: () => call("StopReasons"),
     setBase: (base) => call("SetBase", base),
     watchChanges: (on) => call("WatchChanges", on),
     onChangesMoved: on(movedListeners),

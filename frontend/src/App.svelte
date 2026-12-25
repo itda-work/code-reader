@@ -34,6 +34,7 @@
   import type { Asked, Landed, Landing } from "./lib/tour.svelte";
   import type { Picked } from "./lib/cm/target";
   import ChangeInbox from "./components/ChangeInbox.svelte";
+  import { Asker } from "./lib/asked.svelte";
   import { Reasons } from "./lib/reasons.svelte";
   import ChangePane from "./components/ChangePane.svelte";
   import FileNote from "./components/FileNote.svelte";
@@ -128,6 +129,7 @@
     refreshLinks();
     trustForAuthors();
     changes.trust(on);
+    if (!on) asker.reset();
     problems.ask();
     if (!on) leaveOutside();
   }
@@ -858,6 +860,17 @@
 
   const changes = new Changes(backend, { say, unsay: (msg) => notice === msg && say("") });
   const reasons = new Reasons(backend, { set: () => changes.set, rescan: () => changes.rescan() });
+  const asker = new Asker(backend, changes, {
+    say, show: () => (reasons.on = true), noticed: () => chatSet.reasonsNoticed,
+    agree: async () => {
+      chatSet = { ...chatSet, reasonsNoticed: true };
+      await backend.setChatPanel({ ...chatSet }).catch(notSaved);
+    },
+  });
+  $effect(() => {
+    changes.open, changes.set, changes.range; // another list ends what is asked of the one before
+    untrack(() => asker.moved());
+  });
   let inboxRef = $state<ChangeInbox>();
   let paneRef = $state<ChangePane>();
   let sidebarBefore = true; // the side panel as it was when the inbox opened
@@ -984,6 +997,10 @@
     if (mods === "AM" && e.code === "KeyY") {
       if (!pane) return false;
       if (!e.repeat) toggleReasons();
+    } else if (mods === "A" && e.key === "Enter") {
+      // beside the change, in the side pane, it is about what is selected there
+      if (!pane || a?.closest(".side-view")) return false;
+      if (!e.repeat) asker.press();
     } else if (mods === "AM" && e.code === "Digit0") {
       if (!e.repeat) changes.turn();
     } else if ((mods === "AM" && e.key === "ArrowDown") || (mods === "" && e.key === "F7")) thenKeys(changes.step(1));
@@ -1006,7 +1023,7 @@
   // ---- conversation (⌃⌥C) ----
 
   const chat = new Conversation(backend, { asked, land, say, watch: () => { const at = openSeq; return () => at === openSeq; } });
-  let chatSet = $state<ChatPanelState>({ open: false, width: 400, noticed: false });
+  let chatSet = $state<ChatPanelState>({ open: false, width: 400, noticed: false, reasonsNoticed: false });
   let chatRef = $state<ChatPanel>();
   let shownLines = $state<{ first: number; last: number; stuck: number[] } | null>(null);
   let selected = $state.raw<Picked | null>(null);
@@ -1229,6 +1246,7 @@
       chat.reset();
       changes.hide();
       changes.drop();
+      asker.reset();
       setTitle();
       refreshTrust();
       refreshLangs();
@@ -1767,7 +1785,8 @@
     }
     if (pane && e.key === "Escape" && !e.metaKey && !e.altKey && !e.shiftKey && !overlay && !changes.menu
       && !(document.activeElement as HTMLElement | null)?.closest(".bottom, .chat, input, textarea")) {
-      hidePane();
+      if (asker.notice) asker.decline();
+      else hidePane();
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -2116,7 +2135,7 @@
       {#if pane}
         <div class="change-pane">
           <ChangePane bind:this={paneRef} entry={pane.entry} shown={pane.t === "row" ? pane.shown : null} lineHeight={drawn?.lineHeight ?? 23}
-            since={changes.since} fromBase={changes.fromBase} commits={!!changes.range} {reasons} set={changes.set} onreasons={toggleReasons} ontest={openTest} onturn={() => changes.turn()}
+            since={changes.since} fromBase={changes.fromBase} commits={!!changes.range} {reasons} {asker} set={changes.set} onreasons={toggleReasons} onask={() => asker.press()} ontest={openTest} onturn={() => changes.turn()}
             onmark={() => changes.markCurrent()} onopen={openChange} onclose={hidePane} />
         </div>
       {/if}
