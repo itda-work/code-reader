@@ -15,6 +15,24 @@
 - 오케스트레이터가 지시서를 쓰고, 구현은 새 herdr pane의 구현자(`cc`, opus, medium)에게 맡긴다.
 - 구현자는 커밋, 푸시, 이슈 쓰기를 하지 않는다. 오케스트레이터가 결과를 확인한 뒤 커밋하고 이슈에 요약을 남긴다.
 
+## 새 pane 띄우기 (herdr·tern)
+
+- 다른 에이전트(Claude Code, Codex)는 지금 쓰는 터미널의 새 pane 에 띄운다. `HERDR_ENV=1` 이면 `herdr`, 아니고 `TERM_PROGRAM=tern` 이면 `tern` CLI 를 쓴다. 문서에 「herdr pane」 이라고 적힌 곳도 같다. herdr 공간(workspace)과 `herdr` 를 부르는 스크립트는 herdr 안에서만 쓴다.
+- tern 에서는 아래 순서로 한다. `<id>` 는 `split` 이 찍는 `block` 값이다.
+
+  ```sh
+  tern split "$TERN_PANE" right --cwd "$PWD" --json -- claude   # 좁으면 down
+  tern capture <id>                 # 입력칸이 뜬 것을 보고 보낸다
+  tern send <id> text "<요청>"
+  tern send <id> keys enter
+  tern agents                       # working 을 본 뒤에 기다린다
+  tern agents wait <id> --until idle,waiting_input --timeout <초>
+  tern capture <id> --scrollback
+  tern close <id>                   # 자기가 연 pane 만
+  ```
+
+- 긴 요청과 긴 답은 파일로 주고받는다.
+
 ## 코드에서 지킬 것
 
 - 연 저장소는 신뢰하지 않는다. git은 `internal/gitlist`에서만 부르고, 방어 옵션과 환경을 붙이는 `gitlist.Command`로만 만든다. git 객체(작성자, 이력)는 `internal/gitlist/history.go`의 `runHistory`로만 읽고, 그 함수가 신뢰를 확인한다. 쓸 수 있는 git 명령은 `checkArgs`에 적힌 것뿐이다.
